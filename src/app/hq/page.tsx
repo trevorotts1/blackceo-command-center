@@ -214,6 +214,51 @@ function readTaskLinks(value: unknown): HqTaskLinkView[] {
   return links;
 }
 
+/* ================================================================== *
+ * Department summary tiles (UI-10). Pure projection of the authorized
+ * roster — one tile per department, addressed by ID.
+ * ================================================================== */
+
+export type HqDepartmentSummaryTile = {
+  id: string;
+  slug: string;
+  name: string;
+  headName: string | null;
+  agentCount: number;
+  workingCount: number;
+  activeTaskCount: number;
+};
+
+/**
+ * One summary tile per department, in roster order. The head is the agent the
+ * department names, falling back to the agent flagged `isHead` (and `null` when
+ * neither is present — never an invented label). Active tasks are counted by
+ * distinct task id, so a task shared by two agents is not double-counted.
+ */
+export function hqDepartmentSummaryTiles(roster: HqDepartment[]): HqDepartmentSummaryTile[] {
+  return roster.map((department) => {
+    const head =
+      department.agents.find((agent) => agent.id === department.headAgentId) ??
+      department.agents.find((agent) => agent.isHead) ??
+      null;
+    const activeTaskIds = new Set<string>();
+    let workingCount = 0;
+    for (const agent of department.agents) {
+      if (agent.status === 'working' || agent.status === 'busy') workingCount += 1;
+      for (const taskId of agent.activeTaskIds) activeTaskIds.add(taskId);
+    }
+    return {
+      id: department.id,
+      slug: department.slug,
+      name: department.name,
+      headName: head ? head.displayName : null,
+      agentCount: department.agents.length,
+      workingCount,
+      activeTaskCount: activeTaskIds.size,
+    };
+  });
+}
+
 /** Shell connection from the catch-up engine's own states (S8 step 6). */
 function hqShellConnection(state: {
   connection: 'connecting' | 'live' | 'reconnecting';
@@ -383,6 +428,7 @@ function HeadquartersController() {
   );
 
   const roster = hq.roster;
+  const departmentTiles = hqDepartmentSummaryTiles(roster);
   const department = roster.find((row) => row.id === selection.departmentId) ?? null;
   const agent = department?.agents.find((row) => row.id === selection.agentId) ?? null;
 
@@ -725,6 +771,41 @@ function HeadquartersController() {
       }}
       panel={
         <div className="flex flex-col gap-4">
+          {/* UI-10: department summary tiles — one per department, addressed by ID. */}
+          <section aria-label="Department summary" data-testid="hq-department-summary" className="flex flex-col gap-2">
+            <h2 className="text-label font-medium text-bcc-text">Departments</h2>
+            {departmentTiles.length === 0 ? (
+              <p className="text-caption text-bcc-text-secondary">No departments in the roster yet.</p>
+            ) : (
+              <ul className="grid grid-cols-1 gap-2">
+                {departmentTiles.map((tile) => {
+                  const tileSelected = tile.id === selection.departmentId;
+                  return (
+                    <li key={tile.id}>
+                      <button
+                        type="button"
+                        data-testid="hq-department-tile"
+                        data-department-id={tile.id}
+                        aria-pressed={tileSelected}
+                        onClick={() => selectDepartment(tile.id)}
+                        className={`w-full min-h-[44px] text-left rounded-xl border px-3 py-2 ${
+                          tileSelected ? 'border-brand-600 bg-brand-50' : 'border-bcc-border bg-bcc-white hover:border-brand-300'
+                        }`}
+                      >
+                        <span className="block text-label font-medium text-bcc-text truncate">{tile.name}</span>
+                        <span className="block text-caption text-bcc-text-secondary truncate">
+                          {tile.headName ? `Head: ${tile.headName}` : 'No head yet'} · {tile.agentCount}{' '}
+                          {tile.agentCount === 1 ? 'agent' : 'agents'} · {tile.activeTaskCount} active{' '}
+                          {tile.activeTaskCount === 1 ? 'task' : 'tasks'}
+                          {tile.workingCount > 0 ? ` · ${tile.workingCount} working` : ''}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
