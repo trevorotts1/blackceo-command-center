@@ -6,6 +6,7 @@ import { getDb } from '@/lib/db';
 import { findCanonicalWorkspaceId } from '@/lib/db/task-dedup';
 import { getSession } from '@/lib/interview/store';
 import { normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
+import { departmentOf } from '@/lib/routing/department-groups';
 import { resolveActiveCompanyId } from '@/lib/company';
 import { boardWhereClause, assertBoardNotSilentlyEmpty, BoardScopeError } from '@/lib/workspaces/board-query';
 
@@ -24,6 +25,11 @@ interface DepartmentEntry {
    * agree.
    */
   headTitle: string;
+  /**
+   * Home department id for this specialty, from the shared ten-department map
+   * (src/lib/routing/department-groups.ts). An unknown identity is `custom`.
+   */
+  department: string;
   /** Skill 23 may POST `role` instead of `headTitle`. Accepted on write, never emitted. */
   role?: string;
 }
@@ -62,6 +68,7 @@ export async function GET() {
       emoji: ws.icon || '📁',
       name: ws.name,
       headTitle: ws.head_agent_name || `Head of ${ws.name}`,
+      department: departmentOf(ws.slug || ws.id),
     }));
 
     return NextResponse.json({ success: true, departments });
