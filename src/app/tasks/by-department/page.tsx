@@ -22,8 +22,10 @@ import { useCompanyBrand } from '@/hooks/useCompanyBrand';
 import { HealthIndicator } from '@/components/HealthIndicator';
 import { Breadcrumb } from '@/components/Breadcrumb';
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
+import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
-interface Workspace {
+export interface Workspace {
   id: string;
   name: string;
   description: string;
@@ -44,6 +46,47 @@ const gradients = [
   'from-lime-500 to-green-600',
   'from-red-500 to-rose-600',
 ];
+
+export const CUSTOM_TEAMS_LABEL = 'Your custom teams';
+
+export interface DepartmentGroup {
+  id: string;
+  label: string;
+  workspaces: Workspace[];
+}
+
+/** The group map keys identities by specialty; a workspace slug is one. */
+function workspaceIdentity(workspace: Workspace): string {
+  const raw = (workspace.slug || workspace.id || '').trim().toLowerCase();
+  return raw ? canonicalDeptSlug(raw) : raw;
+}
+
+/**
+ * Group workspaces under their home department, in the ten-department order.
+ * A client-created workspace (no shipped home) lands in "Your custom teams".
+ */
+export function groupWorkspacesByDepartment(workspaces: Workspace[]): DepartmentGroup[] {
+  const buckets = new Map<string, Workspace[]>();
+  for (const workspace of workspaces) {
+    const id = departmentOf(workspaceIdentity(workspace));
+    const bucket = buckets.get(id);
+    if (bucket) bucket.push(workspace);
+    else buckets.set(id, [workspace]);
+  }
+
+  const groups: DepartmentGroup[] = [];
+  for (const department of DEPARTMENTS) {
+    const members = buckets.get(department.id);
+    if (members && members.length > 0) {
+      groups.push({ id: department.id, label: department.label, workspaces: members });
+    }
+  }
+  const custom = buckets.get('custom');
+  if (custom && custom.length > 0) {
+    groups.push({ id: 'custom', label: CUSTOM_TEAMS_LABEL, workspaces: custom });
+  }
+  return groups;
+}
 
 function DepartmentPickerInner() {
   const router = useRouter();
@@ -107,13 +150,23 @@ function DepartmentPickerInner() {
 
   const onDragEnd = useCallback(async (result: DropResult) => {
     if (!result.destination) return;
+    if (result.source.droppableId !== result.destination.droppableId) return;
+    const group = groupWorkspacesByDepartment(workspaces).find(
+      (candidate) => `dept-${candidate.id}` === result.source.droppableId
+    );
+    if (!group) return;
     const from = result.source.index;
     const to = result.destination.index;
     if (from === to) return;
 
-    const reordered = Array.from(workspaces);
-    const [moved] = reordered.splice(from, 1);
-    reordered.splice(to, 0, moved);
+    const reorderedGroup = Array.from(group.workspaces);
+    const [moved] = reorderedGroup.splice(from, 1);
+    reorderedGroup.splice(to, 0, moved);
+
+    // Reorder only this department's slots; every other group keeps position.
+    const inGroup = new Set(group.workspaces.map((w) => w.id));
+    let cursor = 0;
+    const reordered = workspaces.map((w) => (inGroup.has(w.id) ? reorderedGroup[cursor++] : w));
     setWorkspaces(reordered);
 
     setSaving(true);
@@ -224,15 +277,24 @@ function DepartmentPickerInner() {
               <p className="text-gray-400 text-sm mt-2">Create your first department to get started.</p>
             </div>
           ) : (
-            <DragDropContext onDragEnd={onDragEnd}>
-              <Droppable droppableId="departments-grid">
-                {(provided) => (
-                  <div
-                    ref={provided.innerRef}
-                    {...provided.droppableProps}
-                    className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
-                  >
-                    {workspaces.map((workspace, index) => (
+            <div className="space-y-10">
+              {groupWorkspacesByDepartment(workspaces).map((group) => (
+                <section key={group.id} aria-label={group.label}>
+                  <div className="flex items-baseline gap-3 mb-4">
+                    <h3 className="text-xl font-bold text-gray-900">{group.label}</h3>
+                    <span className="text-xs font-medium uppercase tracking-wider text-gray-400">
+                      {group.workspaces.length} {group.workspaces.length === 1 ? 'team' : 'teams'}
+                    </span>
+                  </div>
+                  <DragDropContext onDragEnd={onDragEnd}>
+                    <Droppable droppableId={`dept-${group.id}`}>
+                      {(provided) => (
+                        <div
+                          ref={provided.innerRef}
+                          {...provided.droppableProps}
+                          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
+                        >
+                          {group.workspaces.map((workspace, index) => (
                       <Draggable
                         key={workspace.id}
                         draggableId={workspace.id}
@@ -310,18 +372,21 @@ function DepartmentPickerInner() {
                           </div>
                         )}
                       </Draggable>
-                    ))}
-                    {provided.placeholder}
-                  </div>
-                )}
-              </Droppable>
-            </DragDropContext>
+                          ))}
+                          {provided.placeholder}
+                        </div>
+                      )}
+                    </Droppable>
+                  </DragDropContext>
+                </section>
+              ))}
+            </div>
           )}
 
           <div className="mt-12 text-center">
             <div className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-gray-200 rounded-full text-gray-500 text-sm">
               <Activity className="w-4 h-4 text-indigo-500" />
-              <span>{workspaces.length} departments</span>
+              <span>{workspaces.length} teams</span>
               <span className="w-1 h-1 bg-gray-300 rounded-full" />
               <HealthIndicator viewerRole="client" />
             </div>
