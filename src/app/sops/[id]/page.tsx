@@ -17,6 +17,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { departmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
 
 interface SopStep {
   name: string;
@@ -43,6 +44,20 @@ interface Sop {
 }
 
 type LoadState = 'loading' | 'ok' | 'not-found' | 'error';
+
+/**
+ * UI-08: show the SOP's home department. The SOP row carries its owning
+ * specialty identity in `department`; `departmentOf` resolves that identity to
+ * exactly one of the ten home departments. An SOP with no department is
+ * unassigned, and an identity the shipped map does not know is custom — we
+ * never invent a home. The SOP key (id/slug) and its link are unchanged.
+ */
+export function homeDepartmentLabel(department: string | null | undefined): string {
+  const identity = typeof department === 'string' ? department.trim() : '';
+  if (identity.length === 0) return 'unassigned';
+  const id = departmentOf(identity);
+  return DEPARTMENTS.find((d) => d.id === id)?.label ?? 'Custom';
+}
 
 export default function SopDetailPage() {
   const routeParams = useParams<{ id: string }>();
@@ -143,10 +158,15 @@ export default function SopDetailPage() {
             </div>
             <div className="mt-2 flex flex-wrap gap-2 text-xs text-zinc-500">
               <span className="font-mono">{sop.slug}</span>
-              {sop.department && <span>&middot; {sop.department}</span>}
               {sop.role && <span>&middot; {sop.role}</span>}
               {sop.source && <span>&middot; source: {sop.source}</span>}
               {sop.deleted_at && <span className="text-red-400">&middot; deleted</span>}
+            </div>
+            <div className="mt-1 text-xs text-zinc-500">
+              Home department:{' '}
+              <span className="font-mono text-zinc-300">
+                {homeDepartmentLabel(sop.department)}
+              </span>
             </div>
             {sop.description && (
               <p className="mt-3 text-sm leading-relaxed text-zinc-300">{sop.description}</p>
