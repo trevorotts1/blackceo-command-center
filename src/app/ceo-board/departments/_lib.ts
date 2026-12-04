@@ -1,4 +1,5 @@
 import { DEPARTMENTS, departmentOf, specialtiesOf } from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import groupsFile from '@/lib/routing/department-groups.json';
 
 /* UI-07 logic lives here, not in page.tsx: Next 16 route files may only export
@@ -41,7 +42,7 @@ export function rollUpDepartments(active: readonly string[]): DepartmentRollUpRe
     if (typeof raw !== 'string') continue;
     const identity = raw.trim();
     if (!identity) continue;
-    const canonical = IDENTITY_ALIASES[identity] ?? identity;
+    const canonical = canonicalDeptSlug(IDENTITY_ALIASES[identity] ?? identity);
     if (seen.has(canonical)) continue;
     seen.add(canonical);
     resolved.push(canonical);
