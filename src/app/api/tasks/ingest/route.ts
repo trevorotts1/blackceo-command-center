@@ -55,6 +55,21 @@ export const revalidate = 0;
 const DEPARTMENT_IDS = new Set(DEPARTMENTS.map((department) => department.id));
 
 /**
+ * CC-04 follow-up — a real client team may be slugged exactly like a department
+ * (e.g. their own "customer-success" workspace). When this company owns a live
+ * workspace with that slug, the payload names a workspace, not a department id,
+ * so the refusal must not fire: the workspace lookup further down routes it.
+ */
+function companyWorkspaceHasSlug(slug: string, companyId: string): boolean {
+  const row = getDb()
+    .prepare(
+      'SELECT 1 AS hit FROM workspaces WHERE company_id = ? AND archived_at IS NULL AND lower(slug) = ? LIMIT 1',
+    )
+    .get(companyId, slug.toLowerCase()) as { hit: number } | undefined;
+  return Boolean(row);
+}
+
+/**
  * INGEST-07 — request-time schema self-heal guard.
  *
  * The self-heal path (POST catch block) calls runMigrations() when a request
@@ -604,7 +619,7 @@ export async function POST(request: NextRequest) {
       const groupSpecialties = specialtiesOf(departmentSlug.toLowerCase());
       if (groupSpecialties.length === 1) {
         departmentSlugFromGroup = groupSpecialties[0];
-      } else {
+      } else if (!companyWorkspaceHasSlug(departmentSlug, ingestCompanyId)) {
         return NextResponse.json(
           {
             error: `department_slug '${departmentSlug}' is a department, not a specialty. Send one of: ${groupSpecialties.join(', ')}.`,
@@ -612,6 +627,9 @@ export async function POST(request: NextRequest) {
           { status: 422 },
         );
       }
+      // Else: a live workspace is slugged exactly like the department — a real
+      // client team, not a department id — so it passes through to the
+      // workspace lookup below unchanged (SUP-1796395900 Fable MUST FIX 2).
     }
 
     // Parent ownership must be proven by its workspace or durable creation identity.
