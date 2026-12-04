@@ -17,7 +17,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { departmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
+import { homeDepartmentLabel } from './_lib';
 
 interface SopStep {
   name: string;
@@ -44,20 +44,6 @@ interface Sop {
 }
 
 type LoadState = 'loading' | 'ok' | 'not-found' | 'error';
-
-/**
- * UI-08: show the SOP's home department. The SOP row carries its owning
- * specialty identity in `department`; `departmentOf` resolves that identity to
- * exactly one of the ten home departments. An SOP with no department is
- * unassigned, and an identity the shipped map does not know is custom — we
- * never invent a home. The SOP key (id/slug) and its link are unchanged.
- */
-export function homeDepartmentLabel(department: string | null | undefined): string {
-  const identity = typeof department === 'string' ? department.trim() : '';
-  if (identity.length === 0) return 'unassigned';
-  const id = departmentOf(identity);
-  return DEPARTMENTS.find((d) => d.id === id)?.label ?? 'Custom';
-}
 
 export default function SopDetailPage() {
   const routeParams = useParams<{ id: string }>();

@@ -55,7 +55,7 @@ function stubPlugin(specifier: string): esbuild.Plugin {
 
 async function loadPageModule(): Promise<{ hqDepartmentSummaryTiles: (roster: HqDepartment[]) => Tile[] }> {
   const result = await esbuild.build({
-    entryPoints: [path.join(ROOT, 'src/app/hq/page.tsx')],
+    entryPoints: [path.join(ROOT, 'src/app/hq/_lib.ts')],
     bundle: true,
     write: false,
     format: 'esm',

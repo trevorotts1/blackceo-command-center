@@ -22,19 +22,7 @@ import { useCompanyBrand } from '@/hooks/useCompanyBrand';
 import { HealthIndicator } from '@/components/HealthIndicator';
 import { Breadcrumb } from '@/components/Breadcrumb';
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
-import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
-import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
-
-export interface Workspace {
-  id: string;
-  name: string;
-  description: string;
-  slug?: string;
-  icon?: string;
-  sort_order?: number;
-  taskCounts?: { total: number };
-  agentCount?: number;
-}
+import { groupWorkspacesByDepartment, type Workspace } from './_lib';
 
 const gradients = [
   'from-indigo-500 to-purple-600',
@@ -46,47 +34,6 @@ const gradients = [
   'from-lime-500 to-green-600',
   'from-red-500 to-rose-600',
 ];
-
-export const CUSTOM_TEAMS_LABEL = 'Your custom teams';
-
-export interface DepartmentGroup {
-  id: string;
-  label: string;
-  workspaces: Workspace[];
-}
-
-/** The group map keys identities by specialty; a workspace slug is one. */
-function workspaceIdentity(workspace: Workspace): string {
-  const raw = (workspace.slug || workspace.id || '').trim().toLowerCase();
-  return raw ? canonicalDeptSlug(raw) : raw;
-}
-
-/**
- * Group workspaces under their home department, in the ten-department order.
- * A client-created workspace (no shipped home) lands in "Your custom teams".
- */
-export function groupWorkspacesByDepartment(workspaces: Workspace[]): DepartmentGroup[] {
-  const buckets = new Map<string, Workspace[]>();
-  for (const workspace of workspaces) {
-    const id = departmentOf(workspaceIdentity(workspace));
-    const bucket = buckets.get(id);
-    if (bucket) bucket.push(workspace);
-    else buckets.set(id, [workspace]);
-  }
-
-  const groups: DepartmentGroup[] = [];
-  for (const department of DEPARTMENTS) {
-    const members = buckets.get(department.id);
-    if (members && members.length > 0) {
-      groups.push({ id: department.id, label: department.label, workspaces: members });
-    }
-  }
-  const custom = buckets.get('custom');
-  if (custom && custom.length > 0) {
-    groups.push({ id: 'custom', label: CUSTOM_TEAMS_LABEL, workspaces: custom });
-  }
-  return groups;
-}
 
 function DepartmentPickerInner() {
   const router = useRouter();

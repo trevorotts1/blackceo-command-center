@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 // Relative on purpose: under `node --test` the tsx loader resolves the `@/`
 // alias in a way that loses node_modules for the page's own `next/navigation`
 // import; the relative path keeps resolution anchored to this file.
-import { rollUpDepartments, standardSpecialties } from '../../src/app/ceo-board/departments/page';
+import { rollUpDepartments, standardSpecialties } from '../../src/app/ceo-board/departments/_lib';
 import { DEPARTMENTS } from '../../src/lib/routing/department-groups';
 
 const TEN_IDS = [

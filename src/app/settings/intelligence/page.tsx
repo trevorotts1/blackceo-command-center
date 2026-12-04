@@ -40,7 +40,7 @@ import {
 } from '@/components/settings/IntelligenceProviderList';
 import { PERSONA_MATCH_NAME, PERSONA_MATCH_TAGLINE } from '@/components/settings/persona-match';
 import { PersonaSelectionLog } from '@/components/settings/PersonaSelectionLog';
-import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { groupDepartmentsByHome } from './_lib';
 
 /* ── Data shapes returned by /api/settings/intelligence ── */
 
@@ -59,40 +59,6 @@ interface IntelligenceData {
   models: SettingsModelOption[];
   personas: AssignmentPersonaOption[];
   defaults: { model: string; persona: string };
-}
-
-/* ── UI-09: per-specialty settings grouped under their home department ──
- * Grouping is display-only. Every setting key below still reads
- * `${dept.id}:dept:<setting>` / `${dept.id}:${role.id}:<setting>`, so no
- * setting moves; the same cards are rendered under the same department. */
-
-export interface DepartmentSection<T> {
-  id: string;
-  label: string;
-  departments: T[];
-}
-
-export function groupDepartmentsByHome<T extends { id: string; slug?: string }>(
-  departments: T[],
-): { groups: DepartmentSection<T>[]; custom: T[] } {
-  const byHome = new Map<string, T[]>();
-  const custom: T[] = [];
-  for (const dept of departments) {
-    const home = departmentOf(dept.slug || dept.id);
-    if (home === 'custom') {
-      custom.push(dept);
-      continue;
-    }
-    const bucket = byHome.get(home) ?? [];
-    bucket.push(dept);
-    byHome.set(home, bucket);
-  }
-  const groups = DEPARTMENTS.map((d) => ({
-    id: d.id,
-    label: d.label,
-    departments: byHome.get(d.id) ?? [],
-  })).filter((g) => g.departments.length > 0);
-  return { groups, custom };
 }
 
 /* ── /api/models payload (PRD Section 5.1) ── */

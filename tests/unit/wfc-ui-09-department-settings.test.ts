@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { groupDepartmentsByHome } from '../../src/app/settings/intelligence/page';
+import { groupDepartmentsByHome } from '../../src/app/settings/intelligence/_lib';
 
 const specialties = [
   { id: 'uuid-graphics', slug: 'graphics', name: 'Graphics' },

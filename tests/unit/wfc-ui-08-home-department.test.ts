@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { homeDepartmentLabel } from '../../src/app/sops/[id]/page';
+import { homeDepartmentLabel } from '../../src/app/sops/[id]/_lib';
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const pagePath = path.join(repoRoot, 'src', 'app', 'sops', '[id]', 'page.tsx');

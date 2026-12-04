@@ -13,7 +13,7 @@ import {
   CUSTOM_TEAMS_LABEL,
   groupWorkspacesByDepartment,
   type Workspace,
-} from '../../src/app/tasks/by-department/page';
+} from '../../src/app/tasks/by-department/_lib';
 
 function ws(slug: string, name = slug): Workspace {
   return { id: `id-${slug}`, slug, name, description: '' };
