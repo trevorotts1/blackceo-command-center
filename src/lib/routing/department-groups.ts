@@ -90,3 +90,23 @@ export function specialtiesOf(departmentId: string): string[] {
   const dept = groups.departments[departmentId];
   return dept ? [...dept.specialties] : [];
 }
+
+/** One of the ten departments, with its standard specialties inside. */
+export interface DepartmentListing {
+  id: string;
+  label: string;
+  specialties: string[];
+}
+
+/**
+ * The ten-department listing every screen reads: master-document order, each
+ * department carrying its own specialties (30 in total). Copies are returned,
+ * so a caller that sorts or mutates a group cannot corrupt another screen.
+ */
+export function groupedDepartments(): DepartmentListing[] {
+  return DEPARTMENTS.map(({ id, label }) => ({
+    id,
+    label,
+    specialties: specialtiesOf(id),
+  }));
+}

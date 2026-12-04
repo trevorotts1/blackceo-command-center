@@ -29,6 +29,10 @@ import { writtenForLabel } from '@/lib/board/audience-chip';
 // U064 — persona picker (voice/topic axis), mounted beside AudienceConfirmPanel.
 import { PersonaPickerPanel } from './PersonaPickerPanel';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import {
+  groupedDepartments,
+  type DepartmentListing,
+} from '@/lib/routing/department-groups';
 // P2-02 — the task-detail panels that fill in and actually USE the modal's
 // fields: who's working on this + why, the SOP link, the QC block transparency,
 // and the planning metadata.
@@ -73,6 +77,15 @@ type BlockedFields = {
   blocked_on_human?: string | null;
   ask?: string | null;
 };
+
+/**
+ * R9-SIDEBAR — the modal's department picker options: the ten departments in
+ * master order, each with its specialties inside, from the one WF-09 resolver.
+ * Exported so the unit test asserts the real listing the screen renders.
+ */
+export function taskModalDepartmentOptions(): DepartmentListing[] {
+  return groupedDepartments();
+}
 
 interface TaskModalProps {
   task?: Task;
@@ -132,6 +145,9 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
     // A seed of done/review is DOWNGRADED (createSubmitStatus) rather than
     // offered — the server refuses terminal statuses at create.
     status: task?.status || (initialStatus ? createSubmitStatus(initialStatus) : 'backlog') as TaskStatus,
+    // R9-SIDEBAR — department or specialty identity; the picker lists the ten
+    // departments with their specialties inside.
+    department: task?.department || '',
     assigned_agent_id: task?.assigned_agent_id || '',
     due_date: task?.due_date || '',
     // Blocked-gate fields — only meaningful when status === 'blocked', but
@@ -203,6 +219,9 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
         // manufacture an id it has no reason to believe exists in the first
         // place — omit the key entirely and let the server default it.
         workspace_id: workspaceId || task?.workspace_id || undefined,
+        // R9-SIDEBAR — '' means "route automatically"; never send an empty
+        // department string.
+        department: form.department || null,
         // Hold a new task from routing/dispatch until its planning is approved.
         ...(!task && usePlanningMode ? { planning_mode: true } : {}),
       };
@@ -904,6 +923,36 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
                 ))}
               </select>
             </div>
+          </div>
+
+          {/* R9-SIDEBAR — department picker. Ten departments, each with its
+              specialties inside (WF-09 resolver). Choosing a department id or
+              a specialty both route to that specialty's home. */}
+          <div>
+            <div className="mb-1 flex items-center gap-1">
+              <label htmlFor="task-department" className="block text-sm font-medium text-gray-700">
+                Department
+              </label>
+            </div>
+            <select
+              id="task-department"
+              data-testid="task-department-picker"
+              value={form.department}
+              onChange={(e) => setForm({ ...form, department: e.target.value })}
+              className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+            >
+              <option value="">Unassigned (route automatically)</option>
+              {taskModalDepartmentOptions().map((card) => (
+                <optgroup key={card.id} label={card.label}>
+                  <option value={card.id}>{card.label} (whole department)</option>
+                  {card.specialties.map((specialty) => (
+                    <option key={specialty} value={specialty}>
+                      {specialty}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </div>
 
           {/* Blocked details — PATCH /api/tasks/[id] 400s "Blocked requires a

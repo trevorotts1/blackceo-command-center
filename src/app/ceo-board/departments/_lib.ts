@@ -1,4 +1,4 @@
-import { DEPARTMENTS, departmentOf, specialtiesOf } from '@/lib/routing/department-groups';
+import { departmentOf, groupedDepartments } from '@/lib/routing/department-groups';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import groupsFile from '@/lib/routing/department-groups.json';
 
@@ -24,9 +24,9 @@ export interface DepartmentRollUpResult {
   custom: string[];
 }
 
-/** The 30 standard floor specialties, in department order. */
+/** The 30 standard floor specialties, in department order (WF-09 listing). */
 export function standardSpecialties(): string[] {
-  return DEPARTMENTS.flatMap((department) => specialtiesOf(department.id));
+  return groupedDepartments().flatMap((department) => department.specialties);
 }
 
 /**
@@ -48,9 +48,8 @@ export function rollUpDepartments(active: readonly string[]): DepartmentRollUpRe
     resolved.push(canonical);
   }
 
-  const departments = DEPARTMENTS.map((department) => ({
+  const departments = groupedDepartments().map((department) => ({
     ...department,
-    specialties: specialtiesOf(department.id),
     active: resolved.filter((identity) => departmentOf(identity) === department.id),
   }));
   const custom = resolved.filter((identity) => departmentOf(identity) === 'custom');

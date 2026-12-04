@@ -1,4 +1,4 @@
-import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { departmentOf, groupedDepartments } from '@/lib/routing/department-groups';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
 /* UI-04 logic lives here, not in page.tsx: Next 16 route files may only export
@@ -20,6 +20,8 @@ export const CUSTOM_TEAMS_LABEL = 'Your custom teams';
 export interface DepartmentGroup {
   id: string;
   label: string;
+  /** The department's standard specialties, from the WF-09 listing helper. */
+  specialties: string[];
   workspaces: Workspace[];
 }
 
@@ -42,16 +44,27 @@ export function groupWorkspacesByDepartment(workspaces: Workspace[]): Department
     else buckets.set(id, [workspace]);
   }
 
+  const listing = groupedDepartments();
   const groups: DepartmentGroup[] = [];
-  for (const department of DEPARTMENTS) {
+  for (const department of listing) {
     const members = buckets.get(department.id);
     if (members && members.length > 0) {
-      groups.push({ id: department.id, label: department.label, workspaces: members });
+      groups.push({
+        id: department.id,
+        label: department.label,
+        specialties: department.specialties,
+        workspaces: members,
+      });
     }
   }
   const custom = buckets.get('custom');
   if (custom && custom.length > 0) {
-    groups.push({ id: 'custom', label: CUSTOM_TEAMS_LABEL, workspaces: custom });
+    groups.push({
+      id: 'custom',
+      label: CUSTOM_TEAMS_LABEL,
+      specialties: [],
+      workspaces: custom,
+    });
   }
   return groups;
 }
