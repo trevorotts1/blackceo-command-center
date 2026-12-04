@@ -600,7 +600,11 @@ export async function POST(request: NextRequest) {
     // resolves to it; any other department is refused 422. Old specialty
     // payloads pass through untouched.
     let departmentSlugFromGroup = departmentSlug;
-    if (departmentSlug && DEPARTMENT_IDS.has(departmentSlug.toLowerCase())) {
+    // A client's own team may carry a department id as its slug. A real workspace wins.
+    const ownTeam = departmentSlug
+      ? resolveWorkspaceId(departmentSlug, undefined, ingestCompanyId).resolvedBy.includes('department_slug:')
+      : false;
+    if (departmentSlug && !ownTeam && DEPARTMENT_IDS.has(departmentSlug.toLowerCase())) {
       const groupSpecialties = specialtiesOf(departmentSlug.toLowerCase());
       if (groupSpecialties.length === 1) {
         departmentSlugFromGroup = groupSpecialties[0];
