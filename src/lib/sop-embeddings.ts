@@ -74,6 +74,7 @@
 
 import { queryAll, queryOne, run, getDb } from '@/lib/db';
 import type { SOP } from '@/lib/sops';
+import { departmentGroupOf } from '@/lib/routing/departments.config';
 import { envReferenceName, hydrateEnvVarsFromOpenClaw } from '@/lib/studio/provider-discovery';
 
 // ---------------------------------------------------------------------------
@@ -290,6 +291,37 @@ export const EMBEDDING_DIMS: number = (() => {
     return OPENAI_DIMS;
   }
 })();
+
+// ---------------------------------------------------------------------------
+// R8-SYNC (WF-08) — ten-department grouping + layout-free row identity
+// ---------------------------------------------------------------------------
+
+/**
+ * The ten-department group for a stored `sops.department` identity.
+ *
+ * The consolidation moves a role from `departments/<specialty>/…` to
+ * `departments/<department>/<specialty>/…`, so the stored value may be either
+ * a specialty (`presentations`) or a department id (`creative-media`); both
+ * resolve to the same group. `null` means a client-created identity whose home
+ * department is not one of the ten — never guessed into a group (the same
+ * "custom is never force-filed" rule the workspace sync follows).
+ */
+export function sopDepartmentGroup(department: string | null | undefined): string | null {
+  const value = typeof department === 'string' ? department.trim() : '';
+  return value ? departmentGroupOf(value) : null;
+}
+
+/**
+ * The stable `sop_embeddings` row identifier: always the `sops.id`, verbatim —
+ * never a disk path, department, slug or group. The same SOP therefore keeps
+ * the same vector row across the old and migrated layouts, and the backfill
+ * can only ever update the row it already owns.
+ */
+export function sopEmbeddingRowKey(sop: { id: string }): string {
+  const id = typeof sop?.id === 'string' ? sop.id : '';
+  if (!id.trim()) throw new Error('sopEmbeddingRowKey: a non-empty sop id is required');
+  return id;
+}
 
 // ---------------------------------------------------------------------------
 // SOP embed-text construction

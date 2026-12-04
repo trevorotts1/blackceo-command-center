@@ -339,6 +339,8 @@ def merge_config(config_path, departments):
             target["emoji"] = dept.get("emoji", target.get("emoji", ""))
             if "headTitle" in dept:
                 target["headTitle"] = dept["headTitle"]
+            if "department_group" in dept:
+                target["department_group"] = dept["department_group"]
             updated += 1
         else:
             entry = {
@@ -348,6 +350,8 @@ def merge_config(config_path, departments):
             }
             if "headTitle" in dept:
                 entry["headTitle"] = dept["headTitle"]
+            if "department_group" in dept:
+                entry["department_group"] = dept["department_group"]
             existing.append(entry)
             existing_by_id[dept_id] = entry
             added += 1
@@ -360,8 +364,132 @@ def merge_config(config_path, departments):
           f"kept={kept} total={len(existing)} -> {config_path}")
 
 
-# Reserved system/infrastructure workspaces
-# podcast + anthology: seeded by migration-113-podcast-anthology-seed;
+# ---------------------------------------------------------------------------
+# WF-08 — the ten real departments (FABLE-PLAN § WF-08 / master document § 2).
+#
+# MIRRORED, ENTRY FOR ENTRY, with src/lib/routing/departments.config.ts
+# (REAL_DEPARTMENTS + SPECIALTY_TO_DEPARTMENT). The two readers of the same
+# box must agree on an identity's home; tests/unit/
+# wf08-sync-department-group.test.ts asserts the generated map is identical.
+# Change one only by changing the other in the same commit.
+# ---------------------------------------------------------------------------
+REAL_DEPARTMENTS = [
+    {
+        "slug": "leadership-planning",
+        "specialties": ["research", "project-architecture-office", "master-orchestrator"],
+        "industry": ["local-market-intelligence", "product-management"],
+        "library_only": ["ai-ceo", "brainstorming", "future-launches"],
+        "compatibility": ["daily-briefing"],
+    },
+    {
+        "slug": "marketing-growth",
+        "specialties": ["marketing", "communications", "social-media", "paid-advertisement"],
+        "industry": ["community-management", "listings", "lead-generation", "open-house", "merchandising"],
+        "library_only": ["anthology", "black-woman-ink", "copywriting", "public-relations",
+                         "publishing-studio", "signature-quotes-hooks", "speaker-engagements",
+                         "trevors-books", "no-script"],
+        "compatibility": [],
+    },
+    {
+        "slug": "sales-partnerships",
+        "specialties": ["sales"],
+        "industry": ["brand-partnerships"],
+        "library_only": ["linkedin-crm"],
+        "compatibility": [],
+    },
+    {
+        "slug": "creative-media",
+        "specialties": ["graphics", "video", "audio", "presentations", "podcast"],
+        "industry": [],
+        "library_only": ["content-clips", "speeches-thought-leadership-studio"],
+        "compatibility": ["creative"],
+    },
+    {
+        "slug": "technology-automation",
+        "specialties": ["web-development", "funnels", "app-development", "crm", "engineering"],
+        "industry": ["devops"],
+        "library_only": ["ai-workforce-build-office", "automated-webinar", "product-development",
+                         "quiz-builder", "zero-human-workforce"],
+        "compatibility": [],
+    },
+    {
+        "slug": "customer-success",
+        "specialties": ["customer-support", "account-management"],
+        "industry": ["reviews-management", "recurring-service"],
+        "library_only": ["client-experience-booking", "founding-member-concierge",
+                         "client-meeting-intelligence", "relationships"],
+        "compatibility": [],
+    },
+    {
+        "slug": "operations-delivery",
+        "specialties": ["general-task", "scheduling-dispatch", "logistics-fulfillment"],
+        "industry": ["client-coaches", "course-creator", "showings", "closing-coordinator",
+                     "field-operations", "project-management"],
+        "library_only": ["launch-operations", "product-production", "coaching", "community-builder",
+                         "courses", "leadership-development", "spiritual-development",
+                         "zoom-google-meetings", "school-of-ai"],
+        "compatibility": ["operations", "hr-people", "hr"],
+    },
+    {
+        "slug": "finance-legal",
+        "specialties": ["billing-finance", "legal"],
+        "industry": [],
+        "library_only": [],
+        "compatibility": ["accounting"],
+    },
+    {
+        "slug": "quality-reliability",
+        "specialties": ["openclaw-maintenance", "bugs", "healer", "quality-control"],
+        "industry": [],
+        "library_only": ["rescue-rangers", "fleet-operations-and-rescue", "podcast-sandbox-pilot"],
+        "compatibility": ["security", "it-tech", "it"],
+    },
+    {
+        "slug": "personal-assistance",
+        "specialties": ["personal-assistant"],
+        "industry": [],
+        "library_only": ["my-ai-coach"],
+        "compatibility": [],
+    },
+]
+
+DEPARTMENT_GROUP_OF = {}
+for _dept in REAL_DEPARTMENTS:
+    DEPARTMENT_GROUP_OF[_dept["slug"]] = _dept["slug"]
+    for _identity in (_dept["specialties"] + _dept["industry"]
+                      + _dept["library_only"] + _dept["compatibility"]):
+        DEPARTMENT_GROUP_OF[_identity] = _dept["slug"]
+# The two verified aliases (FABLE-PLAN § 2): resolve before lookup.
+DEPARTMENT_GROUP_OF["billing"] = "finance-legal"
+DEPARTMENT_GROUP_OF["legal-compliance"] = "finance-legal"
+
+
+def _normalize_group_identifier(value):
+    key = value.strip().lower().replace("_", "-").replace(" ", "-")
+    if key.startswith("dept-"):
+        key = key[len("dept-"):]
+    return key
+
+
+def _department_group(entry):
+    """The one real department this build entry belongs to, or None (custom).
+
+    An explicit ``department_group`` on the entry WINS; otherwise the registry
+    resolves the entry's id/slug/folder/name. A client-created identity resolves
+    to None and is never re-parented.
+    """
+    explicit = entry.get("department_group")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    for candidate in (entry.get("id"), entry.get("slug"), entry.get("folder"), entry.get("name")):
+        if isinstance(candidate, str) and candidate.strip():
+            group = DEPARTMENT_GROUP_OF.get(_normalize_group_identifier(candidate))
+            if group:
+                return group
+    return None
+
+
+# Reserved system/infrastructure workspaces# podcast + anthology: seeded by migration-113-podcast-anthology-seed;
 # must never be deleted by --prune even though they are absent from
 # the Zero Human Company departments.json build snapshot.
 RESERVED_WORKSPACE_IDS = frozenset({
@@ -456,6 +584,17 @@ def _ensure_archive_columns(cur):
         cur.execute("ALTER TABLE workspaces ADD COLUMN archived_at TEXT")
     if "archived_reason" not in cols:
         cur.execute("ALTER TABLE workspaces ADD COLUMN archived_reason TEXT")
+
+def _ensure_department_group_column(cur):
+    """Make sure workspaces carries department_group (WF-08 / migration 182).
+
+    This script can run before the CC app has booted on a fresh box, so it adds
+    the column itself instead of writing a row the schema cannot hold. Purely
+    additive: an existing value is never touched here (the UPDATEs use COALESCE).
+    """
+    cols = [r[1] for r in cur.execute("PRAGMA table_info(workspaces)").fetchall()]
+    if "department_group" not in cols:
+        cur.execute("ALTER TABLE workspaces ADD COLUMN department_group TEXT")
 
 
 def _archive_workspace(cur, wid, reason):
@@ -671,6 +810,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
     """)
 
     _ensure_archive_columns(cur)
+    _ensure_department_group_column(cur)
 
     slug = company_info["slug"]
     company_config = json.dumps({"brand": {
@@ -762,6 +902,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
         name = dept["name"]
         description = f"{name} department workspace"
         icon = dept.get("emoji", "\U0001f4c1")
+        group = _department_group(dept)
         matched = _match_existing(dept_id, name)
         # An exact-id match may have its slug normalized to the id; a row matched
         # by NAME or ALIAS keeps its own slug -- rewriting it to the build's id is
@@ -783,18 +924,20 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             if dept_id.lower() in ENGINE_WORKSPACE_IDS:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=?, icon=?
+                    SET name=?, description=?, icon=?,
+                        department_group=COALESCE(?, department_group)
                     WHERE id=?
-                """, (name, description, icon, dept_id))
+                """, (name, description, icon, group, dept_id))
                 if normalize_slug:
                     cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
             else:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=?, icon=?, company_id=?
+                    SET name=?, description=?, icon=?, company_id=?,
+                        department_group=COALESCE(?, department_group)
                     WHERE id=?
-                """, (name, description, icon, slug, dept_id))
+                """, (name, description, icon, slug, group, dept_id))
                 if normalize_slug:
                     cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
@@ -803,9 +946,9 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
                           f"{existing[dept_id]!r} -> {slug!r}")
         else:
             cur.execute("""
-                INSERT INTO workspaces (id, name, slug, description, icon, company_id)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (dept_id, name, dept_id, description, icon, slug))
+                INSERT INTO workspaces (id, name, slug, description, icon, company_id, department_group)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (dept_id, name, dept_id, description, icon, slug, group))
             inserted += 1
             print(f"  [sync] inserted workspace: {dept_id} ({name})")
 

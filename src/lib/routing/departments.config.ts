@@ -44,6 +44,213 @@ export interface DepartmentConfig {
    * when keywords match equally across multiple departments.
    */
   priority: number;
+  /**
+   * WF-08: the one real department (of the ten) this team row belongs to.
+   * Stamped on every DEFAULT_DEPARTMENTS row below; mirrored onto
+   * `workspaces.department_group` by migration 182 and the build-state sync.
+   * ABSENT means "custom team" — never force-filed into a department.
+   */
+  departmentGroup?: string;
+}
+
+/**
+ * WF-08 — the ten real departments (FABLE-PLAN § 2, master document § 2).
+ *
+ * These are the DEPARTMENT ROWS the board groups by. The 26-row
+ * DEFAULT_DEPARTMENTS floor below is unchanged and stays the routing universe;
+ * each of its rows names its home here through `DepartmentConfig.departmentGroup`.
+ *
+ * Membership is a separate relation, never an alias: a department id is never
+ * run through `canonicalDeptSlug` and never rewritten. `compatibility` exists
+ * only so an old identifier still lands in the same place.
+ */
+export interface DepartmentGroup {
+  /** Stable department id — also the workspace slug the build writes. */
+  slug: string;
+  /** Display label. */
+  label: string;
+  charter: string;
+  /** The kept standard specialties (the 30-specialty floor lives inside these). */
+  specialties: readonly string[];
+  /** Industry-only identities that belong to this department. */
+  industry: readonly string[];
+  /** Library-only identities that belong to this department. */
+  libraryOnly: readonly string[];
+  /** Compatibility references — old identifiers that still resolve here. */
+  compatibility: readonly string[];
+}
+
+export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = [
+  {
+    slug: 'leadership-planning',
+    label: 'Leadership & Planning',
+    charter: 'Strategy, operating cadence, research and the executive line.',
+    specialties: ['research', 'project-architecture-office', 'master-orchestrator'],
+    industry: ['local-market-intelligence', 'product-management'],
+    libraryOnly: ['ai-ceo', 'brainstorming', 'future-launches'],
+    compatibility: ['daily-briefing'],
+  },
+  {
+    slug: 'marketing-growth',
+    label: 'Marketing & Growth',
+    charter: 'Demand generation, brand, audience and every publishing surface.',
+    specialties: ['marketing', 'communications', 'social-media', 'paid-advertisement'],
+    industry: ['community-management', 'listings', 'lead-generation', 'open-house', 'merchandising'],
+    libraryOnly: [
+      'anthology',
+      'black-woman-ink',
+      'copywriting',
+      'public-relations',
+      'publishing-studio',
+      'signature-quotes-hooks',
+      'speaker-engagements',
+      'trevors-books',
+      'no-script',
+    ],
+    compatibility: [],
+  },
+  {
+    slug: 'sales-partnerships',
+    label: 'Sales & Partnerships',
+    charter: 'Qualifying leads, closing sales, referrals and commercial partnerships.',
+    specialties: ['sales'],
+    industry: ['brand-partnerships'],
+    libraryOnly: ['linkedin-crm'],
+    compatibility: [],
+  },
+  {
+    slug: 'creative-media',
+    label: 'Creative & Media',
+    charter: 'Graphics, slides, video, audio and podcast production.',
+    specialties: ['graphics', 'video', 'audio', 'presentations', 'podcast'],
+    industry: [],
+    libraryOnly: ['content-clips', 'speeches-thought-leadership-studio'],
+    compatibility: ['creative'],
+  },
+  {
+    slug: 'technology-automation',
+    label: 'Technology & Automation',
+    charter: 'Building and running the systems: web, apps, funnels, CRM and engineering.',
+    specialties: ['web-development', 'funnels', 'app-development', 'crm', 'engineering'],
+    industry: ['devops'],
+    libraryOnly: [
+      'ai-workforce-build-office',
+      'automated-webinar',
+      'product-development',
+      'quiz-builder',
+      'zero-human-workforce',
+    ],
+    compatibility: [],
+  },
+  {
+    slug: 'customer-success',
+    label: 'Customer Success',
+    charter: 'Support, client relationships, renewals and retention.',
+    specialties: ['customer-support', 'account-management'],
+    industry: ['reviews-management', 'recurring-service'],
+    libraryOnly: [
+      'client-experience-booking',
+      'founding-member-concierge',
+      'client-meeting-intelligence',
+      'relationships',
+    ],
+    compatibility: [],
+  },
+  {
+    slug: 'operations-delivery',
+    label: 'Operations & Delivery',
+    charter: 'Getting the work out the door: scheduling, logistics, projects and delivery.',
+    specialties: ['general-task', 'scheduling-dispatch', 'logistics-fulfillment'],
+    industry: [
+      'client-coaches',
+      'course-creator',
+      'showings',
+      'closing-coordinator',
+      'field-operations',
+      'project-management',
+    ],
+    libraryOnly: [
+      'launch-operations',
+      'product-production',
+      'coaching',
+      'community-builder',
+      'courses',
+      'leadership-development',
+      'spiritual-development',
+      'zoom-google-meetings',
+      'school-of-ai',
+    ],
+    compatibility: ['operations', 'hr-people', 'hr'],
+  },
+  {
+    slug: 'finance-legal',
+    label: 'Finance & Legal',
+    charter: 'Money in, money out, the books and the contracts. Separate scopes, never merged.',
+    specialties: ['billing-finance', 'legal'],
+    industry: [],
+    libraryOnly: [],
+    compatibility: ['accounting'],
+  },
+  {
+    slug: 'quality-reliability',
+    label: 'Quality & Reliability',
+    charter: 'Keeping the machine healthy: maintenance, bugs, healing and quality control.',
+    specialties: ['openclaw-maintenance', 'bugs', 'healer', 'quality-control'],
+    industry: [],
+    libraryOnly: ['rescue-rangers', 'fleet-operations-and-rescue', 'podcast-sandbox-pilot'],
+    compatibility: ['security', 'it-tech', 'it'],
+  },
+  {
+    slug: 'personal-assistance',
+    label: 'Personal Assistance',
+    charter: 'The owner’s own line. Private to the owner.',
+    specialties: ['personal-assistant'],
+    industry: [],
+    libraryOnly: ['my-ai-coach'],
+    compatibility: [],
+  },
+];
+
+/**
+ * Identifier -> department id, for EVERY identity that ships: specialties,
+ * industry-only, library-only, compatibility references, and the ten
+ * department ids themselves. The two verified aliases resolve first.
+ * Generated from REAL_DEPARTMENTS so it cannot drift.
+ */
+export const SPECIALTY_TO_DEPARTMENT: Readonly<Record<string, string>> = Object.freeze(
+  (() => {
+    const map: Record<string, string> = {};
+    for (const dept of REAL_DEPARTMENTS) {
+      map[dept.slug] = dept.slug;
+      for (const id of [...dept.specialties, ...dept.industry, ...dept.libraryOnly, ...dept.compatibility]) {
+        map[id] = dept.slug;
+      }
+    }
+    // The two verified aliases (FABLE-PLAN § 2): resolve before lookup.
+    map['billing'] = 'finance-legal';
+    map['legal-compliance'] = 'finance-legal';
+    return map;
+  })(),
+);
+
+/** Normalize an identifier the way the on-disk folders are named. */
+function normalizeGroupIdentifier(identifier: string): string {
+  return identifier.trim().toLowerCase().replace(/^dept-/, '').replace(/[\s_]+/g, '-');
+}
+
+/**
+ * The one real department an identifier belongs to, or null when the identity
+ * is client-created (the `custom` rule — never re-parented, never guessed).
+ */
+export function departmentGroupOf(identifier: string | null | undefined): string | null {
+  if (!identifier) return null;
+  const key = normalizeGroupIdentifier(identifier);
+  return SPECIALTY_TO_DEPARTMENT[key] ?? null;
+}
+
+/** The kept standard specialties of one department; [] for an unknown id. */
+export function specialtiesOfDepartment(slug: string): readonly string[] {
+  return REAL_DEPARTMENTS.find((d) => d.slug === slug)?.specialties ?? [];
 }
 
 /**
@@ -995,6 +1202,14 @@ export const DEFAULT_DEPARTMENTS: DepartmentConfig[] = [
     priority: 7,
   }
 ];
+
+// WF-08: stamp every existing team row with its real department. Done here,
+// once, from the generated map — a hand-copied field per row is 26 places to
+// drift. A row whose id resolves to no department keeps `departmentGroup`
+// undefined (custom team), which is exactly what migration 182 leaves NULL.
+for (const row of DEFAULT_DEPARTMENTS) {
+  if (!row.departmentGroup) row.departmentGroup = departmentGroupOf(row.id) ?? undefined;
+}
 
 // ---------------------------------------------------------------------------
 // U107 (E5-2, closes G2a) — vertical never force-added to a client who is not
