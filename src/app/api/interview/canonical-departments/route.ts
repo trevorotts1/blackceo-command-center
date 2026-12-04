@@ -22,10 +22,28 @@ import { deliverInterviewOperation } from '@/lib/interview/remote-protocol';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { listCanonicalDepartments, InterviewScriptError } from '@/lib/interview/seam';
+import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+
+/** One of the ten departments, with today's specialty identifiers unchanged. */
+export interface DepartmentGroup {
+  id: string;
+  label: string;
+  specialties: string[];
+}
+
+/** The ten departments in master-document order, each with its specialties. */
+export function departmentGroups(): DepartmentGroup[] {
+  return DEPARTMENTS.map((d) => ({ id: d.id, label: d.label, specialties: specialtiesOf(d.id) }));
+}
+
+/** Attach `groups` next to the live list; every existing key passes through unchanged. */
+export function withGroups<T extends object>(departments: T): T & { groups: DepartmentGroup[] } {
+  return { ...departments, groups: departmentGroups() };
+}
 
 export async function GET(req: NextRequest) {
   const tenant=await resolveInterviewTenant(req); const refused=refuseUnverifiedTenant(tenant); if(refused)return refused;
@@ -37,7 +55,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const departments = await listCanonicalDepartments();
-    return NextResponse.json(departments, { status: 200 });
+    return NextResponse.json(withGroups(departments), { status: 200 });
   } catch (err) {
     // Exit 1 from list-canonical-departments.py means the naming map is
     // missing/broken. This is a transient infrastructure issue, not a client

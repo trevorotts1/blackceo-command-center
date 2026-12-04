@@ -15,6 +15,9 @@
  *      from the agent's handoff synthesis (passed in as `synthesis`).
  *   2. GROUPED ANSWER LIST — every recorded answer, grouped by phase, scannable
  *      and editable side-by-side. Each row can flip into an inline editor.
+ *   2b. TEAM BY DEPARTMENT — the saved keep/remove decisions grouped under their
+ *      home department (ten departments, then "Your custom teams"). Read-only:
+ *      it shows the decisions, it never changes them.
  *   3. SKIPPED-QUESTION CIRCLE-BACK QUEUE — the questions the owner passed on
  *      (from GET /api/interview/state → resume.skippedQuestions), each with a
  *      "answer this now" affordance that hands control back to the conversation
@@ -78,6 +81,7 @@ import {
   ivStaggerParent,
   ivStaggerChild,
 } from './interview-theme';
+import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
 import { refreshInterviewGate } from '@/components/interview/gate-actions';
 import { fetchWithCsrfHeal } from '@/lib/interview/browser-recovery';
 
@@ -181,6 +185,10 @@ interface StateResponse {
     complete: boolean;
     missing: string[];
     rejections: string[];
+    /** Specialty ids the owner kept (`decisionCoverage.covered` on the state route). */
+    covered?: string[];
+    /** Specialty ids the owner removed (`decisionCoverage.declined` on the state route). */
+    declined?: string[];
   };
   progress: {
     lastQuestionNumber: number | null;
@@ -324,6 +332,62 @@ function formatMissing(data: CompleteResponse): string {
         : m.reason,
     )
     .join(' ');
+}
+
+/* -------------------------------------------------------------------------- */
+/* team decisions grouped by department (UI-03)                                */
+/* -------------------------------------------------------------------------- */
+
+/** The heading for client-created identities with no shipped home department. */
+export const CUSTOM_DEPARTMENTS_LABEL = 'Your custom teams';
+
+/** One specialty's saved decision inside the department-grouped review. */
+export interface ReviewSpecialtyDecision {
+  id: string;
+  /** True when the owner kept it, false when they removed it. */
+  kept: boolean;
+}
+
+/** A department in the review, with its saved specialty decisions beneath it. */
+export interface ReviewDepartmentGroup {
+  id: string;
+  label: string;
+  specialties: ReviewSpecialtyDecision[];
+}
+
+/**
+ * Group the saved team decisions by their home department — the ten departments
+ * in master-document order, then "Your custom teams" last.
+ *
+ * Read-only: it only reads the covered (kept) and declined (removed) id lists
+ * the state route already returns, and never changes a saved decision.
+ */
+export function groupDecisionsByDepartment(
+  covered: readonly string[],
+  declined: readonly string[],
+): ReviewDepartmentGroup[] {
+  const buckets = new Map<string, ReviewSpecialtyDecision[]>();
+  const add = (id: string, kept: boolean) => {
+    const department = departmentOf(id);
+    const bucket = buckets.get(department);
+    if (bucket) bucket.push({ id, kept });
+    else buckets.set(department, [{ id, kept }]);
+  };
+  for (const id of covered) add(id, true);
+  for (const id of declined) add(id, false);
+
+  const groups: ReviewDepartmentGroup[] = [];
+  for (const department of DEPARTMENTS) {
+    const specialties = buckets.get(department.id);
+    if (specialties && specialties.length > 0) {
+      groups.push({ id: department.id, label: department.label, specialties });
+    }
+  }
+  const custom = buckets.get('custom');
+  if (custom && custom.length > 0) {
+    groups.push({ id: 'custom', label: CUSTOM_DEPARTMENTS_LABEL, specialties: custom });
+  }
+  return groups;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -584,6 +648,13 @@ export default function ReviewScreen({
   // returns above, so it must not be a useMemo (rules of hooks).
   const grouped = groupByPhase(rows);
 
+  // The saved team decisions, grouped under their home department. Read-only:
+  // this only displays what was already decided; it never changes a decision.
+  const departmentDecisions = groupDecisionsByDepartment(
+    state?.decisionCoverage?.covered ?? [],
+    state?.decisionCoverage?.declined ?? [],
+  );
+
   return (
     <div className={ivcx(iv.root, className)}>
       <div className={iv.stage} style={{ maxWidth: '52rem' }}>
@@ -652,6 +723,93 @@ export default function ReviewScreen({
               ))}
             </motion.section>
           ))
+        )}
+
+        {/* ── team decisions, grouped by department ──────────────────────
+            Each saved keep/remove shows under its home department, so the
+            read-back mirrors the team screen. Read-only — nothing here changes
+            a decision the owner already made. */}
+        {departmentDecisions.length > 0 && (
+          <motion.section
+            aria-label="Your team, by department"
+            variants={ivStaggerParent}
+            initial="initial"
+            animate="animate"
+            style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}
+          >
+            <h2
+              style={{
+                margin: 0,
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                color: 'var(--iv-ink-faint)',
+              }}
+            >
+              Your team, by department
+            </h2>
+            {departmentDecisions.map((department) => (
+              <motion.div
+                key={department.id}
+                variants={ivStaggerChild}
+                className={iv.card}
+                style={{ padding: '0.9rem 1rem' }}
+              >
+                <h3
+                  style={{
+                    margin: 0,
+                    fontSize: '0.95rem',
+                    fontWeight: 600,
+                    color: 'var(--iv-ink)',
+                  }}
+                >
+                  {department.label}
+                </h3>
+                <ul
+                  style={{
+                    listStyle: 'none',
+                    margin: '0.45rem 0 0',
+                    padding: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.3rem',
+                  }}
+                >
+                  {department.specialties.map((specialty) => (
+                    <li
+                      key={specialty.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.45rem',
+                        fontSize: '0.9rem',
+                        color: 'var(--iv-ink-soft)',
+                      }}
+                    >
+                      {specialty.kept ? (
+                        <CheckCircle2
+                          className="h-4 w-4"
+                          aria-hidden
+                          style={{ color: 'var(--iv-accent-strong)', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <X
+                          className="h-4 w-4"
+                          aria-hidden
+                          style={{ color: 'var(--iv-ink-faint)', flexShrink: 0 }}
+                        />
+                      )}
+                      <span>{specialty.id}</span>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--iv-ink-faint)' }}>
+                        {specialty.kept ? 'Kept' : 'Removed'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </motion.div>
+            ))}
+          </motion.section>
         )}
 
         {/* ── keep a copy: the durable questions-and-answers document ──────
