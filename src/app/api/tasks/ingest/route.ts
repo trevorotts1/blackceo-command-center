@@ -7,6 +7,7 @@ import { createTaskCore, validateProducerPersonaBundle } from '@/lib/tasks';
 import { parseOperatorPresentationContract, ensureOperatorPresentationContract } from '@/lib/presentation-operator-contract';
 import type { PersonaBundle } from '@/lib/types';
 import { routeTask } from '@/lib/routing/department-router';
+import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
 import type { TaskPriority } from '@/lib/types';
 import { notifyOwnerSchemaError } from '@/lib/owner-reports';
 import { isWorkforceProvisioned } from '@/lib/routing/workforce-provisioned';
@@ -49,6 +50,9 @@ import { changeRequestRef, splitJobs } from '@/lib/intake/job-split';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+
+/** The ten shipped department ids (lowercase) — CC-04 refusal scope. */
+const DEPARTMENT_IDS = new Set(DEPARTMENTS.map((department) => department.id));
 
 /**
  * INGEST-07 — request-time schema self-heal guard.
@@ -589,6 +593,27 @@ export async function POST(request: NextRequest) {
     const departmentSlug =
       typeof body.department_slug === 'string' ? body.department_slug.trim() : undefined;
 
+    // WFC CC-04 — parent-identifier refusal (master section 7). A department id
+    // is NOT a specialty: the persona maps key on specialty identifiers, so a
+    // department id reaching them silently falls back to the generic pool and
+    // SOP eligibility goes unfiltered. A department with exactly one specialty
+    // resolves to it; any other department is refused 422. Old specialty
+    // payloads pass through untouched.
+    let departmentSlugFromGroup = departmentSlug;
+    if (departmentSlug && DEPARTMENT_IDS.has(departmentSlug.toLowerCase())) {
+      const groupSpecialties = specialtiesOf(departmentSlug.toLowerCase());
+      if (groupSpecialties.length === 1) {
+        departmentSlugFromGroup = groupSpecialties[0];
+      } else {
+        return NextResponse.json(
+          {
+            error: `department_slug '${departmentSlug}' is a department, not a specialty. Send one of: ${groupSpecialties.join(', ')}.`,
+          },
+          { status: 422 },
+        );
+      }
+    }
+
     // Parent ownership must be proven by its workspace or durable creation identity.
     // An unassigned workspace is not evidence that a task belongs to this company.
     const parentTaskIdRaw =
@@ -740,9 +765,9 @@ export async function POST(request: NextRequest) {
     // parking at 7.5 for human sign-off.
     const SKILL6_SURVEY_SLUGS = new Set(['survey', 'form', 'quiz']);
     const resolvedDeptSlug =
-      departmentSlug && SKILL6_SURVEY_SLUGS.has(departmentSlug.toLowerCase())
+      departmentSlugFromGroup && SKILL6_SURVEY_SLUGS.has(departmentSlugFromGroup.toLowerCase())
         ? 'web-development'
-        : departmentSlug;
+        : departmentSlugFromGroup;
 
     if (presentationIntake && resolvedDeptSlug?.toLowerCase() !== 'presentations') {
       return NextResponse.json({ error: 'presentation_intake requires department_slug=presentations' }, { status: 400 });
