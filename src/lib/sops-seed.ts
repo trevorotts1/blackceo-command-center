@@ -28,7 +28,7 @@
  * Canonical department slugs (one starter SOP each): marketing, sales,
  * billing-finance, customer-support, legal, web-development, app-development,
  * graphics, video, audio, research, communications, crm, openclaw-maintenance,
- * social-media, paid-advertisement.
+ * social-media, paid-advertisement, engineering.
  */
 
 import type Database from 'better-sqlite3';
@@ -339,6 +339,24 @@ export const STARTER_SOPS: SeedSOP[] = [
     ],
     success_criteria: 'Campaign hits target ROAS and scales without breaking it',
     persona_hints: ['godin-purple-cow', 'priestley-key-person-influence', 'bly-copywriters-handbook'],
+  },
+
+  // 17. Engineering
+  {
+    slug: 'engineering-service-change',
+    name: 'Engineering Service Change',
+    description: 'Design, build, test and ship a change to the company\'s own software and infrastructure without breaking production.',
+    department: 'engineering',
+    task_keywords: 'engineering,backend,frontend,api,database,schema,migration,infrastructure,devops,deploy,code,review,test',
+    steps: [
+      { name: 'Confirm the requirement', checklist: ['Acceptance criteria', 'Interfaces affected (API, DB, UI)', 'Rollback path'], success_criteria: 'Change is specified before code is written' },
+      { name: 'Design + risk review', checklist: ['Schema or API compatibility', 'Failure modes', 'Monitoring and alerting'], success_criteria: 'Risks named and mitigated, not deferred' },
+      { name: 'Build + test', checklist: ['Automated tests for the change', 'Existing suite green', 'No secrets in code'], success_criteria: 'CI green on the change, coverage honest' },
+      { name: 'Safe deploy', checklist: ['Deploy to staging', 'Smoke check', 'Phased promote with rollback ready'], success_criteria: 'Production healthy after deploy, rollback unused' },
+      { name: 'Post-deploy review', checklist: ['Error rate and latency checked', 'Runbook updated', 'Follow-up tickets filed'], success_criteria: 'Change is documented and observable' },
+    ],
+    success_criteria: 'Change ships with CI green, no error-rate regression, and a tested rollback path',
+    persona_hints: ['martin-clean-code', 'beck-tdd', 'fowler-refactoring'],
   },
 ];
 
