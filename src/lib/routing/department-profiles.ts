@@ -70,6 +70,12 @@ export const DEPARTMENT_PROFILES: Record<string, DepartmentProfile> = {
     not: 'Not the marketing website (Web Development), not a one-off bug report to log (Bugs), not a product requirements plan for a big program (Project Architecture Office).',
     words: ['app', 'ios', 'android', 'pwa', 'mobile', 'desktop tool'],
   },
+  engineering: {
+    owns: 'Software engineering for the company itself: system design, APIs, backend and frontend code, databases, infrastructure, deployment, code review, testing and production reliability.',
+    typical: ['design a backend service', 'build or change an API', 'database schema and migration', 'infrastructure and deployment pipeline', 'code review and refactor', 'add automated tests', 'fix a production reliability problem'],
+    not: 'Not an app shipped as a product (App Development), not the marketing website (Web Development), not logging a bug report (Bugs), not fixing a recurring process failure (Healer).',
+    words: ['backend', 'frontend', 'api', 'system design', 'database', 'schema', 'migration', 'infrastructure', 'devops', 'deploy', 'ci/cd', 'refactor', 'code review', 'unit test', 'reliability'],
+  },
   graphics: {
     owns: 'Visual design: logos, flyers, graphics, thumbnails, infographics, business cards and slide decks.',
     typical: ['design a logo', 'Instagram graphic', 'YouTube thumbnail', 'flyer', 'slides for a talk', 'business card', 'infographic'],
