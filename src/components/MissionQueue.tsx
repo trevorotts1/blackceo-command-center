@@ -36,6 +36,7 @@ import {
 import { visibleRange, thumbMetrics, trackClickToScrollLeft, hasOverflow } from '@/lib/board/kanban-scroll';
 import { taskToColumnId, columnIdToStatus, STALE_COLUMN_ID } from '@/lib/board-projection';
 import { canonicalDeptFromAnyLabel, canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import { departmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
 
 // Board kind: 'task' renders the existing 7-column task board (unchanged);
 // 'bug' renders the 7-lane Bugs Department board backed by /api/bugs.
@@ -242,6 +243,23 @@ export const departmentNames: Record<string, string> = {
   'anthology': 'Anthology',
   'general-task': 'General Task',
 };
+
+// UI-06 — the ten parent department labels, from the one resolver (CC-01).
+// The card pill above names the specialty; this names the department it
+// belongs to, so the board never shows a specialty in isolation.
+const DEPARTMENT_LABELS: Record<string, string> = Object.fromEntries(
+  DEPARTMENTS.map((d) => [d.id, d.label]),
+);
+
+/** Parent department label for a task's specialty identity, or null when the
+ *  identity has no home in the ten departments (`custom`). Exported so the
+ *  unit test asserts THIS implementation, not a re-declared copy. */
+export function departmentLabelOf(identity: string | null | undefined): string | null {
+  if (!identity) return null;
+  const departmentId = departmentOf(canonicalDeptSlug(identity));
+  if (departmentId === 'custom') return null;
+  return DEPARTMENT_LABELS[departmentId] ?? null;
+}
 
 export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7 }: MissionQueueProps) {
   const { tasks, agents, isLoading, updateTaskStatus, updateTask, addEvent, selectedDepartment, setSelectedDepartment } = useMissionControl();
@@ -1860,6 +1878,9 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
   const isSelected = useMissionControl((s) => s.selectedTaskIds.has(task.id));
   const toggleSelection = useMissionControl((s) => s.toggleTaskSelection);
 
+  // UI-06 — parent department label shown next to the specialty chip.
+  const departmentLabel = departmentLabelOf(task.department);
+
 
   // Status pill — FIX 51a: extracted to kanban/StatusPill.tsx (shared with
   // PresentationParentCard); style/label maps no longer live here.
@@ -2114,6 +2135,18 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
         {task.department && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">
             {departmentEmojis[canonicalDeptSlug(task.department)] || departmentEmojis[task.department.toLowerCase()] || '🏢'} {departmentNames[canonicalDeptSlug(task.department)] || departmentNames[task.department.toLowerCase()] || task.department}
+          </span>
+        )}
+
+        {/* UI-06 — Department label next to the specialty. The pill above names
+            the specialty; this names its one home department so the operator
+            never sees a specialty with no department context. */}
+        {departmentLabel && (
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100"
+            title={`${departmentNames[canonicalDeptSlug(task.department)] || task.department} is a specialty in the ${departmentLabel} department.`}
+          >
+            {departmentLabel}
           </span>
         )}
 

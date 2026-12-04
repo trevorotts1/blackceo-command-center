@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Plus, ChevronRight, ChevronLeft, Zap, ZapOff, Loader2, ArrowLeft } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
+import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
 
 type FilterTab = 'all' | 'active' | 'idle';
 /**
@@ -57,6 +58,43 @@ interface Department {
   agentStatus: AgentStatus;
   /** Open tasks: every task in the department whose status is not `done`. */
   openTaskCount: number;
+}
+
+/** A canonical department and the sidebar entries whose identity it homes. */
+export interface DepartmentGroup<T extends { id: string } = { id: string }> {
+  id: string;
+  label: string;
+  items: T[];
+}
+
+/**
+ * UI-05 — group sidebar entries by canonical home department.
+ *
+ * `departmentOf()` resolves each entry's slug to one of the ten departments
+ * (CC-01); entries it cannot resolve are client-created identities and collect
+ * under a final "Your custom teams" group. Groups follow the canonical
+ * department order and only appear when they hold at least one entry.
+ */
+export function groupByDepartment<T extends { id: string }>(items: T[]): DepartmentGroup<T>[] {
+  const buckets = new Map<string, T[]>();
+  for (const item of items) {
+    const department = departmentOf(item.id);
+    const bucket = buckets.get(department);
+    if (bucket) bucket.push(item);
+    else buckets.set(department, [item]);
+  }
+
+  const groups: DepartmentGroup<T>[] = DEPARTMENTS.filter((d) => buckets.has(d.id)).map((d) => ({
+    id: d.id,
+    label: d.label,
+    items: buckets.get(d.id) ?? [],
+  }));
+
+  const custom = buckets.get('custom');
+  if (custom && custom.length > 0) {
+    groups.push({ id: 'custom', label: 'Your custom teams', items: custom });
+  }
+  return groups;
 }
 
 interface AgentsSidebarProps {
@@ -463,7 +501,14 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
         {/* Divider */}
         {!isMinimized && <div className="border-t border-gray-100 my-2" />}
 
-        {filteredDepartments.map((dept) => {
+        {groupByDepartment(filteredDepartments).map((group) => (
+          <div key={group.id} data-testid={`dept-group-${group.id}`}>
+            {!isMinimized && (
+              <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                {group.label}
+              </div>
+            )}
+            {group.items.map((dept) => {
           const isSelected = selectedDepartment === dept.id;
 
           if (isMinimized) {
@@ -556,7 +601,9 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
               </div>
             </button>
           );
-        })}
+            })}
+          </div>
+        ))}
       </div>
     </aside>
     </>

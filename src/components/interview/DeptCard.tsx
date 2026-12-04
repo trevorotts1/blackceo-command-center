@@ -25,6 +25,7 @@
  * so the P3-4 jargon lint has nothing to flag.
  */
 
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Check,
@@ -41,6 +42,48 @@ import { iv, ivcx, ivStaggerChild } from './interview-theme';
 export type DeptVerb = 'yes' | 'no' | 'later';
 
 export type DeptKind = 'core' | 'recommended' | 'custom';
+
+/** The saved decision for one specialty inside a department. */
+export interface DeptSpecialty {
+  id: string;
+  name: string;
+  /** Saved keep/remove decision. This is the only field `hidden` never touches. */
+  kept: boolean;
+  /** Visibility only: a hidden specialty keeps its saved decision unchanged. */
+  hidden?: boolean;
+}
+
+/** A department card's three-state summary over its specialties. */
+export type DeptKeepState = 'all' | 'some' | 'none';
+
+export interface DeptKeepSummary {
+  state: DeptKeepState | null;
+  kept: number;
+  total: number;
+}
+
+/**
+ * Derive the card's three-state summary (all / some / none kept).
+ *
+ * Only `kept` counts. `hidden` is a view flag, so hiding a specialty must never
+ * read as a decline (or as a keep). An absent or empty list yields `state: null`.
+ */
+export function summarizeKeptSpecialties(
+  specialties?: readonly DeptSpecialty[] | null,
+): DeptKeepSummary {
+  const list = specialties ?? [];
+  const total = list.length;
+  if (total === 0) return { state: null, kept: 0, total: 0 };
+  const kept = list.reduce((count, specialty) => count + (specialty.kept ? 1 : 0), 0);
+  const state: DeptKeepState = kept === total ? 'all' : kept === 0 ? 'none' : 'some';
+  return { state, kept, total };
+}
+
+const KEEP_STATE_LABEL: Record<DeptKeepState, string> = {
+  all: 'All kept',
+  some: 'Some kept',
+  none: 'None kept',
+};
 
 export interface DeptCardProps {
   /** Canonical (or custom) department id — the value sent to the decision writer. */
@@ -70,6 +113,14 @@ export interface DeptCardProps {
   /** Opt a custom department out of the workforce (custom only). */
   onRemove?: () => void;
   /**
+   * Per-specialty saved decisions. When supplied, the card renders the
+   * three-state summary (all / some / none kept) and the specialty list instead
+   * of the legacy department-level buttons. Per-specialty is what gets saved.
+   */
+  specialties?: readonly DeptSpecialty[];
+  /** Relay a specialty keep/remove press (never fired by the Hide control). */
+  onToggleSpecialty?: (specialtyId: string, nextKept: boolean) => void;
+  /**
    * AI Workforce standard-first (PHASE 6 item 6): true → the card shows the
    * THIRD state — KEEP (default, the foundation is already built) / REMOVE
    * (confirmed decline with loss warning) / TUNE (want to personalize content).
@@ -98,9 +149,14 @@ export default function DeptCard({
   disabled = false,
   onDecide,
   onRemove,
+  specialties,
+  onToggleSpecialty,
   standardReady = false,
 }: DeptCardProps) {
   const isCustom = kind === 'custom';
+  const [specialtiesHidden, setSpecialtiesHidden] = useState(false);
+  const hasSpecialties = (specialties?.length ?? 0) > 0;
+  const keepSummary = summarizeKeptSpecialties(specialties);
   // A custom department is kept by default, so it reads as covered even without
   // a written decision. Canonical cards are covered only on server confirmation
   // OR (PHASE 6 item 6) when the box is standard-prebuilt — the foundation is
@@ -158,7 +214,81 @@ export default function DeptCard({
       </p>
 
       {/* ── controls ───────────────────────────────────────────────────────── */}
-      {isCustom ? (
+      {hasSpecialties ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+            <span
+              data-dept-keep-state={keepSummary.state ?? undefined}
+              className={
+                keepSummary.state === 'none'
+                  ? iv.badgeDeclined
+                  : keepSummary.state === 'some'
+                    ? iv.badgePending
+                    : iv.badgeCovered
+              }
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {keepSummary.state ? KEEP_STATE_LABEL[keepSummary.state] : 'No specialties'}
+              {keepSummary.state === 'some' ? ` (${keepSummary.kept} of ${keepSummary.total})` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSpecialtiesHidden((hidden) => !hidden)}
+              className={iv.btnQuiet}
+              aria-expanded={!specialtiesHidden}
+              aria-label={specialtiesHidden ? `Show ${name} specialties` : `Hide ${name} specialties`}
+            >
+              {specialtiesHidden ? 'Show' : 'Hide'}
+            </button>
+          </div>
+          {!specialtiesHidden && (
+            <ul
+              style={{
+                listStyle: 'none',
+                margin: 0,
+                padding: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.35rem',
+              }}
+            >
+              {specialties?.map((specialty) => (
+                <li
+                  key={specialty.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
+                    fontSize: '0.85rem',
+                    color: 'var(--iv-ink-soft)',
+                  }}
+                >
+                  <span>{specialty.name}</span>
+                  {onToggleSpecialty ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleSpecialty(specialty.id, !specialty.kept)}
+                      disabled={disabled || busy}
+                      className={ivcx(iv.btnQuiet, busy && 'is-busy')}
+                      aria-pressed={specialty.kept}
+                      aria-label={
+                        specialty.kept
+                          ? `Remove ${specialty.name}`
+                          : `Keep ${specialty.name}`
+                      }
+                    >
+                      {specialty.kept ? 'Remove' : 'Keep'}
+                    </button>
+                  ) : (
+                    <span>{specialty.kept ? 'Kept' : 'Removed'}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : isCustom ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', color: 'var(--iv-accent-strong)' }}>
             <Check className="h-4 w-4" aria-hidden />
@@ -238,7 +368,7 @@ export default function DeptCard({
       )}
 
       {/* ── declined footnote (a NO shows NO and is not built) ──────────────── */}
-      {decision === 'no' && (
+      {!hasSpecialties && decision === 'no' && (
         <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--iv-ink-faint)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
           <X className="h-3.5 w-3.5" aria-hidden />
           {standardReady
