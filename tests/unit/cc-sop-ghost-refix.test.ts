@@ -65,7 +65,7 @@ test.before(async () => {
   const migrations = await import('../../src/lib/db/migrations');
   rekeyAndPurgeGhostSops = migrations.rekeyAndPurgeGhostSops;
   // Trigger the full migration + auto-seed chain (incl. migration 091, no-op on
-  // an empty sops table, then autoSeedStarterSOPs → 16 canonical starter rows).
+  // an empty sops table, then autoSeedStarterSOPs → 17 canonical starter rows).
   getDb();
 });
 
@@ -90,8 +90,8 @@ function insertGhost(slug: string, name: string, department: string) {
 }
 
 // ── 1. Seed source of truth: canonical, deprecated dropped ───────────────────
-test('1 — STARTER_SOPS holds exactly the 16 canonical starter SOPs', () => {
-  assert.equal(STARTER_SOPS.length, 16, 'deprecated departments must be dropped, leaving 16');
+test('1 — STARTER_SOPS holds exactly the 17 canonical starter SOPs', () => {
+  assert.equal(STARTER_SOPS.length, 17, 'deprecated departments must be dropped (16), plus engineering (1), leaving 17');
 });
 
 test('2 — every starter SOP is keyed to a CANONICAL department slug', () => {
@@ -120,7 +120,7 @@ test('3 — no starter SOP is keyed to a deprecated department or a legacy alias
 });
 
 // ── 4. Fresh-DB auto-seed yields the canonical set, no residue ───────────────
-test('4 — a fresh DB auto-seeds the 16 canonical starter slugs, zero test/deprecated residue', () => {
+test('4 — a fresh DB auto-seeds the 17 canonical starter slugs, zero test/deprecated residue', () => {
   const db = getDb();
   const active = db
     .prepare('SELECT slug, department FROM sops WHERE deleted_at IS NULL')
