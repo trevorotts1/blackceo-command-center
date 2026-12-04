@@ -66,6 +66,7 @@ import ActivityFeed from '@/components/hq/ActivityFeed';
 import Inspector, { type HqInspectorSelection } from '@/components/hq/Inspector';
 import HeadChat from '@/components/hq/HeadChat';
 import HeadquartersShell, { type HqConnection } from '@/components/hq/HeadquartersShell';
+import { hqDepartmentSummaryTiles } from './_lib';
 
 /* ================================================================== *
  * Controller — B30-owned helpers, consumed unchanged (see file note).
@@ -383,6 +384,7 @@ function HeadquartersController() {
   );
 
   const roster = hq.roster;
+  const departmentTiles = hqDepartmentSummaryTiles(roster);
   const department = roster.find((row) => row.id === selection.departmentId) ?? null;
   const agent = department?.agents.find((row) => row.id === selection.agentId) ?? null;
 
@@ -725,6 +727,41 @@ function HeadquartersController() {
       }}
       panel={
         <div className="flex flex-col gap-4">
+          {/* UI-10: department summary tiles — one per department, addressed by ID. */}
+          <section aria-label="Department summary" data-testid="hq-department-summary" className="flex flex-col gap-2">
+            <h2 className="text-label font-medium text-bcc-text">Departments</h2>
+            {departmentTiles.length === 0 ? (
+              <p className="text-caption text-bcc-text-secondary">No departments in the roster yet.</p>
+            ) : (
+              <ul className="grid grid-cols-1 gap-2">
+                {departmentTiles.map((tile) => {
+                  const tileSelected = tile.id === selection.departmentId;
+                  return (
+                    <li key={tile.id}>
+                      <button
+                        type="button"
+                        data-testid="hq-department-tile"
+                        data-department-id={tile.id}
+                        aria-pressed={tileSelected}
+                        onClick={() => selectDepartment(tile.id)}
+                        className={`w-full min-h-[44px] text-left rounded-xl border px-3 py-2 ${
+                          tileSelected ? 'border-brand-600 bg-brand-50' : 'border-bcc-border bg-bcc-white hover:border-brand-300'
+                        }`}
+                      >
+                        <span className="block text-label font-medium text-bcc-text truncate">{tile.name}</span>
+                        <span className="block text-caption text-bcc-text-secondary truncate">
+                          {tile.headName ? `Head: ${tile.headName}` : 'No head yet'} · {tile.agentCount}{' '}
+                          {tile.agentCount === 1 ? 'agent' : 'agents'} · {tile.activeTaskCount} active{' '}
+                          {tile.activeTaskCount === 1 ? 'task' : 'tasks'}
+                          {tile.workingCount > 0 ? ` · ${tile.workingCount} working` : ''}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

@@ -81,6 +81,7 @@ import {
 } from './interview-theme';
 import DeptCard, { type DeptVerb } from './DeptCard';
 import { fetchWithCsrfHeal } from '@/lib/interview/browser-recovery';
+import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
 
 /* -------------------------------------------------------------------------- */
 /* JSON shapes (mirror the API routes; no Node import leaks into the bundle)   */
@@ -224,6 +225,75 @@ const DEPT_EMOJI: Record<string, string> = {
 function emojiFor(id: string): string {
   const key = id.toLowerCase().replace(/_/g, '-');
   return DEPT_EMOJI[key] ?? DEPT_EMOJI[norm(id)] ?? '🏛️';
+}
+
+/* -------------------------------------------------------------------------- */
+/* the ten-department view (UI-01)                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One saved decision, exactly the entry the writer stores in
+ * `canonicalReconciliation.decisions[<specialty id>]`:
+ * `{decision, source, decidedAt, decidedBy, sessionId}`. A bare verb string is
+ * also accepted because that is how older state files can read back.
+ */
+export interface SavedDecisionEntry {
+  decision?: string;
+}
+export type SavedDecisionMap = Record<string, SavedDecisionEntry | string | null | undefined>;
+
+export interface BoardSpecialty {
+  id: string;
+  name: string;
+  /** Per-specialty keep/remove is what gets saved. */
+  kept: boolean;
+}
+
+export interface BoardDepartment {
+  id: string;
+  label: string;
+  specialties: BoardSpecialty[];
+  kept: number;
+  total: number;
+  /** Three-state card summary: all kept / some kept / none kept. */
+  state: 'all' | 'some' | 'none' | null;
+}
+
+/** Absence is a keep (opt-out model); only an explicit `no` removes. */
+function specialtyKept(entry: SavedDecisionMap[string]): boolean {
+  if (entry == null) return true;
+  const verb = typeof entry === 'string' ? entry : entry.decision;
+  return verb !== 'no';
+}
+
+function nameFromId(id: string): string {
+  return id
+    .split('-')
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+/**
+ * Build the board's ten department cards from the vendored group map. Every
+ * shipped specialty appears under exactly one card; a saved decision is read
+ * per specialty and rolls up to the card's three-state summary.
+ */
+export function buildDepartmentBoard(
+  saved: SavedDecisionMap = {},
+  names: Record<string, string> = {},
+): BoardDepartment[] {
+  return DEPARTMENTS.map(({ id, label }) => {
+    const specialties = specialtiesOf(id).map((specialtyId) => ({
+      id: specialtyId,
+      name: names[specialtyId] ?? nameFromId(specialtyId),
+      kept: specialtyKept(saved[specialtyId]),
+    }));
+    const total = specialties.length;
+    const kept = specialties.reduce((count, specialty) => count + (specialty.kept ? 1 : 0), 0);
+    const state = total === 0 ? null : kept === total ? 'all' : kept === 0 ? 'none' : 'some';
+    return { id, label, specialties, kept, total, state };
+  });
 }
 
 const ZERO_COVERAGE: DecisionCoverage = {
@@ -636,27 +706,27 @@ export default function DepartmentBoard({
     setCustoms((prev) => prev.filter((c) => c.id !== id));
   }, []);
 
-  /* ---- per-card status resolution (server truth first) ---- */
+  /* ---- the ten department cards, specialties rolled up underneath ---- */
 
-  const verbFor = useCallback(
-    (id: string): DeptVerb | null => {
-      const key = norm(id);
-      // Server-honored decline wins.
-      if (declinedSet.has(key)) return 'no';
-      // Optimistic (just-clicked) verb shows immediately.
-      const local = localDecisions[id];
-      if (local) return local;
-      // Covered-but-not-declined and no local verb → a kept "yes".
-      if (coveredSet.has(key)) return 'yes';
-      // AI Workforce standard-first (PHASE 6 item 6): on a standard-prebuilt box
-      // every canonical department is built-KEEP by default — the foundation
-      // already exists. null would show "Not yet" with YES/NO/LATER controls,
-      // which is the legacy build-from-scratch third state (the bug).
-      if (standardReady) return 'yes';
-      return null;
-    },
-    [declinedSet, coveredSet, localDecisions, standardReady],
-  );
+  const departmentCards = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const entry of catalog?.mandatory ?? []) names[entry.id] = entry.display_name;
+    for (const entry of catalog?.universal_primary_vertical ?? []) names[entry.id] = entry.display_name;
+    const saved: SavedDecisionMap = {};
+    for (const { id } of DEPARTMENTS) {
+      for (const specialtyId of specialtiesOf(id)) {
+        const local = localDecisions[specialtyId];
+        if (local) {
+          saved[specialtyId] = { decision: local };
+          continue;
+        }
+        const key = norm(specialtyId);
+        if (declinedSet.has(key)) saved[specialtyId] = { decision: 'no' };
+        else if (coveredSet.has(key)) saved[specialtyId] = { decision: 'yes' };
+      }
+    }
+    return buildDepartmentBoard(saved, names);
+  }, [catalog, localDecisions, declinedSet, coveredSet]);
 
   /* ---- derived counts (never a hardcoded total) ---- */
 
@@ -698,9 +768,6 @@ export default function DepartmentBoard({
       </div>
     );
   }
-
-  const mandatory = catalog.mandatory ?? [];
-  const recommended = catalog.universal_primary_vertical ?? [];
 
   return (
     <div className={ivcx(iv.dark, className)}>
@@ -765,61 +832,48 @@ export default function DepartmentBoard({
           </div>
         )}
 
-        {/* ── core (mandatory) departments ────────────────────────────────── */}
+        {/* ── ten departments; specialties expand underneath ──────────────── */}
         <Section
-          title="Core departments"
-          subtitle={standardReady ? 'Every company runs on these — already built and ready to tune.' : 'Every company runs on these.'}
+          title="Your departments"
+          subtitle={
+            standardReady
+              ? 'Ten departments, already built. Open one to keep or remove each specialty.'
+              : 'Ten departments. Open one to keep or remove each specialty.'
+          }
         >
           <CardGrid>
-            {mandatory.map((d) => (
-              <DeptCard
-                key={d.id}
-                id={d.id}
-                name={d.display_name}
-                oneLiner={d.one_liner}
-                emoji={emojiFor(d.id)}
-                kind="core"
-                decision={verbFor(d.id)}
-                covered={coveredSet.has(norm(d.id)) || declinedSet.has(norm(d.id))}
-                needsReconfirm={rejectionSet.has(norm(d.id))}
-                busy={busyDept === d.id}
-                error={cardErrors[d.id] ?? null}
-                disabled={busyDept !== null && busyDept !== d.id}
-                onDecide={(verb) => void decide(d.id, verb)}
-                standardReady={standardReady}
-              />
-            ))}
-          </CardGrid>
-        </Section>
-
-        {/* ── recommended (universal-primary) departments ─────────────────── */}
-        {recommended.length > 0 && (
-          <Section
-            title="Recommended for your industry"
-            subtitle={standardReady ? 'A great fit for what you do — already built, keep or opt out.' : 'A great fit for what you do — keep them or opt out.'}
-          >
-            <CardGrid>
-              {recommended.map((d) => (
+            {departmentCards.map((department) => {
+              const busySpecialty = department.specialties.some((s) => s.id === busyDept);
+              const error =
+                department.specialties
+                  .map((s) => cardErrors[s.id])
+                  .find((message) => Boolean(message)) ?? null;
+              return (
                 <DeptCard
-                  key={d.id}
-                  id={d.id}
-                  name={d.display_name}
-                  oneLiner={d.one_liner}
-                  emoji={emojiFor(d.id)}
-                  kind="recommended"
-                  decision={verbFor(d.id)}
-                  covered={coveredSet.has(norm(d.id)) || declinedSet.has(norm(d.id))}
-                  needsReconfirm={rejectionSet.has(norm(d.id))}
-                  busy={busyDept === d.id}
-                  error={cardErrors[d.id] ?? null}
-                  disabled={busyDept !== null && busyDept !== d.id}
-                  onDecide={(verb) => void decide(d.id, verb)}
+                  key={department.id}
+                  id={department.id}
+                  name={department.label}
+                  oneLiner={`${department.total} specialties — ${department.specialties
+                    .map((s) => s.name)
+                    .join(', ')}`}
+                  emoji={emojiFor(department.id)}
+                  kind="core"
+                  decision={department.state === 'none' ? 'no' : department.state ? 'yes' : null}
+                  covered={department.state !== null}
+                  needsReconfirm={department.specialties.some((s) => rejectionSet.has(norm(s.id)))}
+                  busy={busySpecialty}
+                  error={error}
+                  disabled={busyDept !== null && !busySpecialty}
+                  specialties={department.specialties}
+                  onToggleSpecialty={(specialtyId, nextKept) =>
+                    void decide(specialtyId, nextKept ? 'yes' : 'no')
+                  }
                   standardReady={standardReady}
                 />
-              ))}
-            </CardGrid>
-          </Section>
-        )}
+              );
+            })}
+          </CardGrid>
+        </Section>
 
         {/* ── your own additions (custom, opt-out model) ──────────────────── */}
         <Section

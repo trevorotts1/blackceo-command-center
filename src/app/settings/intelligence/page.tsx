@@ -40,6 +40,7 @@ import {
 } from '@/components/settings/IntelligenceProviderList';
 import { PERSONA_MATCH_NAME, PERSONA_MATCH_TAGLINE } from '@/components/settings/persona-match';
 import { PersonaSelectionLog } from '@/components/settings/PersonaSelectionLog';
+import { groupDepartmentsByHome } from './_lib';
 
 /* ── Data shapes returned by /api/settings/intelligence ── */
 
@@ -475,6 +476,30 @@ export default function IntelligenceSettingsPage() {
 
   const hasChanges = Object.keys(pendingChanges).length > 0;
 
+  const renderDeptCard = (dept: AssignmentDepartment) => (
+    <PersonaModelAssignment
+      key={dept.id}
+      department={dept}
+      models={data.models}
+      personas={data.personas}
+      effectiveModel={getEffectiveModel(dept)}
+      effectivePersona={getEffectivePersona(dept)}
+      getModelForRole={(role) => getEffectiveModel(dept, role)}
+      getPersonaForRole={(role) => getEffectivePersona(dept, role)}
+      isModelInherited={(role) => isModelInheritedFor(dept, role)}
+      isPersonaInherited={(role) => isPersonaInheritedFor(dept, role)}
+      onSetModel={setModel}
+      onSetPersona={setPersona}
+      onResetModel={handleResetRoleModel}
+      onResetPersona={handleResetRolePersona}
+      modelDescription={modelDescription}
+      expanded={expandedDepts.has(dept.id)}
+      onToggle={() => toggleDept(dept.id)}
+    />
+  );
+
+  const { groups, custom } = groupDepartmentsByHome(data.departments);
+
   return (
     <div className="min-h-screen bg-[#F8F9FB]">
       {/* Header */}
@@ -673,34 +698,35 @@ export default function IntelligenceSettingsPage() {
         </div>
 
         {/* ── Department assignment cards ── */}
-        <div className="space-y-4">
-          {data.departments.map((dept) => {
-            const isExpanded = expandedDepts.has(dept.id);
-            const effectiveModel = getEffectiveModel(dept);
-            const effectivePersona = getEffectivePersona(dept);
+        <div className="space-y-6">
+          {groups.map((group) => (
+            <section
+              key={group.id}
+              data-testid={`department-group-${group.id}`}
+              className="space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-gray-900">{group.label}</h2>
+                <span className="text-xs text-gray-400">
+                  {group.departments.length} specialt
+                  {group.departments.length === 1 ? 'y' : 'ies'}
+                </span>
+              </div>
+              <div className="space-y-4">{group.departments.map(renderDeptCard)}</div>
+            </section>
+          ))}
 
-            return (
-              <PersonaModelAssignment
-                key={dept.id}
-                department={dept}
-                models={data.models}
-                personas={data.personas}
-                effectiveModel={effectiveModel}
-                effectivePersona={effectivePersona}
-                getModelForRole={(role) => getEffectiveModel(dept, role)}
-                getPersonaForRole={(role) => getEffectivePersona(dept, role)}
-                isModelInherited={(role) => isModelInheritedFor(dept, role)}
-                isPersonaInherited={(role) => isPersonaInheritedFor(dept, role)}
-                onSetModel={setModel}
-                onSetPersona={setPersona}
-                onResetModel={handleResetRoleModel}
-                onResetPersona={handleResetRolePersona}
-                modelDescription={modelDescription}
-                expanded={isExpanded}
-                onToggle={() => toggleDept(dept.id)}
-              />
-            );
-          })}
+          {custom.length > 0 && (
+            <section data-testid="department-group-custom" className="space-y-3">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-gray-900">Your custom teams</h2>
+                <span className="text-xs text-gray-400">
+                  {custom.length} specialt{custom.length === 1 ? 'y' : 'ies'}
+                </span>
+              </div>
+              <div className="space-y-4">{custom.map(renderDeptCard)}</div>
+            </section>
+          )}
         </div>
 
         {/* ── Persona categories: the category + domain browser lives at /personas ── */}
