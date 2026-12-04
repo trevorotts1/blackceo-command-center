@@ -5,7 +5,12 @@ import { useRouter } from 'next/navigation';
 import { Plus, ChevronRight, ChevronLeft, Zap, ZapOff, Loader2, ArrowLeft } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
-import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import {
+  DEPARTMENTS,
+  departmentOf,
+  groupedDepartments,
+  type DepartmentListing,
+} from '@/lib/routing/department-groups';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
 type FilterTab = 'all' | 'active' | 'idle';
@@ -96,6 +101,16 @@ export function groupByDepartment<T extends { id: string }>(items: T[]): Departm
     groups.push({ id: 'custom', label: 'Your custom teams', items: custom });
   }
   return groups;
+}
+
+/**
+ * R9-SIDEBAR — the ten canonical cards this rail lists, each with its
+ * specialties inside, from the one WF-09 resolver. The rail shows all ten even
+ * when a department has no workspace row yet, so a department is never
+ * missing from the screen (master document section 2).
+ */
+export function sidebarDepartmentCards(): DepartmentListing[] {
+  return groupedDepartments();
 }
 
 interface AgentsSidebarProps {
@@ -284,6 +299,24 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     if (filter === 'all') return true;
     return dept.status === filter;
   });
+
+  // R9-SIDEBAR: the ten canonical cards, each holding the workspaces that home
+  // to it; "Your custom teams" stays last and only when it has entries.
+  const itemGroups = groupByDepartment(filteredDepartments);
+  const railGroups: {
+    id: string;
+    label: string;
+    items: Department[];
+    specialties?: string[];
+  }[] = [
+    ...sidebarDepartmentCards().map((card) => ({
+      id: card.id,
+      label: card.label,
+      specialties: card.specialties,
+      items: itemGroups.find((g) => g.id === card.id)?.items ?? [],
+    })),
+    ...itemGroups.filter((g) => g.id === 'custom'),
+  ];
 
   const getStatusBadge = (status: DepartmentStatus) => {
     const styles = {
@@ -502,12 +535,25 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
         {/* Divider */}
         {!isMinimized && <div className="border-t border-gray-100 my-2" />}
 
-        {groupByDepartment(filteredDepartments).map((group) => (
+        {railGroups.map((group) => (
           <div key={group.id} data-testid={`dept-group-${group.id}`}>
             {!isMinimized && (
-              <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
-                {group.label}
-              </div>
+              <>
+                <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                  {group.label}
+                </div>
+                {group.specialties && (
+                  <div
+                    data-testid={`dept-specialties-${group.id}`}
+                    className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                  >
+                    {group.specialties.join(' · ')}
+                  </div>
+                )}
+              </>
+            )}
+            {!isMinimized && group.specialties && group.items.length === 0 && (
+              <div className="px-2.5 py-1.5 text-xs text-gray-300">No workspaces yet</div>
             )}
             {group.items.map((dept) => {
           const isSelected = selectedDepartment === dept.id;
@@ -603,6 +649,20 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
             </button>
           );
             })}
+            {/* Minimized rail still lists a department with no workspace yet. */}
+            {isMinimized && group.specialties && group.items.length === 0 && (
+              <button
+                key={`${group.id}-empty`}
+                onClick={() => handleSelectDepartment(group.id)}
+                className={`flex justify-center py-2 w-full ${
+                  selectedDepartment === group.id ? 'bg-brand-50 rounded-lg' : ''
+                }`}
+                title={`${group.label} — ${group.specialties.join(' · ')}`}
+                data-testid={`dept-empty-${group.id}`}
+              >
+                <span className="text-2xl">🏢</span>
+              </button>
+            )}
           </div>
         ))}
       </div>
