@@ -147,3 +147,47 @@ test('every multi-specialty department id is refused (not silently routed)', asy
     assert.match(body.error ?? '', /is a department, not a specialty\. Send one of: /);
   }
 });
+
+// WFC FX-11 — MUST FIX 2. A client's own team may carry a department id as its
+// slug. A real workspace wins over the parent-identifier refusal. These run last
+// so the refusal tests above still see no such workspace.
+function insertWorkspace(slug: string): string {
+  db.run('INSERT OR IGNORE INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)', [
+    randomUUID(),
+    slug,
+    slug,
+    'default',
+  ]);
+  const row = db.queryOne<{ id: string }>(
+    'SELECT id FROM workspaces WHERE slug = ? AND company_id = ? LIMIT 1',
+    [slug, 'default'],
+  )!;
+  return row.id;
+}
+
+test('a client team whose slug equals a department id keeps its tasks', async () => {
+  const workspaceId = insertWorkspace('customer-success');
+  const res = await ingest({
+    title: 'wfc fx-11 customer-success own team',
+    department_slug: 'customer-success',
+    idempotency_key: randomUUID(),
+  });
+  const text = await res.clone().text();
+  assert.equal(res.status, 201, text);
+  const body = (await res.json()) as { workspace_id?: string };
+  assert.equal(body.workspace_id, workspaceId);
+});
+
+test('a client team whose slug equals a single-specialty department id is not remapped', async () => {
+  const workspaceId = insertWorkspace('sales-partnerships');
+  const res = await ingest({
+    title: 'wfc fx-11 sales-partnerships own team',
+    department_slug: 'sales-partnerships',
+    idempotency_key: randomUUID(),
+  });
+  const text = await res.clone().text();
+  assert.equal(res.status, 201, text);
+  const body = (await res.json()) as { workspace_id?: string };
+  assert.equal(body.workspace_id, workspaceId);
+  assert.notEqual(body.workspace_id, workspaceIds.sales);
+});

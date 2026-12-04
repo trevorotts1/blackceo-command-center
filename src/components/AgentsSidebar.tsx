@@ -6,6 +6,7 @@ import { Plus, ChevronRight, ChevronLeft, Zap, ZapOff, Loader2, ArrowLeft } from
 import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
 import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
 type FilterTab = 'all' | 'active' | 'idle';
 /**
@@ -78,7 +79,7 @@ export interface DepartmentGroup<T extends { id: string } = { id: string }> {
 export function groupByDepartment<T extends { id: string }>(items: T[]): DepartmentGroup<T>[] {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const department = departmentOf(item.id);
+    const department = departmentOf(canonicalDeptSlug(item.id));
     const bucket = buckets.get(department);
     if (bucket) bucket.push(item);
     else buckets.set(department, [item]);

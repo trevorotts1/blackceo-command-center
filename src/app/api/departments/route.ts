@@ -5,7 +5,7 @@ import { existsSync, statSync } from 'fs';
 import { getDb } from '@/lib/db';
 import { findCanonicalWorkspaceId } from '@/lib/db/task-dedup';
 import { getSession } from '@/lib/interview/store';
-import { normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
+import { canonicalDeptSlug, normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
 import { departmentOf } from '@/lib/routing/department-groups';
 import { resolveActiveCompanyId } from '@/lib/company';
 import { boardWhereClause, assertBoardNotSilentlyEmpty, BoardScopeError } from '@/lib/workspaces/board-query';
@@ -68,7 +68,7 @@ export async function GET() {
       emoji: ws.icon || '📁',
       name: ws.name,
       headTitle: ws.head_agent_name || `Head of ${ws.name}`,
-      department: departmentOf(ws.slug || ws.id),
+      department: departmentOf(canonicalDeptSlug(ws.slug || ws.id)),
     }));
 
     return NextResponse.json({ success: true, departments });

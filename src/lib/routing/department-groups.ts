@@ -10,10 +10,14 @@
  *     `specialties`, `industry`, `library_only`, `compatibility`;
  *   - an unknown identity is `custom`. Only a client-created identity is ever
  *     `custom`; every shipped identity has exactly one home department.
+ *   - exact lookup first (identical to the Onboarding loader), then the slug
+ *     normalizer (`canonicalDeptSlug`) so older slugs like `dept-marketing` or
+ *     `ceo` resolve to the same home the task screens give them.
  *
  * No database migration: the vendor copy is the single source.
  */
 import raw from './department-groups.json';
+import { canonicalDeptSlug } from './canonical-slug';
 
 interface DepartmentFragment {
   id: string;
@@ -74,7 +78,11 @@ export const DEPARTMENTS: { id: string; label: string }[] = ORDER.map((id) => ({
 /** Return the department id for an identity, or `custom` when unknown. */
 export function departmentOf(identity: string): string {
   const resolved = groups.aliases[identity] ?? identity;
-  return LOOKUP[resolved] ?? 'custom';
+  const home = LOOKUP[resolved];
+  if (home) return home;
+  // Older boxes carry slugs like `dept-marketing` or `ceo`. Same normalizer the task screens use.
+  const canonical = canonicalDeptSlug(identity);
+  return LOOKUP[groups.aliases[canonical] ?? canonical] ?? 'custom';
 }
 
 /** Return the department's standard specialties (empty when unknown). */

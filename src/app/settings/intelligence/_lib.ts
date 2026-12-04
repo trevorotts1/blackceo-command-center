@@ -1,4 +1,5 @@
 import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
 /* UI-09 logic lives here, not in page.tsx: Next 16 route files may only export
  * the page component and its route metadata.
@@ -19,7 +20,7 @@ export function groupDepartmentsByHome<T extends { id: string; slug?: string }>(
   const byHome = new Map<string, T[]>();
   const custom: T[] = [];
   for (const dept of departments) {
-    const home = departmentOf(dept.slug || dept.id);
+    const home = departmentOf(canonicalDeptSlug(dept.slug || dept.id));
     if (home === 'custom') {
       custom.push(dept);
       continue;
