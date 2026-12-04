@@ -39,7 +39,7 @@ delete process.env.OPENAI_API_KEY;
 
 let db: typeof import('../../src/lib/db');
 let POST: typeof import('../../src/app/api/tasks/ingest/route')['POST'];
-let workspaceIds: Record<string, string> = {};
+const workspaceIds: Record<string, string> = {};
 
 const ALL_SPECIALTIES = DEPARTMENTS.flatMap((department) => specialtiesOf(department.id));
 
