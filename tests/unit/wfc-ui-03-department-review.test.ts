@@ -6,6 +6,7 @@
  * Pure logic test over the screen's exported grouping helper: no DB, no network,
  * no render. Runs under the Node test runner via tsx.
  */
+import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
