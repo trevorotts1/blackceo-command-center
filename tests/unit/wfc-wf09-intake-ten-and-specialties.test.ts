@@ -179,3 +179,77 @@ test('[WF-09] an old specialty identifier still lands in the same place', async 
     assert.equal(body.workspace_id, workspaceIds[canonical], `${sent} -> ${canonical}`);
   }
 });
+
+test('[WF-09] each of the ten department identifiers is matched case-insensitively', async () => {
+  for (const department of DEPARTMENTS) {
+    const specialties = specialtiesOf(department.id);
+    const res = await ingest({
+      title: `wf09 upper ${department.id}`,
+      department_slug: department.id.toUpperCase(),
+      idempotency_key: randomUUID(),
+    });
+    if (specialties.length === 1) {
+      const text = await res.clone().text();
+      assert.equal(res.status, 201, `${department.id.toUpperCase()}: ${text}`);
+      const body = (await res.json()) as { workspace_id?: string };
+      assert.equal(body.workspace_id, workspaceIds[specialties[0]], `${department.id} upper`);
+    } else {
+      assert.equal(res.status, 422, `${department.id.toUpperCase()} refused`);
+      const body = (await res.json()) as { error?: string };
+      for (const specialty of specialties) {
+        assert.ok(
+          (body.error ?? '').includes(specialty),
+          `${department.id.toUpperCase()} refusal names ${specialty}`,
+        );
+      }
+    }
+  }
+});
+
+test('[WF-09] the normalizer\'s full legacy alias set lands on its home specialty', async () => {
+  const aliases: Array<[string, string]> = [
+    ['ceo', 'master-orchestrator'],
+    ['ceo-com', 'master-orchestrator'],
+    ['com', 'master-orchestrator'],
+    ['central-operations', 'master-orchestrator'],
+    ['dept-ceo', 'master-orchestrator'],
+    ['billing', 'billing-finance'],
+    ['webdev', 'web-development'],
+    ['web-dev', 'web-development'],
+    ['web', 'web-development'],
+    ['appdev', 'app-development'],
+    ['app-dev', 'app-development'],
+    ['mobile', 'app-development'],
+    ['software-development', 'engineering'],
+    ['software-dev', 'engineering'],
+    ['apps', 'engineering'],
+    ['compliance', 'legal'],
+    ['support', 'customer-support'],
+    ['customer-service', 'customer-support'],
+    ['comms', 'communications'],
+    ['communication', 'communications'],
+    ['social', 'social-media'],
+    ['paid-ads', 'paid-advertisement'],
+    ['paid-advertising', 'paid-advertisement'],
+    ['openclaw', 'openclaw-maintenance'],
+    ['general', 'general-task'],
+    ['misc', 'general-task'],
+    ['catch-all', 'general-task'],
+    ['catchall', 'general-task'],
+    ['unclassified', 'general-task'],
+    ['marketing-dept', 'marketing'],
+    ['sales-dept', 'sales'],
+    ['dept-crm-dept', 'crm'],
+  ];
+  for (const [sent, canonical] of aliases) {
+    const res = await ingest({
+      title: `wf09 alias ${sent}`,
+      department_slug: sent,
+      idempotency_key: randomUUID(),
+    });
+    const text = await res.clone().text();
+    assert.equal(res.status, 201, `${sent}: ${text}`);
+    const body = (await res.json()) as { workspace_id?: string };
+    assert.equal(body.workspace_id, workspaceIds[canonical], `${sent} -> ${canonical}`);
+  }
+});
