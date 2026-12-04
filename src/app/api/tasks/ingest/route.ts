@@ -8,6 +8,7 @@ import { parseOperatorPresentationContract, ensureOperatorPresentationContract }
 import type { PersonaBundle } from '@/lib/types';
 import { routeTask } from '@/lib/routing/department-router';
 import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import type { TaskPriority } from '@/lib/types';
 import { notifyOwnerSchemaError } from '@/lib/owner-reports';
 import { isWorkforceProvisioned } from '@/lib/routing/workforce-provisioned';
@@ -634,6 +635,12 @@ export async function POST(request: NextRequest) {
       // Else: a live workspace is slugged exactly like the department — a real
       // client team, not a department id — so it passes through to the
       // workspace lookup below unchanged (SUP-1796395900 Fable MUST FIX 2).
+    } else if (departmentSlug && !ownTeam) {
+      // WF-09 — an old identifier still lands in the same place: `dept-marketing`,
+      // `video-production`, `billing` and the CEO spellings resolve through the
+      // same normalizer the task screens use, so an older producer's payload
+      // reaches the workspace it always reached instead of the catch-all.
+      departmentSlugFromGroup = canonicalDeptSlug(departmentSlug);
     }
 
     // Parent ownership must be proven by its workspace or durable creation identity.
