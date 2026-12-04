@@ -169,6 +169,8 @@ async function main(): Promise<void> {
     float32ToBuffer,
     countStaleGoogleEmbeddings,
     PINNED_GOOGLE_MODEL,
+    sopEmbeddingRowKey,
+    sopDepartmentGroup,
   } = emb;
 
   // ----- --check-stale: report stale gemini-embedding-001 rows and exit -----
@@ -291,7 +293,7 @@ async function main(): Promise<void> {
     toEmbed = allSOPs.filter((sop) => {
       const existing = queryOne<{ sop_id: string; embedding_model: string }>(
         'SELECT sop_id, embedding_model FROM sop_embeddings WHERE sop_id = ?',
-        [sop.id]
+        [sopEmbeddingRowKey(sop)]
       );
       // Skip only if already embedded with the SAME model
       return !existing || existing.embedding_model !== provider.model;
@@ -308,7 +310,9 @@ async function main(): Promise<void> {
     console.log('[backfill-sop-embeddings] DRY RUN — no API calls will be made.');
     for (const sop of toEmbed) {
       const text = buildSOPEmbedText(sop);
-      console.log(`  [dry] ${sop.id} | ${sop.name} | ~${text.length} chars`);
+      console.log(
+        `  [dry] ${sopEmbeddingRowKey(sop)} | ${sop.name} | ${sopDepartmentGroup(sop.department)} | ~${text.length} chars`
+      );
     }
     process.exit(0);
   }
@@ -344,7 +348,7 @@ async function main(): Promise<void> {
              embedding_model = excluded.embedding_model,
              embedding_dims = excluded.embedding_dims,
              embedded_at = excluded.embedded_at`,
-          [sop.id, blob, provider.model, provider.dims, now]
+          [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now]
         );
         embedded++;
         process.stdout.write(`  ✓ ${sop.name}\n`);
