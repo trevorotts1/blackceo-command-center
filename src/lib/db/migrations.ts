@@ -16,6 +16,7 @@ import path from 'path';
 import os from 'os';
 import { seedStarterSOPs } from '../sops-seed';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '../routing/canonical-slug';
+import { departmentGroupOf } from '../routing/departments.config';
 import {
   safeReaddirNames,
   safeReadFileUtf8,
@@ -8786,6 +8787,44 @@ export const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
       `);
       console.log('[Migration 181] approval_requests paid_asset_budget ready');
+    },
+  },
+  {
+    id: '182',
+    name: 'workspace_department_group',
+    up: (db) => {
+      // WF-08 (FABLE-PLAN § WF-08, SUP-1796407943): the board groups team rows
+      // under the ten real departments. Additive only — the column is added when
+      // absent and every row that resolves to a department is stamped. A row that
+      // resolves to none (a client-created team) stays NULL: the `custom` rule
+      // forbids force-filing it into General Task or anywhere else.
+      console.log('[Migration 182] workspaces.department_group...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        db.exec('ALTER TABLE workspaces ADD COLUMN department_group TEXT');
+      }
+
+      const rows = db.prepare('SELECT id, slug, name FROM workspaces').all() as {
+        id: string;
+        slug: string | null;
+        name: string | null;
+      }[];
+      // Only fill an EMPTY value: a group an operator set is never rewritten on
+      // the next boot, and a re-run of this migration is a true no-op.
+      const stamp = db.prepare(
+        "UPDATE workspaces SET department_group = ? WHERE id = ? AND (department_group IS NULL OR department_group = '')",
+      );
+      let stamped = 0;
+      for (const row of rows) {
+        // slug is the board identifier; id carries the floor row's specialty
+        // (e.g. 'master-orchestrator') and a UUID id resolves to null harmlessly.
+        const group = departmentGroupOf(row.slug) ?? departmentGroupOf(row.id) ?? departmentGroupOf(row.name);
+        if (!group) continue;
+        stamped += stamp.run(group, row.id).changes;
+      }
+
+      db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_department_group ON workspaces(department_group)');
+      console.log(`[Migration 182] workspaces.department_group ready (stamped=${stamped}/${rows.length})`);
     },
   },
 ];

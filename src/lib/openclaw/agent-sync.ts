@@ -40,6 +40,7 @@
 
 import { getDb } from '@/lib/db';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import { departmentGroupOf } from '@/lib/routing/departments.config';
 import {
   getOpenClawClient,
   type OpenClawAgentEntry,
@@ -135,18 +136,34 @@ export function resolveAgentDeptWorkspace(
   db: ReturnType<typeof getDb>,
   agentId: string,
   name: string,
-): { workspaceId: string; dept: string | null } {
+): { workspaceId: string; dept: string | null; departmentGroup: string | null } {
   const idMatch = agentId.match(/^dept-(.+)$/) || agentId.match(/^head-agent-(.+)$/);
   const idSlug = idMatch ? canonicalDeptSlug(idMatch[1]) : null;
   const idResolved = idSlug ? resolveWorkspaceId(db, idSlug) : null;
   const nameDept = inferDeptFromAgentName(name);
   const dept = idResolved?.found ? idSlug : nameDept;
-  const workspaceId = idResolved?.found
-    ? idResolved.id
-    : nameDept
-    ? resolveWorkspaceId(db, nameDept).id
-    : 'default';
-  return { workspaceId, dept };
+
+  if (idResolved?.found) {
+    return { workspaceId: idResolved.id, dept, departmentGroup: departmentGroupOf(dept) };
+  }
+
+  // WF-08: on a ten-department board the specialty workspace may not exist yet;
+  // the agent then belongs to its real department's workspace, not to 'default'.
+  // The GROUP yes comes from the identity the id encodes (`idSlug`) even when
+  // that specialty has no workspace row — the id is the agent's department
+  // identity, and the group lookup only NAMES a home; it never creates one.
+  // The workspace itself is still used only when a row is CONFIRMED.
+  const specialty = dept ? resolveWorkspaceId(db, dept) : null;
+  const group = departmentGroupOf(dept ?? idSlug);
+  if (!specialty?.found && group) {
+    const groupWs = resolveWorkspaceId(db, group);
+    if (groupWs.found) return { workspaceId: groupWs.id, dept, departmentGroup: group };
+  }
+  return {
+    workspaceId: specialty?.id ?? 'default',
+    dept,
+    departmentGroup: group,
+  };
 }
 
 /* ────────────────────────────── Core sync ──────────────────────────────────── */
