@@ -36,7 +36,12 @@ import {
 import { visibleRange, thumbMetrics, trackClickToScrollLeft, hasOverflow } from '@/lib/board/kanban-scroll';
 import { taskToColumnId, columnIdToStatus, STALE_COLUMN_ID } from '@/lib/board-projection';
 import { canonicalDeptFromAnyLabel, canonicalDeptSlug } from '@/lib/routing/canonical-slug';
-import { departmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
+import {
+  departmentOf,
+  DEPARTMENTS,
+  groupedDepartments,
+  type DepartmentListing,
+} from '@/lib/routing/department-groups';
 
 // Board kind: 'task' renders the existing 7-column task board (unchanged);
 // 'bug' renders the 7-lane Bugs Department board backed by /api/bugs.
@@ -259,6 +264,15 @@ export function departmentLabelOf(identity: string | null | undefined): string |
   const departmentId = departmentOf(canonicalDeptSlug(identity));
   if (departmentId === 'custom') return null;
   return DEPARTMENT_LABELS[departmentId] ?? null;
+}
+
+/**
+ * R9-SIDEBAR — the board's ten-department strip: every department with its
+ * specialties inside, from the one WF-09 resolver. Exported so the unit test
+ * asserts the real listing the screen renders, not a re-declared copy.
+ */
+export function boardDepartmentCards(): DepartmentListing[] {
+  return groupedDepartments();
 }
 
 export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7 }: MissionQueueProps) {
@@ -1253,6 +1267,40 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
             )}
           </div>
         )}
+      </div>
+
+      {/* R9-SIDEBAR — the ten departments, specialties inside, from the one
+          WF-09 resolver. Every board carries the strip so a department is
+          never listed in isolation; clicking one scopes the board to it. */}
+      <div
+        data-testid="board-department-cards"
+        className="bg-white px-4 lg:px-8 pb-2.5 border-b border-gray-100 flex gap-2 overflow-x-auto shrink-0"
+      >
+        {boardDepartmentCards().map((card) => {
+          const selected =
+            !!effectiveDepartment && canonicalDeptSlug(effectiveDepartment) === card.id;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              data-testid={`board-department-card-${card.id}`}
+              onClick={() => setSelectedDepartment(card.id)}
+              title={`${card.label} — ${card.specialties.join(' · ')}`}
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                selected
+                  ? 'bg-brand-50 border-brand-200 ring-1 ring-brand-200'
+                  : 'bg-gray-50 border-gray-200 hover:bg-white hover:border-gray-300'
+              }`}
+            >
+              <span className="block text-xs font-semibold text-gray-900 whitespace-nowrap">
+                {card.label}
+              </span>
+              <span className="block text-[10px] leading-snug text-gray-500 whitespace-nowrap">
+                {card.specialties.join(' · ')}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* MR-45 — bulk selection toolbar. Appears when >=1 card is checked.
