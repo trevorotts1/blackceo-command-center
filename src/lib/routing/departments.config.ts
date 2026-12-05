@@ -20,7 +20,6 @@ import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
 import { canonicalDeptSlug } from './canonical-slug';
-import { departmentOf, DEPARTMENT_ORDER } from './department-groups';
 import groupsFile from './department-groups.json';
 import { SUPPLEMENTAL_DEPARTMENT_HINTS } from './supplemental-departments';
 
@@ -86,9 +85,12 @@ export interface DepartmentGroup {
  * Generated from the vendored `department-groups.json`, never hand-copied —
  * the Onboarding build writes that file and this repo vendors it byte for byte,
  * so one edit to the vendor copy moves every reader here. Master-document
- * order comes from `department-groups.ts` so the two modules cannot disagree
- * about which ten departments exist or what order the board reads them in.
+ * order is LOCAL_DEPARTMENT_ORDER below (kept equal to
+ * `department-groups.ts`'s DEPARTMENT_ORDER by
+ * tests/unit/wfc-department-resolvers-agree.test.ts — the import edge this
+ * would otherwise use is what breaks the Next route typegen; see LOCAL_LOOKUP).
  */
+
 const GROUPS = groupsFile as unknown as {
   aliases: Record<string, string>;
   departments: Record<
@@ -105,7 +107,59 @@ const GROUPS = groupsFile as unknown as {
   >;
 };
 
-export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = DEPARTMENT_ORDER.map((slug) => {
+/**
+ * identity -> department id, built from the SAME vendored `department-groups.json`
+ * (algorithm shared with `department-groups.ts`: every list a fragment carries
+ * — specialties, industry, library_only, compatibility — with the two verified
+ * aliases resolving first). Duplicated WITHOUT importing that module: a
+ * departments.config -> department-groups import edge changes the route module's
+ * webpack chunk grouping in Next's typegen and strands the canonical-departments
+ * route with a strict export guard the build cannot satisfy. Kept in sync by
+ * tests/unit/wfc-department-resolvers-agree.test.ts.
+ */
+const LOCAL_IDENTITY_LISTS = ['specialties', 'industry', 'library_only', 'compatibility'] as const;
+
+const LOCAL_LOOKUP: Record<string, string> = (() => {
+  const table: Record<string, string> = {};
+  for (const [deptId, dept] of Object.entries(GROUPS.departments)) {
+    for (const listName of LOCAL_IDENTITY_LISTS) {
+      for (const identity of dept[listName] ?? []) {
+        if (identity in table && table[identity] !== deptId) {
+          throw new Error(
+            `identity ${JSON.stringify(identity)} has two homes: ${table[identity]} and ${deptId}`,
+          );
+        }
+        table[identity] = deptId;
+      }
+    }
+  }
+  return table;
+})();
+
+/** mirror of department-groups.ts departmentOf() — same alias-first, canonical-second order. */
+function groupsDepartmentOf(identity: string): string {
+  const resolved = GROUPS.aliases[identity] ?? identity;
+  const home = LOCAL_LOOKUP[resolved];
+  if (home) return home;
+  const canonical = canonicalDeptSlug(identity);
+  return LOCAL_LOOKUP[GROUPS.aliases[canonical] ?? canonical] ?? 'custom';
+}
+
+/** The ten departments in master-document order (mirrors department-groups.ts DEPARTMENT_ORDER). */
+const LOCAL_DEPARTMENT_ORDER = [
+  'leadership-planning',
+  'marketing-growth',
+  'sales-partnerships',
+  'creative-media',
+  'technology-automation',
+  'customer-success',
+  'operations-delivery',
+  'finance-legal',
+  'quality-reliability',
+  'personal-assistance',
+] as const;
+
+export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = LOCAL_DEPARTMENT_ORDER.map((slug) => {
   const dept = GROUPS.departments[slug];
   return {
     slug,
@@ -152,10 +206,11 @@ function normalizeGroupIdentifier(identifier: string): string {
  * The one real department an identifier belongs to, or null when the identity
  * is client-created (the `custom` rule — never re-parented, never guessed).
  *
- * F-22 (I-36): there is ONE resolver now. `departmentOf` owns identity
- * resolution in `department-groups.ts`; this function runs the same
- * `canonicalDeptSlug` normalizer first, so every alias in the alias map lands
- * in the home the task screens show (`ceo`, `webdev`, `video-production`,
+ * F-22 (I-36): one resolution order everywhere. This function and
+ * `department-groups.ts`'s `departmentOf` both run the same `canonicalDeptSlug`
+ * normalizer first over the same vendored map (the algorithm is mirrored above,
+ * not imported — see the LOCAL_LOOKUP note), so every alias in the alias map
+ * lands in the home the task screens show (`ceo`, `webdev`, `video-production`,
  * `support`, …). Before this, 33 of the 40 alias-map keys disagreed.
  *
  * A department id resolves to itself — `sopDepartmentGroup` and `agent-sync`'s
@@ -169,7 +224,7 @@ export function departmentGroupOf(identifier: string | null | undefined): string
   const canonical = canonicalDeptSlug(normalizeGroupIdentifier(identifier));
   if (!canonical) return null;
   if (DEPARTMENT_IDS.has(canonical)) return canonical;
-  const home = departmentOf(canonical);
+  const home = groupsDepartmentOf(canonical);
   return home === 'custom' ? null : home;
 }
 
