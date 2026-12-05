@@ -95,13 +95,14 @@ const DeliverableType = z.enum(['file', 'url', 'artifact', 'image']);
 // existence are checked against the database before accepting a reference.
 export const TaskAgentId = z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 
-// ── F-18 (BLOCKER I-01 / I-17) — the department intake rule ────────────────
-// The picker offers the ten departments, each with its specialties inside. A
-// specialty resolves to itself; a bare department id is only storable when the
-// department has exactly ONE specialty. Anything else (a multi-specialty
-// department id) is refused with the list of valid specialties so the caller
-// can pick one, instead of silently storing a "whole department" value that
-// every board filters on and none matches.
+// ── F-18 (BLOCKER I-01 / I-17) — the department picker rule ────────────────
+// The picker offers the ten departments, each with its specialties inside. This
+// is the SCREEN's resolver: a specialty resolves to itself; a single-team
+// department id resolves to its team; a multi-team department id is not offered
+// at all. The SERVER's one rule for create, edit and intake is
+// resolveTaskDepartmentName (src/lib/tasks.ts) — P-02. A create or edit that
+// still sends a multi-team id has it CLEARED there (never stored); intake
+// refuses it 422 (CC-04).
 export interface DepartmentIntakeResolution {
   ok: boolean;
   /** The value to store when `ok`; undefined otherwise. */
@@ -173,8 +174,9 @@ export const UpdateTaskSchema = z.object({
   updated_by_agent_id: TaskAgentId.optional(),
   sop_id: z.string().uuid().optional().nullable(),
   sop_step_progress: z.string().optional().nullable(),
-  // F-18 — the detail modal's Department picker edits this on PATCH. Same
-  // intake rule as create (resolveDepartmentIntake in the PATCH handler).
+  // F-18 — the detail modal's Department picker edits this on PATCH. P-02: the
+  // PATCH handler clears a multi-team department id through
+  // resolveTaskDepartmentName (src/lib/tasks.ts); null clears the field.
   department: z.string().optional().nullable(),
   // Blocked-column gate fields (N36 / migration 071).
   // All three MUST be present when status = 'blocked'; the API route enforces

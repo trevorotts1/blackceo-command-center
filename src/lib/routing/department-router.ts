@@ -1236,6 +1236,11 @@ export async function comDispatch(
      * text similarity). Omitted → the receipt says so explicitly.
      */
     source_reference?: string | null;
+    /**
+     * WFC P-02 — when a ten-department name was cleared off the task, these are
+     * that department's teams. The automatic pick is limited to them.
+     */
+    department_teams?: string[];
   },
   agents: AgentWithLoad[],
   departments: DepartmentConfig[],
@@ -1309,7 +1314,20 @@ export async function comDispatch(
   // DEPARTMENT_PICKER_ORDER: the first AVAILABLE picker decides; if it is
   // unsure (or none is available) → DEPARTMENT_FALLBACK_TAIL (nearest-SOP vote,
   // then model pick) → General Task catch-all as the last resort.
-  const { pick, observation: enginePick } = await pickDepartmentInternal(task, departments, { tiebreakSeam });
+  //
+  // WFC P-02 — a ten-department name that was cleared off the task leaves its
+  // teams here; the pick is LIMITED to them, so `finance-legal` can only become
+  // billing-finance or legal, never an unrelated team.
+  const pickFrom = task.department_teams?.length
+    ? departments.filter((d) => {
+        const slug = canonicalDeptSlug(d.slug || d.id);
+        return task.department_teams!.includes(slug) || task.department_teams!.includes(d.slug || d.id);
+      })
+    : departments;
+  if (pickFrom.length === 0) {
+    return catchAllAssignment(agents, departments, 'The cleared department has no eligible team', task.source_reference ?? null);
+  }
+  const { pick, observation: enginePick } = await pickDepartmentInternal(task, pickFrom, { tiebreakSeam });
   if (observationOut) observationOut.observation = enginePick;
   if (!pick.department) {
     console.log(`[DepartmentRouter] ${pick.note} — routing to General Task catch-all`);
@@ -1468,6 +1486,12 @@ export type RoutingTask = Pick<Task, 'title' | 'priority'> & {
   workspace_id?: string | null;
   company_id?: string | null;
   department?: string;
+  /**
+   * WFC P-02 — when a ten-department name was cleared off the task, these are
+   * that department's teams. The automatic pick is limited to them, so a
+   * cleared `finance-legal` can never land on an unrelated team.
+   */
+  department_teams?: string[];
   target_agent?: string | null;
   /** B14 — durable task/correlation id for the receipt's source reference. */
   source_reference?: string | null;
