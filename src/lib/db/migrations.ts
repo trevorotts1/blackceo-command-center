@@ -16,7 +16,7 @@ import path from 'path';
 import os from 'os';
 import { seedStarterSOPs } from '../sops-seed';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '../routing/canonical-slug';
-import { departmentGroupOf } from '../routing/departments.config';
+import { departmentGroupForWorkspaceRow, departmentGroupOf } from '../routing/departments.config';
 import {
   safeReaddirNames,
   safeReadFileUtf8,
@@ -8818,13 +8818,53 @@ export const migrations: Migration[] = [
       for (const row of rows) {
         // slug is the board identifier; id carries the floor row's specialty
         // (e.g. 'master-orchestrator') and a UUID id resolves to null harmlessly.
-        const group = departmentGroupOf(row.slug) ?? departmentGroupOf(row.id) ?? departmentGroupOf(row.name);
+        // A row whose own id/slug is one of the ten department ids is a group
+        // container, not a member — the shared helper skips it (F-22).
+        const group = departmentGroupForWorkspaceRow(row);
         if (!group) continue;
         stamped += stamp.run(group, row.id).changes;
       }
 
       db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_department_group ON workspaces(department_group)');
       console.log(`[Migration 182] workspaces.department_group ready (stamped=${stamped}/${rows.length})`);
+    },
+  },
+  {
+    id: '183',
+    name: 'workspace_department_group_restamp',
+    up: (db) => {
+      // F-22 (I-36): 182 shipped a registry whose department ids did not resolve
+      // to themselves and whose alias map disagreed with `departmentOf`, so a
+      // `ceo` row resolved to NULL and stayed unstamped, and the sync script
+      // rewrote operator-set values. 182 also never re-ran (its applied-state
+      // is keyed on the id), so those rows were stranded.
+      //
+      // This migration re-stamps ONLY rows still NULL/empty. A non-null value is
+      // never touched — an operator's choice outranks the registry, and a second
+      // boot is a true no-op.
+      console.log('[Migration 183] workspaces.department_group re-stamp...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        db.exec('ALTER TABLE workspaces ADD COLUMN department_group TEXT');
+      }
+
+      const rows = db
+        .prepare("SELECT id, slug, name FROM workspaces WHERE department_group IS NULL OR department_group = ''")
+        .all() as { id: string; slug: string | null; name: string | null }[];
+      const stamp = db.prepare(
+        "UPDATE workspaces SET department_group = ? WHERE id = ? AND (department_group IS NULL OR department_group = '')",
+      );
+      let stamped = 0;
+      for (const row of rows) {
+        // A row whose own id/slug is one of the ten department ids is a group
+        // container, not a member — `departmentGroupForWorkspaceRow` skips it.
+        const group = departmentGroupForWorkspaceRow(row);
+        if (!group) continue;
+        stamped += stamp.run(group, row.id).changes;
+      }
+
+      db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_department_group ON workspaces(department_group)');
+      console.log(`[Migration 183] workspaces.department_group re-stamp done (stamped=${stamped}/${rows.length})`);
     },
   },
 ];

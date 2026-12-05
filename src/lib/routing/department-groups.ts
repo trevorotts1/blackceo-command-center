@@ -57,7 +57,7 @@ function buildLookup(): Record<string, string> {
 const LOOKUP = buildLookup();
 
 /** The ten departments in master-document order (section 2). */
-const ORDER = [
+export const DEPARTMENT_ORDER = [
   'leadership-planning',
   'marketing-growth',
   'sales-partnerships',
@@ -70,7 +70,7 @@ const ORDER = [
   'personal-assistance',
 ] as const;
 
-export const DEPARTMENTS: { id: string; label: string }[] = ORDER.map((id) => ({
+export const DEPARTMENTS: { id: string; label: string }[] = DEPARTMENT_ORDER.map((id) => ({
   id,
   label: groups.departments[id].label,
 }));
@@ -98,11 +98,7 @@ export interface DepartmentListing {
   specialties: string[];
 }
 
-/**
- * The ten-department listing every screen reads: master-document order, each
- * department carrying its own specialties (30 in total). Copies are returned,
- * so a caller that sorts or mutates a group cannot corrupt another screen.
- */
+/** The ten-department listing every screen reads (see groupedDepartments). */
 export function groupedDepartments(): DepartmentListing[] {
   return DEPARTMENTS.map(({ id, label }) => ({
     id,
@@ -110,3 +106,4 @@ export function groupedDepartments(): DepartmentListing[] {
     specialties: specialtiesOf(id),
   }));
 }
+
