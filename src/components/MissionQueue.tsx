@@ -59,6 +59,11 @@ interface MissionQueueProps {
   /** "Tasks Due" filter window in days. Defaults to 7 (matching the prior hardcoded value).
    *  Can be overridden per-board or read from board-slas.json per-department. */
   dueDateWindowDays?: number;
+  /** F-20 — what the ten-department strip does. 'filter' (default) makes each
+   *  card a control that scopes a cross-department board. 'labels' renders the
+   *  same ten cards as plain (non-clickable) labels, for a board that is
+   *  already scoped by the route. */
+  departmentCards?: 'filter' | 'labels';
 }
 
 // ── Lean Kanban board model (Trevor-approved) ──────────────────────────────
@@ -275,7 +280,25 @@ export function boardDepartmentCards(): DepartmentListing[] {
   return groupedDepartments();
 }
 
-export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7 }: MissionQueueProps) {
+/** The ten department-card ids. A selected value that is one of these picks a
+ *  DEPARTMENT — so a task matches when its own specialty's HOME department is
+ *  that card. Any other selected value is a specialty / workspace slug and
+ *  keeps the legacy exact-label scope. */
+const DEPARTMENT_CARD_IDS: ReadonlySet<string> = new Set(DEPARTMENTS.map((d) => d.id));
+
+export function isDepartmentCardId(value: string | null | undefined): boolean {
+  return !!value && DEPARTMENT_CARD_IDS.has(value);
+}
+
+/** F-20 — does a task belong to the selected department CARD? The task carries
+ *  a specialty ('marketing', 'video', …); departmentOf() gives that specialty
+ *  its one home among the ten. Exported so the unit test proves THIS predicate,
+ *  never a re-declared copy. */
+export function taskMatchesDepartmentCard(task: Task, cardId: string): boolean {
+  return departmentOf(canonicalDeptSlug(task.department)) === cardId;
+}
+
+export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7, departmentCards = 'filter' }: MissionQueueProps) {
   const { tasks, agents, isLoading, updateTaskStatus, updateTask, addEvent, selectedDepartment, setSelectedDepartment } = useMissionControl();
   const selectedTaskIds = useMissionControl((s) => s.selectedTaskIds);
   const toggleTaskSelection = useMissionControl((s) => s.toggleTaskSelection);
@@ -283,6 +306,9 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
   const setSelectedTaskIds = useMissionControl((s) => s.setSelectedTaskIds);
   const bulkUpdateTaskStatuses = useMissionControl((s) => s.bulkUpdateTaskStatuses);
   const effectiveDepartment = departmentFilter !== undefined ? departmentFilter : selectedDepartment;
+  // F-20 — the strip drives the board only where the board is NOT already
+  // pinned to one workspace by the route.
+  const departmentCardsMode = departmentCards === 'labels' || workspaceId ? 'labels' : 'filter';
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   // Opened via an "Answer" button: the modal focuses the audience input.
@@ -576,7 +602,15 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
 
   const matchesScope = (task: Task): boolean => {
     if (scopeByWorkspace) return task.workspace_id === workspaceId;
-    if (effectiveDepartment) { return canonicalDeptFromAnyLabel(task.department) === canonicalDeptFromAnyLabel(effectiveDepartment); }
+    if (effectiveDepartment) {
+      // F-20 — a selected department CARD scopes by the task's specialty's home
+      // department. Before this, the strip compared an id ('marketing-growth')
+      // to a specialty ('marketing') and matched nothing: 0 of 30.
+      if (isDepartmentCardId(effectiveDepartment)) {
+        return taskMatchesDepartmentCard(task, canonicalDeptSlug(effectiveDepartment));
+      }
+      return canonicalDeptFromAnyLabel(task.department) === canonicalDeptFromAnyLabel(effectiveDepartment);
+    }
     return true;
   };
 
@@ -1270,21 +1304,48 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
       </div>
 
       {/* R9-SIDEBAR — the ten departments, specialties inside, from the one
-          WF-09 resolver. Every board carries the strip so a department is
-          never listed in isolation; clicking one scopes the board to it. */}
+          WF-09 resolver. On a cross-department board the cards DRIVE the
+          filter (F-20: clicking one scopes the board to that department's
+          specialties). On a board that is already scoped to one workspace the
+          strip is context, so it renders as plain labels. */}
       <div
         data-testid="board-department-cards"
+        data-mode={departmentCardsMode}
         className="bg-white px-4 lg:px-8 pb-2.5 border-b border-gray-100 flex gap-2 overflow-x-auto shrink-0"
       >
         {boardDepartmentCards().map((card) => {
           const selected =
             !!effectiveDepartment && canonicalDeptSlug(effectiveDepartment) === card.id;
+          const face = (
+            <>
+              <span className="block text-xs font-semibold text-gray-900 whitespace-nowrap">
+                {card.label}
+              </span>
+              <span className="block text-[10px] leading-snug text-gray-500 whitespace-nowrap">
+                {card.specialties.join(' · ')}
+              </span>
+            </>
+          );
+          if (departmentCardsMode === 'labels') {
+            return (
+              <div
+                key={card.id}
+                data-testid={`board-department-label-${card.id}`}
+                title={`${card.label} — ${card.specialties.join(' · ')}`}
+                className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-left ${
+                  selected ? 'bg-brand-50 border-brand-200' : 'bg-gray-50 border-gray-200'
+                }`}
+              >
+                {face}
+              </div>
+            );
+          }
           return (
             <button
               key={card.id}
               type="button"
               data-testid={`board-department-card-${card.id}`}
-              onClick={() => setSelectedDepartment(card.id)}
+              onClick={() => setSelectedDepartment(selected ? null : card.id)}
               title={`${card.label} — ${card.specialties.join(' · ')}`}
               className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
                 selected
@@ -1292,12 +1353,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                   : 'bg-gray-50 border-gray-200 hover:bg-white hover:border-gray-300'
               }`}
             >
-              <span className="block text-xs font-semibold text-gray-900 whitespace-nowrap">
-                {card.label}
-              </span>
-              <span className="block text-[10px] leading-snug text-gray-500 whitespace-nowrap">
-                {card.specialties.join(' · ')}
-              </span>
+              {face}
             </button>
           );
         })}
