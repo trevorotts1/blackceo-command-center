@@ -157,6 +157,111 @@ test.describe('Create New Task — real UI, real API, real DB', () => {
 });
 
 /**
+ * F-19 (I-18) — the Department picker's two default submission shapes, run in
+ * CI by the `create-task-e2e` job in .github/workflows/qc-cc.yml.
+ *
+ *  1. Picker untouched: the modal's DEFAULT state ("Unassigned (route
+ *     automatically)") must still create a card. This is the exact shape a
+ *     user gets when they never open the picker, and it must persist a NULL
+ *     department (never the literal string, never a phantom default).
+ *  2. A specialty chosen: picking one of the ten departments' specialties from
+ *     inside its optgroup must persist that specialty verbatim (the canonical
+ *     slug), proving the picker stores a real value, not just a display label.
+ */
+test.describe('Create New Task — Department picker', () => {
+  test('submit with Department picker untouched persists no department', async ({ page }) => {
+    await unlockDashboard(page);
+
+    await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    await dismissWalkthroughIfPresent(page);
+
+    const title = `E2E dept-untouched ${Date.now()}`;
+    await page.locator('[data-walkthrough="new-task"]').click();
+    await expect(page.getByRole('heading', { name: 'Create New Task' })).toBeVisible();
+
+    // Untouched means the default option is selected; the user never opened it.
+    const picker = page.getByTestId('task-department-picker');
+    await expect(picker).toHaveValue('');
+
+    await page.getByPlaceholder('What needs to be done?').fill(title);
+    await page.getByRole('button', { name: /^Save$/ }).click();
+
+    await expect(page.locator('[data-testid="task-save-error"]')).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.getByRole('heading', { name: 'Create New Task' })).toHaveCount(0, {
+      timeout: 5_000,
+    });
+
+    const backlogColumn = page.locator('[data-walkthrough="column-backlog"]');
+    await expect(backlogColumn.getByText(title, { exact: true })).toBeVisible({ timeout: 20_000 });
+
+    const created = await page.evaluate(async (taskTitle) => {
+      const res = await fetch('/api/tasks?status=backlog');
+      if (!res.ok) throw new Error(`GET /api/tasks?status=backlog -> ${res.status}`);
+      const tasks = (await res.json()) as Array<{ title: string; department: string | null }>;
+      return tasks.find((t) => t.title === taskTitle) ?? null;
+    }, title);
+    expect(created, 'the untouched-picker create must be retrievable from GET /api/tasks').toBeTruthy();
+    expect(
+      created?.department,
+      'an untouched picker must persist NULL department, never a default string',
+    ).toBeNull();
+  });
+
+  test('submit with a specialty chosen persists that specialty', async ({ page }) => {
+    await unlockDashboard(page);
+
+    await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    await dismissWalkthroughIfPresent(page);
+
+    // F-18: the picker lists this box's REAL workspaces, so seed one whose slug
+    // IS a specialty of the ten departments ("graphics" -> Creative & Media).
+    // Created before the modal mounts, since the picker reads /api/workspaces
+    // once on mount.
+    const specialty = 'graphics';
+    const wsRes = await pageFetchJson<{ slug: string }>(page, '/api/workspaces', {
+      method: 'POST',
+      body: { name: 'Graphics' },
+    });
+    expect(wsRes.ok, `POST /api/workspaces -> ${wsRes.status}`).toBeTruthy();
+    expect(wsRes.body.slug).toBe(specialty);
+
+    const title = `E2E dept-specialty ${Date.now()}`;
+    await page.locator('[data-walkthrough="new-task"]').click();
+    await expect(page.getByRole('heading', { name: 'Create New Task' })).toBeVisible();
+
+    const picker = page.getByTestId('task-department-picker');
+    await expect(picker.locator(`option[value="${specialty}"]`)).toHaveCount(1);
+    await picker.selectOption(specialty);
+    await expect(picker).toHaveValue(specialty);
+
+    await page.getByPlaceholder('What needs to be done?').fill(title);
+    await page.getByRole('button', { name: /^Save$/ }).click();
+
+    await expect(page.locator('[data-testid="task-save-error"]')).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.getByRole('heading', { name: 'Create New Task' })).toHaveCount(0, {
+      timeout: 5_000,
+    });
+
+    const backlogColumn = page.locator('[data-walkthrough="column-backlog"]');
+    await expect(backlogColumn.getByText(title, { exact: true })).toBeVisible({ timeout: 20_000 });
+
+    const created = await page.evaluate(async ({ taskTitle }) => {
+      const res = await fetch('/api/tasks?status=backlog');
+      if (!res.ok) throw new Error(`GET /api/tasks?status=backlog -> ${res.status}`);
+      const tasks = (await res.json()) as Array<{ title: string; department: string | null }>;
+      return tasks.find((t) => t.title === taskTitle) ?? null;
+    }, { taskTitle: title });
+    expect(created, 'the specialty create must be retrievable from GET /api/tasks').toBeTruthy();
+    expect(
+      created?.department,
+      'the chosen specialty must be stored verbatim on the task row',
+    ).toBe(specialty);
+  });
+});
+
+/**
  * U41 (C/C-10) part (b) + part (c) — the two coverage holes the master spec
  * calls out by name, on top of the P2-03 regression lock above:
  *

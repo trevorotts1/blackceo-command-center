@@ -990,6 +990,52 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # ── F-19 (I-18) — Create-task browser test on GitHub ──────────────────────
+  # Drives the create-task regression suite (title-only with the Department
+  # picker untouched + a chosen specialty) on every PR, exactly as it runs
+  # locally, so the P2-03 create wiring cannot regress without a red check.
+  # Mirrors the interview-lock job above: checkout, npm ci, Chromium, then the
+  # suite's own config stands up an isolated fixture (throwaway DB, interview
+  # pre-completed) and its own dev server — no production build step needed.
+  create-task-e2e:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Create-task e2e (Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browser (Chromium + OS deps)
+        uses: ./.github/actions/playwright-install
+        with:
+          browsers: chromium
+        timeout-minutes: 20
+
+      - name: Run create-task e2e (untouched picker + chosen specialty)
+        run: npm run test:e2e:create-task
+        timeout-minutes: 20
+
+      - name: Upload Playwright trace + fixture artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: create-task-e2e-traces
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # ── FIX-RESCUE-13 — Rescue Rangers ticket-store + relay-snippet tests ──────
   # These suites existed but were never wired into CI, so the escalation cap
   # could regress unnoticed — which is exactly what happened: the cap branch
