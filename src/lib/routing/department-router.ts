@@ -855,10 +855,36 @@ async function pickJev(
   return { confident: confidence >= JEV_MIN_CONFIDENCE, pick: { department: dept, method: 'jev', confidence, note: `Decision engine matched "${dept.name}" (confidence: ${confidence.toFixed(2)})` } };
 }
 
+/** The longest keyword of `kws` that occurs in `text` (0 when none does). */
+function longestKeywordHit(text: string, kws: string[]): number {
+  const lower = text.toLowerCase();
+  return kws.reduce((n, kw) => (lower.includes(kw.toLowerCase()) ? Math.max(n, kw.length) : n), 0);
+}
+
 function pickKeyword(title: string, description: string, priority: TaskPriority, departments: DepartmentConfig[]): Verdict {
-  const top = rankDepartments(title, description, priority, departments)[0];
+  const ranked = rankDepartments(title, description, priority, departments);
+  const top = ranked[0];
   if (!top) return { confident: false, pick: { department: null, method: 'keyword', confidence: 0, note: 'Zero keyword hits' } };
-  const raw = keywordScore(`${title} ${description}`, top.department.keywords, top.department.name);
+  const text = `${title} ${description}`;
+  const raw = keywordScore(text, top.department.keywords, top.department.name);
+  const second = ranked[1];
+  // R-07: equal top scores are a tie, not an answer. The one exception is a
+  // strictly longer matched phrase — "bank statement" over "fee" is more
+  // specific evidence, not a coin flip. Otherwise return the lean as UNSURE
+  // so the tail (nearest-SOP vote, then model pick) decides, never sort order.
+  if (second && second.score === top.score) {
+    const topSpecificity = longestKeywordHit(text, top.department.keywords);
+    const secondSpecificity = longestKeywordHit(text, second.department.keywords);
+    if (topSpecificity <= secondSpecificity) {
+      return {
+        confident: false,
+        pick: {
+          department: top.department, method: 'keyword', confidence: Math.min(1, raw / 3),
+          note: `Keyword tie between "${top.department.name}" and "${second.department.name}" (score: ${top.score.toFixed(2)}) — a tie is not a confident answer`,
+        },
+      };
+    }
+  }
   return {
     confident: raw >= KEYWORD_MIN_SCORE,
     pick: { department: top.department, method: 'keyword', confidence: Math.min(1, raw / 3), note: `Keyword scoring matched department "${top.department.name}" (score: ${top.score.toFixed(2)})` },
