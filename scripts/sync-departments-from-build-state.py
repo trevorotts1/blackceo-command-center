@@ -367,92 +367,32 @@ def merge_config(config_path, departments):
 # ---------------------------------------------------------------------------
 # WF-08 — the ten real departments (FABLE-PLAN § WF-08 / master document § 2).
 #
-# MIRRORED, ENTRY FOR ENTRY, with src/lib/routing/departments.config.ts
-# (REAL_DEPARTMENTS + SPECIALTY_TO_DEPARTMENT). The two readers of the same
-# box must agree on an identity's home; tests/unit/
-# wf08-sync-department-group.test.ts asserts the generated map is identical.
-# Change one only by changing the other in the same commit.
+# DERIVED, never hand-copied: the registry is read from the vendored
+# src/lib/routing/department-groups.json, the same file the TypeScript
+# resolvers read, so this script cannot drift from the app. F-22 (I-36): the
+# hand-kept copy had already drifted — it carried no alias map, so `ceo` and
+# `video-production` resolved to nothing and their rows stayed unstamped.
+#
+# The one reader of this table is _department_group() below; the UPDATEs use
+# COALESCE so an operator-set department_group is never overwritten.
 # ---------------------------------------------------------------------------
+_GROUPS_FILE = Path(__file__).resolve().parent.parent / "src/lib/routing/department-groups.json"
+
+def _load_groups_file():
+    with open(_GROUPS_FILE) as f:
+        return json.load(f)
+
+_GROUPS = _load_groups_file()
 REAL_DEPARTMENTS = [
     {
-        "slug": "leadership-planning",
-        "specialties": ["research", "project-architecture-office", "master-orchestrator"],
-        "industry": ["local-market-intelligence", "product-management"],
-        "library_only": ["ai-ceo", "brainstorming", "future-launches"],
-        "compatibility": ["daily-briefing"],
-    },
-    {
-        "slug": "marketing-growth",
-        "specialties": ["marketing", "communications", "social-media", "paid-advertisement"],
-        "industry": ["community-management", "listings", "lead-generation", "open-house", "merchandising"],
-        "library_only": ["anthology", "black-woman-ink", "copywriting", "public-relations",
-                         "publishing-studio", "signature-quotes-hooks", "speaker-engagements",
-                         "trevors-books", "no-script"],
-        "compatibility": [],
-    },
-    {
-        "slug": "sales-partnerships",
-        "specialties": ["sales"],
-        "industry": ["brand-partnerships"],
-        "library_only": ["linkedin-crm"],
-        "compatibility": [],
-    },
-    {
-        "slug": "creative-media",
-        "specialties": ["graphics", "video", "audio", "presentations", "podcast"],
-        "industry": [],
-        "library_only": ["content-clips", "speeches-thought-leadership-studio"],
-        "compatibility": ["creative"],
-    },
-    {
-        "slug": "technology-automation",
-        "specialties": ["web-development", "funnels", "app-development", "crm", "engineering"],
-        "industry": ["devops"],
-        "library_only": ["ai-workforce-build-office", "automated-webinar", "product-development",
-                         "quiz-builder", "zero-human-workforce"],
-        "compatibility": [],
-    },
-    {
-        "slug": "customer-success",
-        "specialties": ["customer-support", "account-management"],
-        "industry": ["reviews-management", "recurring-service"],
-        "library_only": ["client-experience-booking", "founding-member-concierge",
-                         "client-meeting-intelligence", "relationships"],
-        "compatibility": [],
-    },
-    {
-        "slug": "operations-delivery",
-        "specialties": ["general-task", "scheduling-dispatch", "logistics-fulfillment"],
-        "industry": ["client-coaches", "course-creator", "showings", "closing-coordinator",
-                     "field-operations", "project-management"],
-        "library_only": ["launch-operations", "product-production", "coaching", "community-builder",
-                         "courses", "leadership-development", "spiritual-development",
-                         "zoom-google-meetings", "school-of-ai"],
-        "compatibility": ["operations", "hr-people", "hr"],
-    },
-    {
-        "slug": "finance-legal",
-        "specialties": ["billing-finance", "legal"],
-        "industry": [],
-        "library_only": [],
-        "compatibility": ["accounting"],
-    },
-    {
-        "slug": "quality-reliability",
-        "specialties": ["openclaw-maintenance", "bugs", "healer", "quality-control"],
-        "industry": [],
-        "library_only": ["rescue-rangers", "fleet-operations-and-rescue", "podcast-sandbox-pilot"],
-        "compatibility": ["security", "it-tech", "it"],
-    },
-    {
-        "slug": "personal-assistance",
-        "specialties": ["personal-assistant"],
-        "industry": [],
-        "library_only": ["my-ai-coach"],
-        "compatibility": [],
-    },
+        "slug": dept_id,
+        "specialties": frag.get("specialties", []),
+        "industry": frag.get("industry", []),
+        "library_only": frag.get("library_only", []),
+        "compatibility": frag.get("compatibility", []),
+    }
+    for dept_id, frag in _GROUPS["departments"].items()
 ]
-
 DEPARTMENT_GROUP_OF = {}
 for _dept in REAL_DEPARTMENTS:
     DEPARTMENT_GROUP_OF[_dept["slug"]] = _dept["slug"]
@@ -462,14 +402,47 @@ for _dept in REAL_DEPARTMENTS:
 # The two verified aliases (FABLE-PLAN § 2): resolve before lookup.
 DEPARTMENT_GROUP_OF["billing"] = "finance-legal"
 DEPARTMENT_GROUP_OF["legal-compliance"] = "finance-legal"
+# The ten department ids themselves — a workspace carrying one of these IS the
+# group container, never a member of it.
+DEPARTMENT_IDS = frozenset(_GROUPS["departments"].keys())
 
+
+# The TS `canonicalDeptSlug` tables, PARSED from their one source
+# (src/lib/routing/canonical-slug.ts) instead of hand-copied. F-22 (I-36): the
+# previously hand-kept subset had drifted — `ceo`, `video-production`, `support`
+# and 30 other spellings resolved to nothing here while the app resolved them,
+# so those workspace rows stayed unstamped.
+_CANONICAL_SLUG_TS = Path(__file__).resolve().parent.parent / "src/lib/routing/canonical-slug.ts"
+
+def _load_canonical_slug_tables():
+    src = _CANONICAL_SLUG_TS.read_text()
+    a_start = src.index("const ALIAS_MAP: Record<string, string> = {")
+    a_block = src[a_start:src.index("};", a_start)]
+    aliases = dict(re.findall(r"^\s{2}'([a-z0-9-]+)':\s*'([a-z0-9-]+)',?\s*$", a_block, re.M))
+    s_start = src.index("export const CANONICAL_SLUGS = new Set([")
+    s_block = src[s_start:src.index("]);", s_start)]
+    canonical = set(re.findall(r"^\s{2}'([a-z0-9-]+)',?\s*$", s_block, re.M))
+    return aliases, canonical
+
+_GROUP_ALIASES, _CANONICAL_SLUGS = _load_canonical_slug_tables()
 
 def _normalize_group_identifier(value):
+    """Mirror the TS pair: `normalizeGroupIdentifier` then `canonicalDeptSlug`
+    (dept- prefix, alias map, canonical passthrough, gated `-dept` suffix)."""
     key = value.strip().lower().replace("_", "-").replace(" ", "-")
     if key.startswith("dept-"):
         key = key[len("dept-"):]
+    if key in _GROUP_ALIASES:
+        return _GROUP_ALIASES[key]
+    if key in _CANONICAL_SLUGS:
+        return key
+    if len(key) > 5 and key.endswith("-dept"):
+        stripped = key[:-5]
+        if stripped in _GROUP_ALIASES:
+            return _GROUP_ALIASES[stripped]
+        if stripped in _CANONICAL_SLUGS:
+            return stripped
     return key
-
 
 def _department_group(entry):
     """The one real department this build entry belongs to, or None (custom).
@@ -477,19 +450,32 @@ def _department_group(entry):
     An explicit ``department_group`` on the entry WINS; otherwise the registry
     resolves the entry's id/slug/folder/name. A client-created identity resolves
     to None and is never re-parented.
+
+    F-22 (I-36): this uses the SAME JSON-derived registry as the TS resolver,
+    and resolves through the alias map so `ceo` / `video-production` /
+    `support` land where the app puts them instead of staying unstamped.
+
+    A workspace whose own id IS one of the ten department ids is a group
+    CONTAINER, not a member — it is never stamped with itself, so a client's
+    own `customer-success` team is not filed as the shipped department.
     """
     explicit = entry.get("department_group")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
     for candidate in (entry.get("id"), entry.get("slug"), entry.get("folder"), entry.get("name")):
-        if isinstance(candidate, str) and candidate.strip():
-            group = DEPARTMENT_GROUP_OF.get(_normalize_group_identifier(candidate))
-            if group:
-                return group
+        if not (isinstance(candidate, str) and candidate.strip()):
+            continue
+        key = _normalize_group_identifier(candidate)
+        if key in DEPARTMENT_IDS:  # the group container itself, not a member
+            continue
+
+        group = DEPARTMENT_GROUP_OF.get(key)
+        if group:
+            return group
     return None
 
-
-# Reserved system/infrastructure workspaces# podcast + anthology: seeded by migration-113-podcast-anthology-seed;
+# Reserved system/infrastructure workspaces.
+# podcast + anthology: seeded by migration-113-podcast-anthology-seed;
 # must never be deleted by --prune even though they are absent from
 # the Zero Human Company departments.json build snapshot.
 RESERVED_WORKSPACE_IDS = frozenset({
@@ -530,6 +516,11 @@ _DEPT_ALIASES = {
     "com": "master-orchestrator",
     "central-operations": "master-orchestrator",
     "billing": "billing-finance",
+    # canonical-slug.ts ALIAS_MAP entries this mirror had drifted on: both
+    # resolve to 'accounting', which the vendored JSON carries under
+    # finance-legal's compatibility list.
+    "finance-accounting": "accounting",
+    "bookkeeping": "accounting",
     "webdev": "web-development",
     "web-dev": "web-development",
     "web": "web-development",

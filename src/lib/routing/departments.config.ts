@@ -20,6 +20,8 @@ import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
 import { canonicalDeptSlug } from './canonical-slug';
+import { departmentOf, DEPARTMENT_ORDER } from './department-groups';
+import groupsFile from './department-groups.json';
 import { SUPPLEMENTAL_DEPARTMENT_HINTS } from './supplemental-departments';
 
 export interface DepartmentConfig {
@@ -80,136 +82,41 @@ export interface DepartmentGroup {
   compatibility: readonly string[];
 }
 
-export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = [
-  {
-    slug: 'leadership-planning',
-    label: 'Leadership & Planning',
-    charter: 'Strategy, operating cadence, research and the executive line.',
-    specialties: ['research', 'project-architecture-office', 'master-orchestrator'],
-    industry: ['local-market-intelligence', 'product-management'],
-    libraryOnly: ['ai-ceo', 'brainstorming', 'future-launches'],
-    compatibility: ['daily-briefing'],
-  },
-  {
-    slug: 'marketing-growth',
-    label: 'Marketing & Growth',
-    charter: 'Demand generation, brand, audience and every publishing surface.',
-    specialties: ['marketing', 'communications', 'social-media', 'paid-advertisement'],
-    industry: ['community-management', 'listings', 'lead-generation', 'open-house', 'merchandising'],
-    libraryOnly: [
-      'anthology',
-      'black-woman-ink',
-      'copywriting',
-      'public-relations',
-      'publishing-studio',
-      'signature-quotes-hooks',
-      'speaker-engagements',
-      'trevors-books',
-      'no-script',
-    ],
-    compatibility: [],
-  },
-  {
-    slug: 'sales-partnerships',
-    label: 'Sales & Partnerships',
-    charter: 'Qualifying leads, closing sales, referrals and commercial partnerships.',
-    specialties: ['sales'],
-    industry: ['brand-partnerships'],
-    libraryOnly: ['linkedin-crm'],
-    compatibility: [],
-  },
-  {
-    slug: 'creative-media',
-    label: 'Creative & Media',
-    charter: 'Graphics, slides, video, audio and podcast production.',
-    specialties: ['graphics', 'video', 'audio', 'presentations', 'podcast'],
-    industry: [],
-    libraryOnly: ['content-clips', 'speeches-thought-leadership-studio'],
-    compatibility: ['creative'],
-  },
-  {
-    slug: 'technology-automation',
-    label: 'Technology & Automation',
-    charter: 'Building and running the systems: web, apps, funnels, CRM and engineering.',
-    specialties: ['web-development', 'funnels', 'app-development', 'crm', 'engineering'],
-    industry: ['devops'],
-    libraryOnly: [
-      'ai-workforce-build-office',
-      'automated-webinar',
-      'product-development',
-      'quiz-builder',
-      'zero-human-workforce',
-    ],
-    compatibility: [],
-  },
-  {
-    slug: 'customer-success',
-    label: 'Customer Success',
-    charter: 'Support, client relationships, renewals and retention.',
-    specialties: ['customer-support', 'account-management'],
-    industry: ['reviews-management', 'recurring-service'],
-    libraryOnly: [
-      'client-experience-booking',
-      'founding-member-concierge',
-      'client-meeting-intelligence',
-      'relationships',
-    ],
-    compatibility: [],
-  },
-  {
-    slug: 'operations-delivery',
-    label: 'Operations & Delivery',
-    charter: 'Getting the work out the door: scheduling, logistics, projects and delivery.',
-    specialties: ['general-task', 'scheduling-dispatch', 'logistics-fulfillment'],
-    industry: [
-      'client-coaches',
-      'course-creator',
-      'showings',
-      'closing-coordinator',
-      'field-operations',
-      'project-management',
-    ],
-    libraryOnly: [
-      'launch-operations',
-      'product-production',
-      'coaching',
-      'community-builder',
-      'courses',
-      'leadership-development',
-      'spiritual-development',
-      'zoom-google-meetings',
-      'school-of-ai',
-    ],
-    compatibility: ['operations', 'hr-people', 'hr'],
-  },
-  {
-    slug: 'finance-legal',
-    label: 'Finance & Legal',
-    charter: 'Money in, money out, the books and the contracts. Separate scopes, never merged.',
-    specialties: ['billing-finance', 'legal'],
-    industry: [],
-    libraryOnly: [],
-    compatibility: ['accounting'],
-  },
-  {
-    slug: 'quality-reliability',
-    label: 'Quality & Reliability',
-    charter: 'Keeping the machine healthy: maintenance, bugs, healing and quality control.',
-    specialties: ['openclaw-maintenance', 'bugs', 'healer', 'quality-control'],
-    industry: [],
-    libraryOnly: ['rescue-rangers', 'fleet-operations-and-rescue', 'podcast-sandbox-pilot'],
-    compatibility: ['security', 'it-tech', 'it'],
-  },
-  {
-    slug: 'personal-assistance',
-    label: 'Personal Assistance',
-    charter: 'The owner’s own line. Private to the owner.',
-    specialties: ['personal-assistant'],
-    industry: [],
-    libraryOnly: ['my-ai-coach'],
-    compatibility: [],
-  },
-];
+/**
+ * Generated from the vendored `department-groups.json`, never hand-copied —
+ * the Onboarding build writes that file and this repo vendors it byte for byte,
+ * so one edit to the vendor copy moves every reader here. Master-document
+ * order comes from `department-groups.ts` so the two modules cannot disagree
+ * about which ten departments exist or what order the board reads them in.
+ */
+const GROUPS = groupsFile as unknown as {
+  aliases: Record<string, string>;
+  departments: Record<
+    string,
+    {
+      id: string;
+      label: string;
+      charter: string;
+      specialties: string[];
+      industry: string[];
+      library_only: string[];
+      compatibility: string[];
+    }
+  >;
+};
+
+export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = DEPARTMENT_ORDER.map((slug) => {
+  const dept = GROUPS.departments[slug];
+  return {
+    slug,
+    label: dept.label,
+    charter: dept.charter,
+    specialties: dept.specialties,
+    industry: dept.industry,
+    libraryOnly: dept.library_only,
+    compatibility: dept.compatibility,
+  };
+});
 
 /**
  * Identifier -> department id, for EVERY identity that ships: specialties,
@@ -233,6 +140,9 @@ export const SPECIALTY_TO_DEPARTMENT: Readonly<Record<string, string>> = Object.
   })(),
 );
 
+/** The ten department ids, for the one place a self-reference is not membership. */
+const DEPARTMENT_IDS = new Set(REAL_DEPARTMENTS.map((d) => d.slug));
+
 /** Normalize an identifier the way the on-disk folders are named. */
 function normalizeGroupIdentifier(identifier: string): string {
   return identifier.trim().toLowerCase().replace(/^dept-/, '').replace(/[\s_]+/g, '-');
@@ -241,11 +151,52 @@ function normalizeGroupIdentifier(identifier: string): string {
 /**
  * The one real department an identifier belongs to, or null when the identity
  * is client-created (the `custom` rule — never re-parented, never guessed).
+ *
+ * F-22 (I-36): there is ONE resolver now. `departmentOf` owns identity
+ * resolution in `department-groups.ts`; this function runs the same
+ * `canonicalDeptSlug` normalizer first, so every alias in the alias map lands
+ * in the home the task screens show (`ceo`, `webdev`, `video-production`,
+ * `support`, …). Before this, 33 of the 40 alias-map keys disagreed.
+ *
+ * A department id resolves to itself — `sopDepartmentGroup` and `agent-sync`'s
+ * migrated-layout fallback depend on that. A workspace ROW whose own id is a
+ * department id is a different thing: it is a group container, not a member of
+ * the group, so the two stampers (migration 183, the build-state sync) skip
+ * that case instead of writing `department_group = <its own id>`.
  */
 export function departmentGroupOf(identifier: string | null | undefined): string | null {
   if (!identifier) return null;
-  const key = normalizeGroupIdentifier(identifier);
-  return SPECIALTY_TO_DEPARTMENT[key] ?? null;
+  const canonical = canonicalDeptSlug(normalizeGroupIdentifier(identifier));
+  if (!canonical) return null;
+  if (DEPARTMENT_IDS.has(canonical)) return canonical;
+  const home = departmentOf(canonical);
+  return home === 'custom' ? null : home;
+}
+
+/**
+ * The department group one WORKSPACE ROW belongs to, or null when it is a
+ * client-created team — the one rule the two stampers share (migration 183 and
+ * `scripts/sync-departments-from-build-state.py`, whose Python twin is
+ * `_department_group`).
+ *
+ * Differs from `departmentGroupOf` in exactly one way: a row whose own id or
+ * slug IS one of the ten department ids is a group CONTAINER, not a member of
+ * the group, so it is never stamped with itself. A row named like a client's
+ * own `customer-success` team therefore stays NULL instead of being filed as
+ * the shipped department.
+ */
+export function departmentGroupForWorkspaceRow(row: {
+  id?: string | null;
+  slug?: string | null;
+  name?: string | null;
+}): string | null {
+  for (const candidate of [row.slug, row.id, row.name]) {
+    if (!candidate) continue;
+    if (DEPARTMENT_IDS.has(canonicalDeptSlug(normalizeGroupIdentifier(candidate)))) continue;
+    const group = departmentGroupOf(candidate);
+    if (group) return group;
+  }
+  return null;
 }
 
 /** The kept standard specialties of one department; [] for an unknown id. */
