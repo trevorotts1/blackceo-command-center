@@ -168,12 +168,18 @@ test('JEV first: it decides and semantic is never asked while JEV is available',
 test('JEV unavailable -> semantic runs; semantic unavailable too -> keyword', async () => {
   process.env.DECISION_ENGINE_MODE = 'off';
   try {
+    // D-04: this test counts WIRE calls, so both windows start with a COLD
+    // embedding memory — otherwise vectors an earlier test already fetched
+    // answer for free, and the second window is not an outage at all.
+    const emb = await import('../../src/lib/sop-embeddings');
+    emb.__resetEmbeddingMemo();
     const before = embedCalls;
     const sem = (await run()).filter((p) => p.method === 'semantic');
     assert.ok(sem.length >= 50, `semantic must decide when JEV is off (got ${sem.length})`);
     assert.ok(embedCalls > before);
     ollamaDown = true;
     try {
+      emb.__resetEmbeddingMemo();
       const kw = await router.pickDepartment({ title: 'Send an update to our investors about Q3' }, departments);
       assert.ok(kw.method === 'keyword' || /keyword picker unsure/.test(kw.note), `keyword decided: ${kw.method} ${kw.note}`);
     } finally {
