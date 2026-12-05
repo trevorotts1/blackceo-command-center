@@ -374,7 +374,9 @@ def merge_config(config_path, departments):
 # `video-production` resolved to nothing and their rows stayed unstamped.
 #
 # The one reader of this table is _department_group() below; the UPDATEs use
-# COALESCE so an operator-set department_group is never overwritten.
+# COALESCE(department_group, ?) so a value already on the row wins and the
+# computed group only fills an empty one. An operator's choice outranks the
+# registry (the same rule migration 183 re-stamp follows).
 # ---------------------------------------------------------------------------
 _GROUPS_FILE = Path(__file__).resolve().parent.parent / "src/lib/routing/department-groups.json"
 
@@ -916,7 +918,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
                 cur.execute("""
                     UPDATE workspaces
                     SET name=?, description=?, icon=?,
-                        department_group=COALESCE(?, department_group)
+                        department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, group, dept_id))
                 if normalize_slug:
@@ -926,7 +928,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
                 cur.execute("""
                     UPDATE workspaces
                     SET name=?, description=?, icon=?, company_id=?,
-                        department_group=COALESCE(?, department_group)
+                        department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, slug, group, dept_id))
                 if normalize_slug:
