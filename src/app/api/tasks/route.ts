@@ -2,7 +2,7 @@ import { TaskContextError } from '@/lib/task-request-identity';
 import { assignmentCompany, TaskAgentAccessError } from '@/lib/task-agent-assignment';
 import { NextRequest, NextResponse } from 'next/server';
 import { queryOne, queryAll } from '@/lib/db';
-import { CreateTaskSchema } from '@/lib/validation';
+import { CreateTaskSchema, resolveDepartmentIntake } from '@/lib/validation';
 import { createTaskCore } from '@/lib/tasks';
 import { classify, assertTaskCreationAllowed } from '@/lib/intake';
 import {
@@ -173,6 +173,24 @@ export async function POST(request: NextRequest) {
 
     const validatedData = validation.data;
 
+    // ── F-18 — the department intake rule (BLOCKER I-01 / I-17) ─────────────
+    // A department id with exactly one specialty resolves to that specialty; a
+    // multi-specialty department id is refused with the valid list so the
+    // caller picks one; null is treated exactly like an absent key (an open
+    // browser tab running the pre-fix TaskModal still sends `department: null`).
+    const departmentIntake = resolveDepartmentIntake(validatedData.department);
+    if (!departmentIntake.ok) {
+      return NextResponse.json(
+        {
+          error: 'Pick a specialty, not a whole department',
+          message:
+            'This department has more than one specialty. Choose the specialty the work belongs to, or leave Department unset to route automatically.',
+          valid_specialties: departmentIntake.valid,
+        },
+        { status: 422 },
+      );
+    }
+
     // WIR-121 (spec 16.2 A11, 12.2 UI door): the RAW-conversational shape —
     // a title-only call with NO workspace_id/department and NO overhead
     // keys (no routing destination, nothing a typed command would carry) —
@@ -314,7 +332,7 @@ export async function POST(request: NextRequest) {
         created_by_agent_id: validatedData.created_by_agent_id,
         business_id: validatedData.business_id,
         workspace_id: validatedData.workspace_id,
-        department: validatedData.department,
+        department: departmentIntake.department,
         due_date: validatedData.due_date,
         sop_id: validatedData.sop_id ?? null,
         planning_mode: validatedData.planning_mode,

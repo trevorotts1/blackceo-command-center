@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { X, Save, Trash2, Activity, Package, Bot, ClipboardList, Plus } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { triggerAutoDispatch, shouldTriggerAutoDispatch } from '@/lib/auto-dispatch';
@@ -30,6 +30,7 @@ import { writtenForLabel } from '@/lib/board/audience-chip';
 import { PersonaPickerPanel } from './PersonaPickerPanel';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import {
+  departmentOf,
   groupedDepartments,
   type DepartmentListing,
 } from '@/lib/routing/department-groups';
@@ -64,6 +65,7 @@ import type { Task, TaskPriority, TaskStatus } from '@/lib/types';
 // it). These helpers are the client's side of that contract.
 import { createDropdownStatuses, createSubmitStatus, isCreateTerminalStatus } from '@/lib/board-projection';
 import { BACKLOG_COLUMN_LABEL, TODO_COLUMN_LABEL } from '@/lib/board-labels';
+import { resolveDepartmentIntake } from '@/lib/validation';
 
 type TabType = 'overview' | 'planning' | 'activity' | 'deliverables' | 'sessions';
 
@@ -85,6 +87,74 @@ type BlockedFields = {
  */
 export function taskModalDepartmentOptions(): DepartmentListing[] {
   return groupedDepartments();
+}
+
+/** One option the picker offers: the value stored on the task + its label. */
+export interface DepartmentPickerOption {
+  value: string;
+  label: string;
+}
+
+/** A picker group: one of the ten departments, or the custom-teams group. */
+export interface DepartmentPickerGroup {
+  id: string;
+  label: string;
+  options: DepartmentPickerOption[];
+}
+
+export interface PickerWorkspace {
+  id: string;
+  slug?: string | null;
+  name?: string | null;
+}
+
+/**
+ * F-18 — build the Department picker from the box's REAL workspaces, grouped
+ * under the ten departments (`departmentOf` over the canonical slug), with
+ * client-created identities collected in their own "Your custom teams" group.
+ *
+ * The option VALUE is the identity the API will store, resolved through the
+ * SAME intake rule POST/PATCH use (`resolveDepartmentIntake`), so the picker can
+ * never offer a value the server refuses: a single-specialty department id
+ * becomes its specialty, and a multi-specialty department id is not offered at
+ * all (there is no "(whole department)" choice). Every group holds only
+ * workspaces this box actually has.
+ */
+export function workspaceDepartmentPicker(workspaces: PickerWorkspace[]): DepartmentPickerGroup[] {
+  const buckets = new Map<string, DepartmentPickerOption[]>();
+  const add = (home: string, option: DepartmentPickerOption) => {
+    const bucket = buckets.get(home);
+    if (bucket) bucket.push(option);
+    else buckets.set(home, [option]);
+  };
+  for (const workspace of workspaces) {
+    const identity = canonicalDeptSlug(workspace.slug || workspace.id);
+    if (!identity) continue;
+    // A workspace slugged with a bare department id (e.g. the "Marketing &
+    // Growth" lane) is its own department; anything else resolves through the
+    // shipped identity map, and unknown identities become custom.
+    const bareDepartment = groupedDepartments().find((d) => d.id === identity);
+    const home = bareDepartment ? bareDepartment.id : departmentOf(identity);
+    const intake = resolveDepartmentIntake(identity);
+    const name = workspace.name?.trim();
+    if (intake.ok && intake.department) {
+      const value = intake.department;
+      add(home, { value, label: bareDepartment ? `${name || identity} — ${value}` : name || value });
+    } else if (!intake.ok && intake.valid) {
+      // A workspace that IS a multi-specialty department: offer its real
+      // specialties (never the bare department id, which the API refuses).
+      for (const specialty of intake.valid) add(home, { value: specialty, label: specialty });
+    }
+  }
+
+  const groups: DepartmentPickerGroup[] = groupedDepartments()
+    .filter((d) => buckets.has(d.id))
+    .map((d) => ({ id: d.id, label: d.label, options: buckets.get(d.id) ?? [] }));
+  const custom = buckets.get('custom');
+  if (custom && custom.length > 0) {
+    groups.push({ id: 'custom', label: 'Your custom teams', options: custom });
+  }
+  return groups;
 }
 
 interface TaskModalProps {
@@ -180,6 +250,32 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
   // already cover; cleared on a fresh submit attempt and on close.
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // F-18 — the Department picker is built from this box's real workspaces
+  // (GET /api/workspaces), never a hard-coded list. A failed read leaves the
+  // picker with only "Unassigned (route automatically)" — the safe default —
+  // rather than inventing options the box does not have.
+  const [departmentGroups, setDepartmentGroups] = useState<DepartmentPickerGroup[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/workspaces', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const rows = Array.isArray(data)
+          ? data
+          : Array.isArray((data as { workspaces?: unknown })?.workspaces)
+            ? (data as { workspaces: PickerWorkspace[] }).workspaces
+            : [];
+        setDepartmentGroups(workspaceDepartmentPicker(rows as PickerWorkspace[]));
+      })
+      .catch(() => {
+        if (!cancelled) setDepartmentGroups([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -219,9 +315,10 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
         // manufacture an id it has no reason to believe exists in the first
         // place — omit the key entirely and let the server default it.
         workspace_id: workspaceId || task?.workspace_id || undefined,
-        // R9-SIDEBAR — '' means "route automatically"; never send an empty
-        // department string.
-        department: form.department || null,
+        // F-18 — '' means "route automatically"; send the key only when a
+        // real department/specialty was chosen (an explicit null was the
+        // pre-fix shape that 400'd, and an absent key is the honest one).
+        department: form.department || undefined,
         // Hold a new task from routing/dispatch until its planning is approved.
         ...(!task && usePlanningMode ? { planning_mode: true } : {}),
       };
@@ -925,9 +1022,11 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
             </div>
           </div>
 
-          {/* R9-SIDEBAR — department picker. Ten departments, each with its
-              specialties inside (WF-09 resolver). Choosing a department id or
-              a specialty both route to that specialty's home. */}
+          {/* F-18 — department picker built from this box's REAL workspaces
+              (GET /api/workspaces), grouped under the ten departments with
+              client-created teams in their own group. Every option stores a
+              real specialty identity; a multi-specialty "whole department"
+              value is never offered (the API refuses it with the valid list). */}
           <div>
             <div className="mb-1 flex items-center gap-1">
               <label htmlFor="task-department" className="block text-sm font-medium text-gray-700">
@@ -942,12 +1041,11 @@ export function TaskModal({ task: taskProp, onClose, workspaceId, initialStatus,
               className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
             >
               <option value="">Unassigned (route automatically)</option>
-              {taskModalDepartmentOptions().map((card) => (
-                <optgroup key={card.id} label={card.label}>
-                  <option value={card.id}>{card.label} (whole department)</option>
-                  {card.specialties.map((specialty) => (
-                    <option key={specialty} value={specialty}>
-                      {specialty}
+              {departmentGroups.map((group) => (
+                <optgroup key={group.id} label={group.label}>
+                  {group.options.map((option) => (
+                    <option key={`${group.id}:${option.value}`} value={option.value}>
+                      {option.label}
                     </option>
                   ))}
                 </optgroup>
