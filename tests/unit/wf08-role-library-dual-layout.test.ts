@@ -19,6 +19,12 @@
  *   2. A half-migrated tree (one specialty flat, one nested, one present in both)
  *      imports each role exactly once.
  *   3. shared-utils/embedding_health.py passes against the fixture SOP store.
+ *   4. A REAL migrated tree — nested folders, the relative old-path symlinks
+ *      `migrate-departments-to-ten.py` leaves behind, and a top-level custom
+ *      team — imported with `pruneMissing: true`: the same keys as the old
+ *      layout, each role exactly once, and zero rows soft-deleted. Runs in its
+ *      own child process because this file's DB module is already bound to the
+ *      first test's database by the time it would run.
  */
 
 import test from 'node:test';
@@ -181,4 +187,107 @@ test('WF-08: a half-migrated tree imports every role exactly once', async () => 
     'role-library:marketing/content-strategist',
     'role-library:sales/closer',
   ]);
+});
+
+/* ───────── Test 4 — a REAL migrated tree: nested + old-path links + custom team ───────── */
+
+test('WF-08: nested tree + relative old-path links + a top-level custom team give the same keys, each once, zero soft deletes under pruneMissing', () => {
+  // Runs in a CHILD process: this file's DB module is already bound to the first
+  // test's database, and PRUNE proof needs a store this test alone owns (the
+  // first test deliberately leaves a stray row that pruning WOULD remove).
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wf08-rolelib-real-'));
+  const childSrc = `
+import fs from 'node:fs';
+import path from 'node:path';
+
+const base = process.env.WF08_TREE;
+function writeHowTo(dir, title) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'how-to.md'),
+    '# ' + title + '\\n\\n' + title + ' runs the first line of its procedure.\\n\\n## Section 9: SOPs\\n\\n### SOP 9.1 Intake\\nRead the request.\\n',
+  );
+}
+
+const tree = path.join(base, 'departments');
+// NESTED (the migrated real location): departments/<department>/<specialty>/<role>/
+writeHowTo(path.join(tree, 'marketing-growth', 'marketing', '01-content-strategist'), 'Content Strategist');
+writeHowTo(path.join(tree, 'sales-partnerships', 'sales', '02-closer'), 'Closer');
+// The RELATIVE old-path link migrate-departments-to-ten.py leaves behind:
+// departments/<specialty> -> <department>/<specialty>
+fs.symlinkSync(path.join('marketing-growth', 'marketing'), path.join(tree, 'marketing'), 'dir');
+fs.symlinkSync(path.join('sales-partnerships', 'sales'), path.join(tree, 'sales'), 'dir');
+// A top-level CUSTOM team (not one of the ten departments), flat as a client's own tree.
+writeHowTo(path.join(tree, 'acme-launch-team', '01-launch-lead'), 'Launch Lead');
+
+const importer = await import(path.join(process.env.WF08_REPO, 'src/lib/role-library-import.ts'));
+const db = await import(path.join(process.env.WF08_REPO, 'src/lib/db/index.ts'));
+
+const first = importer.importRoleLibrary({ departmentsPath: tree, pruneMissing: true });
+const afterFirst = db.queryAll("SELECT slug, deleted_at FROM sops WHERE source = 'role-library' ORDER BY slug");
+const second = importer.importRoleLibrary({ departmentsPath: tree, pruneMissing: true });
+const afterSecond = db.queryAll("SELECT slug, deleted_at FROM sops WHERE source = 'role-library' ORDER BY slug");
+
+process.stdout.write('RESULT=' + JSON.stringify({
+  first,
+  second,
+  slugsFirst: afterFirst.map((r) => r.slug),
+  slugsSecond: afterSecond.map((r) => r.slug),
+  softDeleted: afterSecond.filter((r) => r.deleted_at != null).length,
+  totalRows: afterSecond.length,
+}) + '\\n');
+`;
+  const childFile = path.join(tmp, 'dual-layout-real-child.mjs');
+  fs.writeFileSync(childFile, childSrc);
+
+  try {
+    const r = spawnSync(process.execPath, ['--import', 'tsx', childFile], {
+      cwd: ROOT,
+      timeout: 120000,
+      killSignal: 'SIGKILL',
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: tmp,
+        WF08_TREE: tmp,
+        WF08_REPO: ROOT,
+        DATABASE_PATH: path.join(tmp, 'mission-control.real.db'),
+        DISABLE_QC_AUTO_SCORER: 'true',
+        OPENCLAW_ROOT: path.join(tmp, 'no-openclaw'),
+        ROLE_LIBRARY_PATH: '',
+        ZERO_HUMAN_COMPANY_DIR: '',
+      },
+    });
+    assert.equal(r.status, 0, `child exited ${r.status}. stderr: ${r.stderr ?? ''}`);
+    const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('RESULT='));
+    assert.ok(line, `child printed no RESULT line. stdout: ${r.stdout ?? ''}`);
+    const out = JSON.parse(line.slice('RESULT='.length));
+
+    const expected = [
+      'role-library:acme-launch-team/launch-lead',
+      'role-library:marketing/content-strategist',
+      'role-library:sales/closer',
+    ];
+
+    // Each logical role discovered ONCE: the old-path link re-presents the same
+    // folder, and the duplicate is skipped rather than emitted.
+    assert.equal(out.first.scanned_roles, 3, 'three logical roles, each discovered once');
+    assert.equal(out.first.inserted, 3, 'all three inserted on the first pass');
+    assert.equal(out.first.pruned, 0, 'nothing pruned on the first pass');
+
+    // SAME KEYS as the old flat layout — role-library:<specialty>/<role>.
+    assert.deepEqual(out.slugsFirst, expected, 'the migrated tree keeps the old-layout keys');
+
+    // Re-run: no insert, no prune, same rows.
+    assert.equal(out.second.inserted, 0, 'second pass inserts nothing');
+    assert.equal(out.second.updated, 3, 'second pass updates the same three in place');
+    assert.equal(out.second.pruned, 0, 'second pass prunes nothing');
+    assert.deepEqual(out.slugsSecond, expected, 'the key set is stable across passes');
+
+    // The PRUNE-specific invariant the F-24 case exists for.
+    assert.equal(out.softDeleted, 0, 'ZERO rows soft-deleted under pruneMissing');
+    assert.equal(out.totalRows, 3, 'exactly three role-library rows, none retired');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

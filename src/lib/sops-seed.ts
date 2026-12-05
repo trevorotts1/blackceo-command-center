@@ -158,7 +158,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Deploy + smoke test', checklist: ['Deploy to staging', 'Smoke check', 'Promote to prod', 'Rollback plan in PR'], success_criteria: 'No regressions in error monitoring 1h post-deploy' },
     ],
     success_criteria: 'Feature ships, error rate flat, no rollback needed',
-    persona_hints: ['martin-clean-code', 'beck-tdd', 'fowler-refactoring'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup', 'duhigg-smarter-faster-better'],
   },
 
   // 7. App Development
@@ -176,7 +176,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Phased rollout', checklist: ['1% → 10% → 50% → 100%', 'Crash rate gate at each step', 'Rollback ready'], success_criteria: 'Crash-free rate stays > 99.5%' },
     ],
     success_criteria: 'Release ships at 100%, crash-free > 99.5%, no emergency hotfix',
-    persona_hints: ['martin-clean-code', 'beck-tdd'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup'],
   },
 
   // 8. Graphics
@@ -302,7 +302,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Document + register', checklist: ['INSTRUCTIONS.md updated', 'TOOLS.md updated if new helper added', 'Version bumped', 'Listed in update-skills.sh'], success_criteria: 'Future agents discover it without being told' },
     ],
     success_criteria: 'Skill ships, runs unattended for 7 days without intervention',
-    persona_hints: ['martin-clean-code', 'beck-tdd', 'kahneman-thinking-fast-slow'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup', 'kahneman-thinking-fast-and-slow'],
   },
 
   // 15. Social Media
@@ -356,7 +356,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Post-deploy review', checklist: ['Error rate and latency checked', 'Runbook updated', 'Follow-up tickets filed'], success_criteria: 'Change is documented and observable' },
     ],
     success_criteria: 'Change ships with CI green, no error-rate regression, and a tested rollback path',
-    persona_hints: ['martin-clean-code', 'beck-tdd', 'fowler-refactoring'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup', 'duhigg-smarter-faster-better'],
   },
 ];
 
