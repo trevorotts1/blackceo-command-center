@@ -1,3 +1,9 @@
+## [Unreleased] — 2026-12-05 — fix(routing): a keyword tie is not a confident answer (P-06 / R-07)
+
+- fix(routing): `pickKeyword` now reads the top two ranked departments. When both score equally it returns UNSURE instead of a confident pick, so the tail (nearest-SOP vote, then model pick) decides. Sort order never decides a tie. The one exception: a strictly longer matched phrase wins (e.g. `bank statement` over `fee`), because more specific wording is evidence, not a coin flip.
+- feat(routing): Billing / Finance keywords gain `bookkeep`, `reconcil`, `bank statement`, `journal entr`, `payroll`; Legal gains `indemnif`, `clause` (it already carried `liability` and `nda`). No department rows added or removed.
+- Tests: new `tests/unit/keyword-tie-and-bookkeeping.test.ts` — legal contract request → legal, bookkeeping request → billing-finance, constructed two-way tie → method `general` from the keyword picker alone. `tests/unit/accounting-department-routing.test.ts` and `tests/unit/jev502-department-picker-accuracy.test.ts` still pass.
+- Migration: none. Not merged or deployed.
 ## [v8.0.1] - 2026-11-17 - Auto-update: remove the ask flow, honor the shared update lock
 
 - feat(update): `update.sh` now honours the box's shared update lock (`/tmp/openclaw-update.lock`, override `OPENCLAW_UPDATE_LEASE`) through the onboarding helper `box-update-lock.sh`. Launched by the Tuesday/Friday/Sunday auto-update run it inherits the lock and proceeds; run by hand while another updater holds it, it changes nothing and exits 75 (deferred). A box without the helper yet gets a warning and the update still runs. The lock is released last (after any node_modules restore) on success and on failure, and its flock fd 9 is closed for atomic-deploy and every pm2 call, including the fallback reload path.
