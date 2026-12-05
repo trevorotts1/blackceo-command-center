@@ -649,19 +649,20 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
             </button>
           );
             })}
-            {/* Minimized rail still lists a department with no workspace yet. */}
+            {/* F-21 — the minimized rail still lists a department with no
+                workspace yet, but there is nothing to open: it renders as a
+                non-clickable label with a tooltip so it can never navigate to
+                a missing /workspace/<department-id>. */}
             {isMinimized && group.specialties && group.items.length === 0 && (
-              <button
+              <div
                 key={`${group.id}-empty`}
-                onClick={() => handleSelectDepartment(group.id)}
-                className={`flex justify-center py-2 w-full ${
-                  selectedDepartment === group.id ? 'bg-brand-50 rounded-lg' : ''
-                }`}
-                title={`${group.label} — ${group.specialties.join(' · ')}`}
+                className="flex justify-center py-2 w-full cursor-default opacity-60"
+                title={`${group.label} — no workspace yet. ${group.specialties.join(' · ')}`}
+                aria-label={`${group.label} — no workspace yet`}
                 data-testid={`dept-empty-${group.id}`}
               >
-                <span className="text-2xl">🏢</span>
-              </button>
+                <span className="text-2xl" aria-hidden="true">🏢</span>
+              </div>
             )}
           </div>
         ))}
