@@ -398,6 +398,10 @@ function inferDeptFromAgentName(name: string): string | null {
       if (kw === 'coach') return 'client-coaches';
       if (kw === 'course') return 'course-creator';
       if (kw === 'general task') return 'general-task';
+      // I-37 / F-23: Security is a supplemental routing hint, not a floor
+      // department. Resolve through the one canonical resolver so the id here
+      // and the hint in routing/supplemental-departments.ts can never drift.
+      if (kw === 'security') return canonicalDeptSlug(kw);
       return kw;
     }
   }
