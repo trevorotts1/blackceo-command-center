@@ -126,10 +126,13 @@ function fixtureDb(): Database.Database {
   return db;
 }
 
-test('WF-08: migration 182 exists and is the last migration', () => {
+test('WF-08: migration 182 exists and is not replaced or renumbered', () => {
   assert.ok(MIGRATION, 'migration 182 must exist');
   assert.equal(MIGRATION!.id, '182');
-  assert.equal(migrations[migrations.length - 1].id, '182', '182 is appended, never reordered');
+  assert.ok(
+    migrations.findIndex((m) => m.id === '183') > migrations.findIndex((m) => m.id === '182'),
+    '183 was appended after 182, never inserted before it',
+  );
 });
 
 test('WF-08: migration 182 adds department_group and backfills every identifiable row', () => {
