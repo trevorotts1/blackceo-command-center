@@ -15,8 +15,11 @@
 import type { CapabilityReason, CapabilityState } from './capability';
 
 /** Configured modes from spec 3.6. `off` and `legacy` share the SAME improved
- * no-JEV selection implementation; the names convey operational intent only. */
-export type DecisionEngineMode = 'auto' | 'shadow' | 'legacy' | 'off';
+ * no-JEV selection implementation; the names convey operational intent only.
+ * `model` is the owner's "let my own model route" switch: the same call-the-
+ * engine path as `auto` (the engine itself does the pick), resolved
+ * identically here. No model name appears on the Command Center side. */
+export type DecisionEngineMode = 'auto' | 'model' | 'shadow' | 'legacy' | 'off';
 
 /** Authoritative path for NEW work. `jev` means a JEV recommendation may be
  * committed; `no_jev` means the same improved no-JEV engine decides. */
@@ -155,26 +158,28 @@ export function resolveEffectivePath(input: ModeResolutionInput): ModeResolution
     };
   }
 
-  // auto: JEV only where compatible, authorized, data-permitted, budgeted.
-  // Otherwise the same improved no-JEV engine, with the honest reason.
+  // auto and model: JEV only where compatible, authorized, data-permitted,
+  // budgeted. Otherwise the same improved no-JEV engine, with the honest
+  // reason. `model` differs from `auto` only in intent (the engine picks the
+  // owner's own model); both call the engine, so they resolve identically.
   if (!capability.compatible) {
-    return noJev('auto', coreReason(capability.reason), input);
+    return noJev(configuredMode, coreReason(capability.reason), input);
   }
   if (!gate.spendAuthorized) {
-    return noJev('auto', 'not_authorized', input);
+    return noJev(configuredMode, 'not_authorized', input);
   }
   if (!gate.dataPermitted) {
-    return noJev('auto', 'data_not_permitted', input);
+    return noJev(configuredMode, 'data_not_permitted', input);
   }
   return {
-    configuredMode: 'auto',
+    configuredMode,
     effectivePath: 'jev',
     useJev: true,
     jevCallsAllowed: true,
     probeAllowed: true,
     shadowAllowed: false,
     skipReason: null,
-    effectiveLabel: 'jev (auto)',
+    effectiveLabel: `jev (${configuredMode})`,
     configRevision: input.configRevision,
     policyVersion: gate.policyVersion,
   };
@@ -189,7 +194,7 @@ export function resolveEffectivePath(input: ModeResolutionInput): ModeResolution
 export function parseConfiguredMode(raw: unknown, fallback: DecisionEngineMode = 'auto'): DecisionEngineMode {
   if (typeof raw === 'string') {
     const v = raw.trim().toLowerCase();
-    if (v === 'auto' || v === 'shadow' || v === 'legacy' || v === 'off') return v;
+    if (v === 'auto' || v === 'model' || v === 'shadow' || v === 'legacy' || v === 'off') return v;
   }
   return fallback;
 }

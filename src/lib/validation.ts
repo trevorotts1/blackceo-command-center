@@ -3,6 +3,7 @@ import {
   BLOCKED_ASK_INVARIANT_MESSAGE,
   violatesBlockedAskInvariant,
 } from './blocked-ask';
+import { DEPARTMENTS, specialtiesOf } from './routing/department-groups';
 
 /**
  * Shared Zod refinement for the blocked-ask invariant (see src/lib/blocked-ask.ts):
@@ -93,6 +94,35 @@ const DeliverableType = z.enum(['file', 'url', 'artifact', 'image']);
 // Stored agent keys include both UUIDs and seeded stable slugs. Ownership and
 // existence are checked against the database before accepting a reference.
 export const TaskAgentId = z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+
+// ── F-18 (BLOCKER I-01 / I-17) — the department intake rule ────────────────
+// The picker offers the ten departments, each with its specialties inside. A
+// specialty resolves to itself; a bare department id is only storable when the
+// department has exactly ONE specialty. Anything else (a multi-specialty
+// department id) is refused with the list of valid specialties so the caller
+// can pick one, instead of silently storing a "whole department" value that
+// every board filters on and none matches.
+export interface DepartmentIntakeResolution {
+  ok: boolean;
+  /** The value to store when `ok`; undefined otherwise. */
+  department?: string;
+  /** The valid specialties of the named department, when it has more than one. */
+  valid?: string[];
+}
+
+export function resolveDepartmentIntake(raw: string | null | undefined): DepartmentIntakeResolution {
+  if (raw == null) return { ok: true };
+  const value = raw.trim();
+  if (!value) return { ok: true };
+
+  const department = DEPARTMENTS.find((d) => d.id === value);
+  if (!department) return { ok: true, department: value }; // specialty or custom team: stored as given
+
+  const specialties = specialtiesOf(department.id);
+  if (specialties.length === 1) return { ok: true, department: specialties[0] };
+  return { ok: false, valid: specialties };
+}
+
 export const CreateTaskSchema = z.object({
   title: z.string().min(1, 'Title is required').max(500, 'Title must be 500 characters or less'),
   description: z.string().max(10000, 'Description must be 10000 characters or less').optional(),
@@ -112,7 +142,10 @@ export const CreateTaskSchema = z.object({
   created_by_agent_id: TaskAgentId.optional(),
   business_id: z.string().optional(),
   workspace_id: z.string().optional(),
-  department: z.string().optional(),
+  // F-18 — `.optional().nullable()`: an open browser tab still running the old
+  // TaskModal sends `department: null` for "Unassigned"; the POST route treats
+  // null exactly like an absent key. `.optional()` alone would 400 that tab.
+  department: z.string().optional().nullable(),
   due_date: z.string().optional().nullable(),
   sop_id: z.string().uuid().optional().nullable(),
   // U94 (X.2.3) — Command-Center UI create is one of the three enumerated
@@ -140,6 +173,9 @@ export const UpdateTaskSchema = z.object({
   updated_by_agent_id: TaskAgentId.optional(),
   sop_id: z.string().uuid().optional().nullable(),
   sop_step_progress: z.string().optional().nullable(),
+  // F-18 — the detail modal's Department picker edits this on PATCH. Same
+  // intake rule as create (resolveDepartmentIntake in the PATCH handler).
+  department: z.string().optional().nullable(),
   // Blocked-column gate fields (N36 / migration 071).
   // All three MUST be present when status = 'blocked'; the API route enforces
   // this -- Zod accepts them as optional so the gate can produce a descriptive 400.

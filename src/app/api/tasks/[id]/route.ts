@@ -12,7 +12,7 @@ import {
 } from '@/lib/delete-guard';
 import { broadcast } from '@/lib/events';
 import { getMissionControlUrl } from '@/lib/config';
-import { UpdateTaskSchema } from '@/lib/validation';
+import { UpdateTaskSchema, resolveDepartmentIntake } from '@/lib/validation';
 import { isBlankAsk } from '@/lib/blocked-ask';
 import type { Task, UpdateTaskRequest, Agent, TaskDeliverable } from '@/lib/types';
 import { checkTriad, getBestSOPForTask } from '@/lib/sops';
@@ -109,6 +109,23 @@ export async function PATCH(
     }
 
     const validatedData = validation.data;
+
+    // ── F-18 — the same department intake rule as POST /api/tasks ────────────
+    // A specialty (or custom team) stores as given; a single-specialty
+    // department id resolves to its specialty; a multi-specialty department id
+    // is refused with the valid list; null stores NULL (clears the field).
+    const departmentIntake = resolveDepartmentIntake(validatedData.department);
+    if (!departmentIntake.ok) {
+      return NextResponse.json(
+        {
+          error: 'Pick a specialty, not a whole department',
+          message:
+            'This department has more than one specialty. Choose the specialty the work belongs to, or leave Department unset.',
+          valid_specialties: departmentIntake.valid,
+        },
+        { status: 422 },
+      );
+    }
 
     // Resolve authority before status checks or any writes. Both slug and UUID
     // references must name real agents in this task's exact company.
@@ -450,6 +467,12 @@ export async function PATCH(
     if (validatedData.sop_step_progress !== undefined) {
       updates.push('sop_step_progress = ?');
       values.push(validatedData.sop_step_progress);
+    }
+    // F-18 — the detail modal's Department picker. Only written when the key is
+    // actually present; null clears it back to "route automatically".
+    if (validatedData.department !== undefined) {
+      updates.push('department = ?');
+      values.push(departmentIntake.department ?? null);
     }
 
     // Blocked fields (migration 071): persist when setting status=blocked.

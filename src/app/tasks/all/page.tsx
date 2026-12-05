@@ -136,7 +136,6 @@ export default function AllTasksPage() {
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
         <AgentsSidebar navigateOnSelect isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
         <MissionQueue
-          departmentFilter={null}
           loadError={loadError ? `${loadError} ${lastRefresh ? `Displayed data may be stale. Last task refresh: ${lastRefresh}.` : 'No successful task refresh yet.'}` : null}
           onRetry={() => handleRetry()}
           dueDateWindowDays={dueDateWindowDays}

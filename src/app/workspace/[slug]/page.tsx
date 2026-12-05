@@ -438,9 +438,13 @@ export default function WorkspacePage() {
             true; VERIFIED sole consumer of CEODashboard.tsx, now deleted).
             Always the task board; a department-scoped performance view lives
             at /ceo-board/[dept] instead. */}
+        {/* F-20 — this board is already scoped by the route, so the
+            ten-department strip is context here: it renders as plain labels,
+            never as a filter control that would contradict the workspace. */}
         <MissionQueue
           workspaceId={workspace.id}
           departmentFilter={routeDepartment}
+          departmentCards="labels"
           boardKind={workspace.slug === 'bugs' || (workspace.slug === 'healer' && healerBugView) ? 'bug' : 'task'}
           dueDateWindowDays={dueDateWindowDays}
         />
