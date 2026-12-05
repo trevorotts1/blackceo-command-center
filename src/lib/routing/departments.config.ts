@@ -412,6 +412,11 @@ export const DEFAULT_DEPARTMENTS: DepartmentConfig[] = [
       'payment processing',
       'stripe',
       'paypal',
+      'bookkeep',
+      'reconcil',
+      'bank statement',
+      'journal entr',
+      'payroll',
     ],
     agentRoles: [
       'Billing',
@@ -568,6 +573,8 @@ export const DEFAULT_DEPARTMENTS: DepartmentConfig[] = [
       'risk',
       'disclaimer',
       'terms of service',
+      'indemnif',
+      'clause',
     ],
     agentRoles: [
       'Legal',
