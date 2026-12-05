@@ -162,7 +162,9 @@ test('Google box: router and skill matcher send the same raw texts as before', a
     calls = [];
     const m = await matchSkillsForTask({ title: TASK.title, description: TASK.description });
     assert.equal(m[0]?.matchKind, 'semantic');
-    assert.equal(calls[0].input, TASK_TEXT);
+    // D-04: the router already embedded this exact text (same provider + model + raw text),
+    // so the skill matcher reuses that vector and never sends the task text a second time.
+    assert.ok(calls.every((c) => c.input !== TASK_TEXT), 'task text is embedded once per request, reused by the skill matcher');
     assert.equal(localEmbedText('x', 'query'), 'x');
   });
   // A local box with SOP_EMBEDDING_MODEL unset is on embeddinggemma (prefixed);
@@ -225,11 +227,11 @@ test('local embeddinggemma: router floor is 0.69 (0.65 → General Task, 0.72 �
     const router = await import('../../src/lib/routing/department-router');
     assert.equal(router.ollamaRoutingFloor(GEMMA), 0.69);
     assert.equal(router.ollamaRoutingFloor('other-embed-model'), 0.56);
-    vecOverride = cosineFixture('Finance', 0.65);
+    vecOverride = cosineFixture('Finance', 0.65); (await import('../../src/lib/sop-embeddings')).__resetEmbeddingMemo(); // D-04: same text, new vector -> forget the remembered one
     const unsure = await router.pickDepartment(TASK, DEPTS as never, { order: ['semantic'] });
     assert.equal(unsure.department, null, `0.65 < 0.69 must be General Task: ${unsure.note}`);
     router._resetDeptVectorCacheForTests();
-    vecOverride = cosineFixture('Finance', 0.72);
+    vecOverride = cosineFixture('Finance', 0.72); (await import('../../src/lib/sop-embeddings')).__resetEmbeddingMemo(); // D-04: same text, new vector -> forget the remembered one
     const sure = await router.pickDepartment(TASK, DEPTS as never, { order: ['semantic'] });
     assert.equal(sure.method, 'semantic', sure.note);
     assert.equal(sure.department?.id, 'finance');
@@ -240,11 +242,11 @@ test('local embeddinggemma: skill floor is 0.74 (0.70 → keyword, 0.78 → sema
   await withEnv(LOCAL, async () => {
     const cp = await import('../../src/lib/context-pack');
     assert.equal(cp.skillMatchFloor(), 0.74);
-    vecOverride = cosineFixture('invoice-bot', 0.70);
+    vecOverride = cosineFixture('invoice-bot', 0.70); (await import('../../src/lib/sop-embeddings')).__resetEmbeddingMemo(); // D-04: same text, new vector -> forget the remembered one
     const low = await cp.matchSkillsForTask({ title: TASK.title, description: TASK.description });
     assert.equal(low[0]?.matchKind, 'keyword', '0.70 < 0.74 must not count as a semantic match');
     cp.clearEmbeddingCache();
-    vecOverride = cosineFixture('invoice-bot', 0.78);
+    vecOverride = cosineFixture('invoice-bot', 0.78); (await import('../../src/lib/sop-embeddings')).__resetEmbeddingMemo(); // D-04: same text, new vector -> forget the remembered one
     const high = await cp.matchSkillsForTask({ title: TASK.title, description: TASK.description });
     assert.equal(high[0]?.name, 'invoice-bot');
     assert.equal(high[0]?.matchKind, 'semantic');

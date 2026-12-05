@@ -732,8 +732,8 @@ let _ollamaDownUntil = 0;
 const SECRETS_LOOKUP_EVERY_MS = 60_000;
 let _secretsLookupAt = 0;
 
-/** Test seam: forget that Ollama was down. */
-export function __resetEmbedFallback(): void { _ollamaDownUntil = 0; _secretsLookupAt = 0; }
+/** Test seam: forget that Ollama was down (D-04: and every remembered vector, so wire-call counts start cold). */
+export function __resetEmbedFallback(): void { _ollamaDownUntil = 0; _secretsLookupAt = 0; _embedMemo.clear(); }
 
 /**
  * The paid-Gemini fallback provider: the box's own Google key (GOOGLE_API_KEY /
