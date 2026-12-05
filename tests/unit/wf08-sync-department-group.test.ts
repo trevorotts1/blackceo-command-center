@@ -118,3 +118,93 @@ print("ok")
   );
   assert.equal(Number(count.trim()), 4, 're-running sync never duplicates a workspace');
 });
+
+test('WF-08: an operator-set department_group survives the sync on a RESOLVABLE row', () => {
+  // The checker's F-22 case: operator sets customer-success on a workspace whose
+  // slug resolves to marketing-growth. Pre-fix `COALESCE(?, department_group)`
+  // let the computed group OVERWRITE the operator's value; the sync must only
+  // fill an EMPTY department_group, never replace a set one.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wf08-operator-'));
+  const dbPath = path.join(tmp, 'mission-control.db');
+
+  // Pre-182 rewind: old-style rows, no department_group column at all.
+  runPy(
+    `
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.executescript("""
+CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL,
+                        industry TEXT, config TEXT DEFAULT '{}');
+CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL,
+                         description TEXT, icon TEXT, company_id TEXT DEFAULT 'default');
+INSERT INTO companies (id, name, slug, industry) VALUES ('acme', 'Acme', 'acme', 'services');
+INSERT INTO workspaces (id, name, slug, company_id) VALUES
+    ('marketing', 'Marketing', 'marketing', 'acme'),
+    ('sales', 'Sales', 'sales', 'acme'),
+    ('client-thing', 'Client Thing', 'client-thing', 'acme');
+""")
+conn.commit()
+print("seeded")
+`,
+    [dbPath],
+  );
+
+  const SYNC = LOADER +
+    `
+db_path = sys.argv[3]
+departments = [
+    {"id": "marketing", "name": "Marketing"},
+    {"id": "dept-sales", "name": "Sales"},
+]
+company = {"slug": "acme", "name": "Acme", "industry": "services",
+           "brand_primary": "#000", "brand_accent": "#111", "brand_text": "#222"}
+mod.reseed_workspaces(db_path, departments, company, prune=False)
+print("ok")
+`;
+
+  // Run 1 on the pre-182 board: the column appears and empty rows are filled.
+  assert.equal(runPy(SYNC, [ROOT, SCRIPT, dbPath]).trim().split('\n').pop(), 'ok');
+  const afterFirst = JSON.parse(runPy(
+    `
+import json, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+print(json.dumps(dict(conn.execute("SELECT id, department_group FROM workspaces").fetchall()), sort_keys=True))
+`,
+    [dbPath],
+  ));
+  assert.equal(afterFirst['marketing'], 'marketing-growth', 'empty resolvable row is filled');
+  assert.equal(afterFirst['sales'], 'sales-partnerships', 'the dept- prefix is stripped, then resolved');
+  assert.equal(afterFirst['client-thing'], null, 'an unresolvable client row stays empty');
+
+  // Operator sets customer-success on the marketing-slug row; ALSO blank the
+  // sales row so run 2 proves a still-empty row is refilled, not skipped.
+  runPy(
+    `
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("UPDATE workspaces SET department_group='customer-success' WHERE id='marketing'")
+conn.execute("UPDATE workspaces SET department_group=NULL WHERE id='sales'")
+conn.commit()
+print("operator-set")
+`,
+    [dbPath],
+  );
+
+  // Run 2: the operator's value must NOT be overwritten on a resolvable row,
+  // and the empty row must still be filled. Also a no-op row-count-wise.
+  assert.equal(runPy(SYNC, [ROOT, SCRIPT, dbPath]).trim().split('\n').pop(), 'ok');
+  const afterSecond = JSON.parse(runPy(
+    `
+import json, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+rows = dict(conn.execute("SELECT id, department_group FROM workspaces").fetchall())
+print(json.dumps({"rows": rows, "count": conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]}, sort_keys=True))
+`,
+    [dbPath],
+  ));
+  assert.equal(afterSecond.rows['marketing'], 'customer-success',
+    "an operator-set department_group outranks the registry on a RESOLVABLE row");
+  assert.equal(afterSecond.rows['sales'], 'sales-partnerships', 'an empty row is still filled');
+  assert.equal(afterSecond.rows['client-thing'], null, 'an unresolvable client row stays empty');
+  assert.equal(afterSecond.count, 3, 'a second run inserts no rows');
+});
