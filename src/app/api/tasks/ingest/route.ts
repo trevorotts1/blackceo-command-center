@@ -3,12 +3,10 @@ import { TaskContextError, TaskRequestConflict, taskRequestFingerprint, taskRequ
 import { queryOne, queryAll, getDb, run } from '@/lib/db';
 import { v4 as uuidv4 } from 'uuid';
 import { runMigrations } from '@/lib/db/migrations';
-import { createTaskCore, validateProducerPersonaBundle } from '@/lib/tasks';
+import { createTaskCore, resolveTaskDepartmentName, validateProducerPersonaBundle } from '@/lib/tasks';
 import { parseOperatorPresentationContract, ensureOperatorPresentationContract } from '@/lib/presentation-operator-contract';
 import type { PersonaBundle } from '@/lib/types';
 import { routeTask } from '@/lib/routing/department-router';
-import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
-import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import type { TaskPriority } from '@/lib/types';
 import { notifyOwnerSchemaError } from '@/lib/owner-reports';
 import { isWorkforceProvisioned } from '@/lib/routing/workforce-provisioned';
@@ -51,24 +49,6 @@ import { changeRequestRef, splitJobs } from '@/lib/intake/job-split';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-/** The ten shipped department ids (lowercase) — CC-04 refusal scope. */
-const DEPARTMENT_IDS = new Set(DEPARTMENTS.map((department) => department.id));
-
-/**
- * CC-04 follow-up — a real client team may be slugged exactly like a department
- * (e.g. their own "customer-success" workspace). When this company owns a live
- * workspace with that slug, the payload names a workspace, not a department id,
- * so the refusal must not fire: the workspace lookup further down routes it.
- */
-function companyWorkspaceHasSlug(slug: string, companyId: string): boolean {
-  const row = getDb()
-    .prepare(
-      'SELECT 1 AS hit FROM workspaces WHERE company_id = ? AND archived_at IS NULL AND lower(slug) = ? LIMIT 1',
-    )
-    .get(companyId, slug.toLowerCase()) as { hit: number } | undefined;
-  return Boolean(row);
-}
 
 /**
  * INGEST-07 — request-time schema self-heal guard.
@@ -615,33 +595,23 @@ export async function POST(request: NextRequest) {
     // SOP eligibility goes unfiltered. A department with exactly one specialty
     // resolves to it; any other department is refused 422. Old specialty
     // payloads pass through untouched.
-    let departmentSlugFromGroup = departmentSlug;
-    // A client's own team may carry a department id as its slug. A real workspace wins.
-    const ownTeam = departmentSlug
-      ? resolveWorkspaceId(departmentSlug, undefined, ingestCompanyId).resolvedBy.includes('department_slug:')
-      : false;
-    if (departmentSlug && !ownTeam && DEPARTMENT_IDS.has(departmentSlug.toLowerCase())) {
-      const groupSpecialties = specialtiesOf(departmentSlug.toLowerCase());
-      if (groupSpecialties.length === 1) {
-        departmentSlugFromGroup = groupSpecialties[0];
-      } else if (!companyWorkspaceHasSlug(departmentSlug, ingestCompanyId)) {
-        return NextResponse.json(
-          {
-            error: `department_slug '${departmentSlug}' is a department, not a specialty. Send one of: ${groupSpecialties.join(', ')}.`,
-          },
-          { status: 422 },
-        );
-      }
-      // Else: a live workspace is slugged exactly like the department — a real
-      // client team, not a department id — so it passes through to the
-      // workspace lookup below unchanged (SUP-1796395900 Fable MUST FIX 2).
-    } else if (departmentSlug && !ownTeam) {
-      // WF-09 — an old identifier still lands in the same place: `dept-marketing`,
-      // `video-production`, `billing` and the CEO spellings resolve through the
-      // same normalizer the task screens use, so an older producer's payload
-      // reaches the workspace it always reached instead of the catch-all.
-      departmentSlugFromGroup = canonicalDeptSlug(departmentSlug);
+    //
+    // WFC P-02 — the rule itself now lives in ONE shared helper
+    // (resolveTaskDepartmentName in src/lib/tasks.ts) that task create and
+    // task edit call too, so a ten-department name can never be stored by any
+    // door. Intake keeps its stricter `refuse` policy: a 422 with the teams.
+    const departmentName = resolveTaskDepartmentName(departmentSlug, ingestCompanyId, 'refuse');
+    if (!departmentName.ok) {
+      return NextResponse.json(
+        {
+          error: `department_slug '${departmentSlug}' is a department, not a specialty. Send one of: ${departmentName.valid.join(', ')}.`,
+        },
+        { status: 422 },
+      );
     }
+    // Intake REFUSES a multi-team department id (it never clears), so the
+    // shared rule's value is the whole outcome here.
+    const departmentSlugFromGroup = departmentName.department ?? undefined;
 
     // Parent ownership must be proven by its workspace or durable creation identity.
     // An unassigned workspace is not evidence that a task belongs to this company.

@@ -7,9 +7,10 @@
  *   2. CreateTaskSchema.department is `.optional().nullable()` and POST treats
  *      null exactly like an absent key (protects open browser tabs running the
  *      old form).
- *   3. POST /api/tasks applies the intake rule: a department id with one
- *      specialty resolves to it; with more than one, 422 with the list of
- *      valid specialties.
+ *   3. POST /api/tasks applies the department rule: a department id with one
+ *      team resolves to it; with more than one, the value is CLEARED and the
+ *      router picks inside that department's teams (WFC P-02 — before P-02 this
+ *      door 422'd; intake still does).
  *   5. UpdateTaskSchema.department + the PATCH handler carry the same rule.
  *
  * FAIL-FIRST / NEGATIVE CONTROL: with change 2 reverted (schema
@@ -164,24 +165,25 @@ test('[F-18] department:null from an open pre-fix tab is treated as absent → 2
   assert.equal(body.department, null);
 });
 
-// ── 3. A multi-specialty department id → 422 with the valid specialty list ──
-test('[F-18] multi-specialty department id is refused → 422 with valid specialties', async () => {
+// ── 3. A multi-specialty department id is never STORED (WFC P-02 contract) ──
+// F-18 refused it 422 at this door; P-02 (must-fix R-02) moves the one shared
+// rule into createTaskCore and CLEARS the name instead, so a plain create can
+// never fail on a picker value and the router picks inside the department's
+// teams. Intake keeps the 422 (wfc-cc04-parent-identifier-refusal.test.ts).
+test('[F-18/P-02] multi-specialty department id is cleared, never persisted', async () => {
   const res = await post(defaultModalPayload({ department: 'marketing-growth' }));
   const bodyText = await res.clone().text();
-  assert.equal(res.status, 422, `expected 422, got ${res.status}. Body: ${bodyText}`);
-  const body = (await res.json()) as { valid_specialties?: string[] };
-  assert.ok(Array.isArray(body.valid_specialties), 'the 422 names the valid specialties');
-  assert.deepEqual(body.valid_specialties, [
-    'marketing',
-    'communications',
-    'social-media',
-    'paid-advertisement',
-  ]);
-  const count = queryOne<{ cnt: number }>(
-    'SELECT COUNT(*) AS cnt FROM tasks WHERE department = ?',
-    ['marketing-growth'],
-  );
-  assert.equal(count?.cnt, 0, 'a refused whole-department value is never persisted');
+  assert.equal(res.status, 201, `expected 201, got ${res.status}. Body: ${bodyText}`);
+  const body = (await res.json()) as { id: string; department: string | null };
+  assert.notEqual(body.department, 'marketing-growth');
+  const row = queryOne<{ department: string | null }>('SELECT department FROM tasks WHERE id = ?', [body.id]);
+  assert.notEqual(row?.department, 'marketing-growth', 'a whole-department value is never persisted');
+  if (row?.department !== null) {
+    assert.ok(
+      ['marketing', 'communications', 'social-media', 'paid-advertisement'].includes(row!.department!),
+      `a stored value must be one of marketing-growth's teams, got "${row!.department}"`,
+    );
+  }
 });
 
 // ── 4. A real specialty → 201 and STORED as that specialty ──────────────────
@@ -219,7 +221,10 @@ test('[F-18] a custom-team identity stores as given → 201', async () => {
 });
 
 // ── 5. Edit with a new specialty → stored ──────────────────────────────────
-test('[F-18] PATCH with a new specialty stores it; a multi-specialty id is refused 422', async () => {
+// F-18 refused a multi-specialty id 422 here; P-02's one shared rule CLEARS it
+// on edit too (resolveTaskDepartmentName), so the ten-department name can never
+// reach tasks.department from any door. Intake still 422s (CC-04).
+test('[F-18/P-02] PATCH with a new specialty stores it; a whole department is cleared, never stored', async () => {
   const created = await post(defaultModalPayload({ department: 'marketing' }));
   assert.equal(created.status, 201);
   const { id } = (await created.json()) as { id: string };
@@ -232,11 +237,9 @@ test('[F-18] PATCH with a new specialty stores it; a multi-specialty id is refus
   const row = queryOne<{ department: string | null }>('SELECT department FROM tasks WHERE id = ?', [id]);
   assert.equal(row?.department, 'video', 'the specialty edit is persisted');
 
-  const refused = await patch(id, { department: 'creative-media' });
-  const refusedText = await refused.clone().text();
-  assert.equal(refused.status, 422, `expected 422, got ${refused.status}. Body: ${refusedText}`);
-  const refusedBody = (await refused.json()) as { valid_specialties?: string[] };
-  assert.deepEqual(refusedBody.valid_specialties, ['graphics', 'video', 'audio', 'presentations', 'podcast']);
-  const afterRefusal = queryOne<{ department: string | null }>('SELECT department FROM tasks WHERE id = ?', [id]);
-  assert.equal(afterRefusal?.department, 'video', 'a refused edit leaves the stored specialty untouched');
+  const cleared = await patch(id, { department: 'creative-media' });
+  const clearedText = await cleared.clone().text();
+  assert.equal(cleared.status, 200, `expected 200, got ${cleared.status}. Body: ${clearedText}`);
+  const afterClear = queryOne<{ department: string | null }>('SELECT department FROM tasks WHERE id = ?', [id]);
+  assert.notEqual(afterClear?.department, 'creative-media', 'a whole-department edit is never persisted');
 });

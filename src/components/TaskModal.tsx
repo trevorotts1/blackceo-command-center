@@ -113,12 +113,13 @@ export interface PickerWorkspace {
  * under the ten departments (`departmentOf` over the canonical slug), with
  * client-created identities collected in their own "Your custom teams" group.
  *
- * The option VALUE is the identity the API will store, resolved through the
- * SAME intake rule POST/PATCH use (`resolveDepartmentIntake`), so the picker can
- * never offer a value the server refuses: a single-specialty department id
- * becomes its specialty, and a multi-specialty department id is not offered at
- * all (there is no "(whole department)" choice). Every group holds only
- * workspaces this box actually has.
+ * The option VALUE is the identity the API will store, resolved through this
+ * screen's resolver (`resolveDepartmentIntake`), so the picker can never offer
+ * a whole-department value: a single-team department id becomes its team, and a
+ * multi-team department id is not offered at all (there is no "(whole
+ * department)" choice). Every group holds only workspaces this box actually has.
+ * (Server side, P-02's one rule — resolveTaskDepartmentName in src/lib/tasks.ts
+ * — clears any such value that still arrives from an older caller.)
  */
 export function workspaceDepartmentPicker(workspaces: PickerWorkspace[]): DepartmentPickerGroup[] {
   const buckets = new Map<string, DepartmentPickerOption[]>();
