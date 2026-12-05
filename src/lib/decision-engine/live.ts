@@ -38,7 +38,10 @@ const VALID_INTENTS: ReadonlySet<string> = new Set<Intent>([
   'unresolved',
 ]);
 
-const VALID_MODES: ReadonlySet<string> = new Set(['auto', 'shadow', 'legacy', 'off']);
+/** `model` is the owner's own-model routing switch (Fable D-03): the same
+ * call-the-engine path as `auto` — the engine itself does the model pick, and
+ * no model name appears on this side. */
+const VALID_MODES: ReadonlySet<string> = new Set(['auto', 'model', 'shadow', 'legacy', 'off']);
 const VALID_ROUTE_ACTIONS: ReadonlySet<string> = new Set(['answer', 'route', 'none']);
 const VALID_CATALOGS: ReadonlySet<string> = new Set(['request', 'standard-floor', 'empty']);
 
@@ -146,7 +149,7 @@ export function jevEngineState(): JevEngineState {
   const core: JevCoreState = resolveCorePath({ resolve: defaultCorePath }) ? coreState : 'missing';
   return {
     mode,
-    live: mode === 'auto' && core === 'ready',
+    live: (mode === 'auto' || mode === 'model') && core === 'ready',
     core,
     ...(core === 'failed' && coreReason ? { reason: coreReason } : {}),
     ...(core === 'failed' ? { retryAt: new Date(probeRetryAtMs).toISOString() } : {}),
@@ -215,7 +218,9 @@ export async function jevDecide(
   if (mode === 'off' || mode === 'legacy') return null;
 
   const key = memoKeyFor(text, departments);
-  if (mode === 'auto') {
+  // auto and model share the memo: both commit the engine's decision (the
+  // engine, not this side, does any model pick).
+  if (mode === 'auto' || mode === 'model') {
     const cached = memo.get(key);
     if (cached) return cached;
   }
