@@ -166,6 +166,10 @@ const DEPT_SEEDS: DeptSeed[] = [
       { memory_type: 'lesson', content: 'Lesson: Short-form video updates outperform long email newsletters by 3x on engagement', importance: 3 },
     ],
   },
+  // I-37 / F-23: Security stays a supplemental routing HINT (see
+  // routing/supplemental-departments.ts), never a floor department. The demo
+  // seed below is applied only when exactly one existing workspace resolves
+  // to this id — it never invents a Security workspace or changes the floor.
   {
     id: 'security',
     name: 'Security Team',
