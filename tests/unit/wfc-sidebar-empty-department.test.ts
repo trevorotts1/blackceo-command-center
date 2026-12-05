@@ -16,7 +16,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
+import { registerHooks, Module } from 'node:module';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,12 +30,26 @@ import { createElement } from 'react';
 const STUB_DIR = mkdtempSync(join(tmpdir(), 'wfc-f21-navstub-'));
 const NAV_STUB = join(STUB_DIR, 'next-navigation.cjs');
 writeFileSync(NAV_STUB, `exports.useRouter = () => globalThis.__wfcRouter;\nexports.usePathname = () => '/';\n`);
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === 'next/navigation') return { url: pathToFileURL(NAV_STUB).href, shortCircuit: true };
-    return nextResolve(specifier, context);
-  },
-});
+// `module.registerHooks` is synchronous, same-thread and sees BOTH require() and
+// import — but it only exists on Node >= 22.15. CI's Node 20 line (package.json
+// engines: ^20.19) lacks it, so the CJS resolver is patched directly there: tsx
+// loads .tsx components through the CJS loader, and Module._resolveFilename is
+// what require('next/navigation') hits. Same-thread in both cases, so the stub
+// is in place before the dynamic import of AgentsSidebar below either way.
+if (typeof registerHooks === 'function') {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'next/navigation') return { url: pathToFileURL(NAV_STUB).href, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+} else {
+  const origResolve = Module._resolveFilename;
+  Module._resolveFilename = function patchedResolve(this: unknown, request: string, parent: unknown, isMain?: boolean, options?: unknown): string {
+    if (request === 'next/navigation') return NAV_STUB;
+    return origResolve.call(this, request, parent, isMain, options);
+  };
+}
 process.on('exit', () => {
   try {
     rmSync(STUB_DIR, { recursive: true, force: true });
