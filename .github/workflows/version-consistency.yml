@@ -104,6 +104,16 @@ jobs:
         shell: bash
         run: bash tests/unit/version-consistency-tag-wait.test.sh
 
+      # Proves the auto-bump/tag path (scripts/auto-bump-if-shipped-changed.sh,
+      # run by auto-bump-tag-on-merge.yml) bumps AND tags a shipped landing,
+      # leaves a docs-only one alone, and does not loop on its own bump commit
+      # (the state a failed tag push leaves). Without this, the workflow's two
+      # failure modes -- a silently untagged main, and a patch tag per
+      # check-in forever -- are both unobserved paths.
+      - name: Self-test the auto-bump/tag path (+ loop mutation proof)
+        shell: bash
+        run: bash tests/unit/auto-bump-if-shipped-changed.test.sh
+
       # A dropped push event is not hypothetical here: the v7.6.22 merge
       # (3737ed4) produced zero workflow runs while its predecessor produced
       # nine, and with no workflow_dispatch anywhere in .github/workflows there
