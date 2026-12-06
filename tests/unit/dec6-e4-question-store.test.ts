@@ -253,6 +253,65 @@ test('QC approval (A13): the notice carries a code, contains no PATCH, and opens
   assert.equal(card?.status, 'review', 'the card is left for the owner to decide');
 });
 
+// The proof item the card claims: a chat reply YES to the quality-check
+// approval moves the card to done — through the same one question record.
+test('QC approval (A13): a chat YES completes the review card; a second YES is a no-op', async () => {
+  const title = 'Launch reel';
+  const id = insertTask({ title, status: 'review', blockAudience: null, blockNeeds: null });
+  // The owner-approval lane only opens for a card whose artifact passed
+  // criteria, and completion requires the work registered and reachable —
+  // so the fixture registers the artifact exactly as the lane's caller has it.
+  const artifact = path.join(process.env.OPENCLAW_WORKSPACE_PATH ?? os.tmpdir(), 'launch-reel.mp4');
+  fs.writeFileSync(artifact, 'rendered reel');
+  run(
+    `INSERT INTO task_deliverables (id, task_id, deliverable_type, title, path, created_at)
+     VALUES (?, ?, 'file', ?, ?, ?)`,
+    [uuidv4(), id, 'Launch reel', artifact, new Date().toISOString()],
+  );
+  scorer.emitOwnerApprovalPending(id, title, artifact, 'http://127.0.0.1:4000');
+
+  const q = openQuestion(id);
+  assert.ok(q, 'the approval opened a question');
+  assert.equal(q!.kind, 'owner_block', 'the same owner_block record, not a second kind');
+  assert.equal(queryAll<{ id: string }>('SELECT id FROM owner_questions WHERE task_id = ?', [id]).length, 1,
+    'exactly one question record for the card');
+  assert.equal(queryOne<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [id])?.status, 'review',
+    'the card is still in review before the owner answers');
+
+  // The client's YES in chat, verified exactly the way the chat route applies it.
+  const ref = `telegram:55501:m-${id}`;
+  const result = await oq.answerOwnerQuestion({ id: q!.id, answer: 'yes', source: 'chat', sourceMessageRef: ref });
+  assert.equal(result.applied, 'owner_block');
+  assert.equal(result.replayed, false);
+
+  const done = queryOne<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [id]);
+  assert.equal(done?.status, 'done', 'a chat YES moves the card from review to done');
+  assert.ok(oq.getOwnerQuestion(q!.id)!.answered_at, 'the answer closes the question');
+
+  // A second YES finds the same record already answered and replays harmlessly —
+  // nothing re-completes, nothing errors.
+  const replay = await oq.answerOwnerQuestion({ id: q!.id, answer: 'yes', source: 'chat', sourceMessageRef: ref });
+  assert.equal(replay.replayed, true, 'the second YES is a replay, not a second answer');
+  assert.equal(replay.applied, 'owner_block');
+  assert.equal(queryOne<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [id])?.status, 'done',
+    'the card stays done');
+});
+
+// The stale rule for cards NOT in review keeps standing: an owner_block ask on
+// a card that is neither blocked-on-owner nor in review is still closed.
+test('QC approval (A13): the stale rule still closes the ask once the card leaves review unapproved', () => {
+  const id = insertTask({ title: 'Cold one-pager', status: 'review', blockAudience: null, blockNeeds: null });
+  scorer.emitOwnerApprovalPending(id, 'Cold one-pager', 'cold-one-pager.pdf', 'http://127.0.0.1:4000');
+  const q = openQuestion(id);
+  assert.ok(q, 'the approval opened a question');
+
+  // The board's redo door: the card goes back to in_progress (a normal
+  // review→in_progress lifecycle edge), so the ask is no longer the live one.
+  run(`UPDATE tasks SET status = 'in_progress' WHERE id = ?`, [id]);
+  assert.equal(oq.closeStaleOwnerQuestions(), 1, 'the ask closes when the card is no longer in review');
+  assert.ok(oq.getOwnerQuestion(q!.id)!.answered_at);
+});
+
 // A fixture-only helper: importing uuid here proves the dependency loads in the
 // isolated DB (same import every migration uses).
 test('fixture sanity: uuid available', () => {

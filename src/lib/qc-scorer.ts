@@ -5872,10 +5872,11 @@ export function isOwnerTask(description: string | null | undefined): boolean {
  * of reading `PATCH <address> {"status":"done"}` — a web request, not a human
  * action. The board event keeps the audit trail and carries the code too.
  *
- * The store's `owner_block` answer resumes a BLOCKED card. This path leaves the
- * card in `review` (decision: owner decides), so the answer is applied to the
- * record and the card still leaves review by the board's own approve/redo door.
- * Wiring the answer straight to review→done is E5's `stop-card`/route work.
+ * The store's `owner_block` answer completes a review card with a YES
+ * (answerOwnerQuestion applies review→done through transition()) and resumes a
+ * BLOCKED card, so the same one record answers both shapes of ask. This path
+ * leaves the card in `review` when the question is opened (decision: owner
+ * decides); the owner's YES is what moves it to done.
  */
 export function emitOwnerApprovalPending(
   taskId: string,
