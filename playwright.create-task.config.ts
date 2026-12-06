@@ -137,20 +137,34 @@ export default defineConfig({
     video: 'off',
   },
   webServer: {
+    // RV-03: `next dev` SELF-RESTARTS when its used heap passes 80% of the
+    // V8 heap limit ("⚠ Server is approaching the used memory threshold,
+    // restarting..."), which it does right after compiling this app's routes
+    // in a long suite run. The restart kills the server mid-test — the test
+    // sees ERR_CONNECTION_REFUSED and fails, then the following test passes
+    // against the freshly restarted (warm) server. That is exactly the CI
+    // shape "first test failed twice and passed on its third try".
+    // Observed in the CI Playwright image on this suite.
+    //
+    // Next's switch is `experimental.devMemoryThresholdRestart: false` in
+    // next.config.mjs; this suite does not own that file, so instead give the
+    // dev server enough headroom under Node's default old-space limit that
+    // used heap stays well below 80% of it. NODE_OPTIONS is honoured because
+    // webServer invokes the command through a shell.
     command: 'npm run dev',
     url: `${BASE_URL}/api/health`,
     env: {
       ...serverEnv(),
-      // RV-03: keep background sweeps out of a create-path test.
+      // Keep background sweeps out of a create-path test.
       //
       // The fixture is ONE database shared by every test and every
       // --repeat-each iteration, and the CI job lives ~2-5 minutes — long
       // enough for the every-2-minute intake-advance sweep to route cards this
       // suite created (and to keep routing state moving between repeats). The
       // suite proves the CREATE path; it never intends to observe background
-      // advancement, and the interview-lock/interview suites isolate the same
-      // way. Instrumentation honours this flag before registering any cron.
+      // advancement. Instrumentation honours this flag before registering cron.
       DISABLE_CRON: '1',
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=3072`.trim(),
     },
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,

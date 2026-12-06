@@ -44,7 +44,27 @@ test.beforeAll(async () => {
     // timeout window. Failures here are NOT fatal: the tests themselves still
     // assert what matters (and the first one would fail with a clearer error
     // than "route not compiled").
-    for (const path of ['/tasks/all', '/api/tasks', '/api/agents', '/api/workspaces']) {
+    for (const path of [
+      '/tasks/all',
+      '/api/tasks',
+      '/api/agents',
+      '/api/workspaces',
+      // The per-column agent lists and the board's header calls; each of these
+      // is a separate route compile on first hit.
+      '/api/agents?workspace_id=presentations',
+      '/api/agents?workspace_id=anthology',
+      '/api/agents?workspace_id=podcast',
+      '/api/openclaw/sessions?session_type=subagent&status=active',
+      '/api/workspaces?stats=true',
+      '/api/events/client-feed?limit=50',
+      '/api/approval-requests?status=pending',
+      '/api/council/capabilities',
+      '/api/interview/state',
+      '/api/settings/board-slas',
+      '/api/clients',
+      '/api/logo',
+      '/api/system/status',
+    ]) {
       await probe.get(path, { timeout: 60_000 }).catch(() => undefined);
     }
   } finally {
