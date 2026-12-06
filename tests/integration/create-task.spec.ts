@@ -30,6 +30,23 @@ test.beforeAll(async () => {
   try {
     const res = await probe.get('/api/health', { timeout: 10_000 });
     expect(res.ok(), `dev server not reachable at ${BASE_URL}/api/health`).toBeTruthy();
+
+    // RV-03 — pay the cold dev-server compile ONCE, here, instead of inside
+    // whichever test happens to run first.
+    //
+    // This suite stands up a fresh `next dev` every run and `next dev` compiles
+    // a route on its first hit. Measured in CI (job 146054785647): /tasks/all
+    // 9.8s, the board's first data calls 2-6s each. The first test's
+    // assertions carry 15-20s budgets, so that one test absorbed the whole
+    // compile bill and flaked, while later tests reused the warm routes and
+    // passed — the "failed twice, passed on the third try" shape. Warming the
+    // exact requests a board render makes moves that cost out of every test's
+    // timeout window. Failures here are NOT fatal: the tests themselves still
+    // assert what matters (and the first one would fail with a clearer error
+    // than "route not compiled").
+    for (const path of ['/tasks/all', '/api/tasks', '/api/agents', '/api/workspaces']) {
+      await probe.get(path, { timeout: 60_000 }).catch(() => undefined);
+    }
   } finally {
     await probe.dispose();
   }
@@ -82,18 +99,21 @@ async function unlockDashboard(page: Page): Promise<void> {
  * CI retries) re-execute every test against it. Two tests in this file CREATE
  * ROWS that change what later iterations observe:
  *   • the specialty test creates a `graphics` workspace, and the second run's
- *     create then 400s ("A workspace with this name already exists");
+ *     create then 400s on the duplicate (tasks referencing it block a hard
+ *     delete, so the row survives its own cleanup);
  *   • the workspace/SSE test seeds a master agent, and later runs' title-only
  *     create is auto-routed to it, so `assigned_agent_id` is no longer NULL —
  *     the assertion that the default payload persists null.
  * Both are artefacts of sharing one DB, not product regressions: the product
- * contract is "a fresh box, one create". Cleaning up after each test restores
- * that contract for every iteration instead of letting repeats inherit state.
+ * contract is "a fresh box, one create". These helpers make every iteration
+ * start from that contract.
  *
- * Deletes go through the REAL API (so the archive-before-delete guards are
- * honoured): archive the tasks that reference the row, delete them, then delete
- * the row itself. Best-effort — a failed cleanup must never turn a passing
- * assertion into a red run.
+ * Deliberately does NOT archive the workspace: archiving stamps archived_at,
+ * which hides it from the board AND from the duplicate-slug check, so the next
+ * iteration would create-fail with a 400 (observed) while the row lingers
+ * archived forever. If a hard delete is refused because tasks still reference
+ * the row, un-archive it instead so the row stays visible and reusable.
+ * Best-effort — cleanup must never turn a passing assertion into a red run.
  */
 async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promise<void> {
   try {
@@ -105,8 +125,11 @@ async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promis
       await pageFetchJson(page, `/api/tasks/${task.id}/archive`, { method: 'POST' });
       await pageFetchJson(page, `/api/tasks/${task.id}`, { method: 'DELETE' });
     }
-    await pageFetchJson(page, `/api/workspaces/${workspaceId}/archive`, { method: 'POST' });
-    await pageFetchJson(page, `/api/workspaces/${workspaceId}`, { method: 'DELETE' });
+    const del = await pageFetchJson(page, `/api/workspaces/${workspaceId}`, { method: 'DELETE' });
+    if (!del.ok) {
+      // Some task/agent still references it. Leave it usable, not archived.
+      await pageFetchJson(page, `/api/workspaces/${workspaceId}/archive`, { method: 'DELETE' });
+    }
   } catch {
     /* best-effort cleanup */
   }
@@ -285,14 +308,19 @@ test.describe('Create New Task — Department picker', () => {
     // its `graphics` workspace behind — reuse it instead of 400ing on the
     // duplicate name, and delete whatever this test created below.
     const specialty = 'graphics';
-    const workspacesBefore = await pageFetchJson<Array<{ id: string; slug: string }>>(
+    // ?includeArchived=true: a leftover archived `graphics` row still holds the
+    // slug (the duplicate check is a plain slug lookup), so it MUST be seen here.
+    const workspacesBefore = await pageFetchJson<Array<{ id: string; slug: string; archived_at?: string | null }>>(
       page,
-      '/api/workspaces',
+      '/api/workspaces?includeArchived=true',
     );
     const existingGraphics = (workspacesBefore.body ?? []).find((w) => w.slug === specialty);
     let createdWorkspaceId: string | null = null;
     if (existingGraphics) {
-      createdWorkspaceId = null;
+      // Reuse it, and un-archive if a previous iteration left it archived.
+      if (existingGraphics.archived_at) {
+        await pageFetchJson(page, `/api/workspaces/${existingGraphics.id}/archive`, { method: 'DELETE' });
+      }
     } else {
       const wsRes = await pageFetchJson<{ id: string; slug: string }>(page, '/api/workspaces', {
         method: 'POST',
