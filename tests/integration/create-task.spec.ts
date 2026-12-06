@@ -49,13 +49,17 @@ test.beforeAll(async () => {
     // config ever drops or lowers the ceiling, this fails here instead of
     // turning into the old intermittent ERR_CONNECTION_REFUSED.
     {
+      // `node` from PATH (the same node `npm run dev` resolves), printing the
+      // numeric heap limit with no other output. process.execPath inside a
+      // Playwright worker is not a plain node, which silently yielded NaN.
       const limitBytes = Number(
         execFileSync(
-          process.execPath,
-          ['-e', 'console.log(require("v8").getHeapStatistics().heap_size_limit)'],
+          'node',
+          ['-p', 'require("v8").getHeapStatistics().heap_size_limit'],
           { env: { ...process.env, NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS }, encoding: 'utf-8' },
         ).trim(),
       );
+      expect(Number.isFinite(limitBytes), `could not read the heap limit (got ${limitBytes})`).toBe(true);
       expect(
         limitBytes,
         `dev-server heap limit is ${Math.round(limitBytes / 1024 ** 3)}GB (NODE_OPTIONS=${DEV_SERVER_NODE_OPTIONS}); next dev self-restarts below ~4.5GB and kills tests mid-run`,
