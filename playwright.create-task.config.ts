@@ -148,9 +148,10 @@ export default defineConfig({
     //
     // Next's switch is `experimental.devMemoryThresholdRestart: false` in
     // next.config.mjs; this suite does not own that file, so instead give the
-    // dev server enough headroom under Node's default old-space limit that
-    // used heap stays well below 80% of it. NODE_OPTIONS is honoured because
-    // webServer invokes the command through a shell.
+    // dev server a HIGHER ceiling: the restart fires at 80% of the V8 heap
+    // limit, and the measured trigger was ~3.5 GB used, so a 6 GB old-space
+    // limit moves the trip point above anything this suite reaches. (Verified
+    // NOT to use a small limit: 3 GB lowered the trip point and made it worse.)
     command: 'npm run dev',
     url: `${BASE_URL}/api/health`,
     env: {
@@ -164,7 +165,7 @@ export default defineConfig({
       // suite proves the CREATE path; it never intends to observe background
       // advancement. Instrumentation honours this flag before registering cron.
       DISABLE_CRON: '1',
-      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=3072`.trim(),
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=6144`.trim(),
     },
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
