@@ -29,6 +29,23 @@ import {
 fs.mkdirSync(E2E_OUT_DIR, { recursive: true });
 
 /**
+ * RV-03: an explicit outputDir that does NOT contain the fixture.
+ *
+ * Playwright's VERY FIRST task is `clear output`: it removes each project's
+ * outputDir before anything else runs. The default outputDir is
+ * `<repo>/test-results`, which is the parent of this suite's fixture directory
+ * — so on every run Playwright deleted test-results/create-task/ (DB,
+ * workspace, interview build-state) AFTER this config was evaluated and
+ * BEFORE the webServer booted. That is why the server kept reporting
+ * "Cannot open database because the directory does not exist" even once the
+ * config created the directory, and why the startup lock failed ENOENT.
+ * playwright.interview-lock.config.ts already isolates this the same way
+ * (./test-results/interview-lock-browser). Fixture lives at
+ * test-results/create-task/ and is still reset by globalSetup.
+ */
+const OUTPUT_DIR = './test-results/create-task-browser';
+
+/**
  * RV-03: pre-mint the interview gate cookie instead of racing hydration for it.
  *
  * `unlockDashboard()` in the spec used to re-navigate to /interview on every
@@ -77,6 +94,7 @@ function signInterviewGateCookie(): string {
 export default defineConfig({
   testDir: './tests/integration',
   testMatch: /create-task\.spec\.ts$/,
+  outputDir: OUTPUT_DIR,
   timeout: 60_000,
   expect: { timeout: 15_000 },
   retries: process.env.CI ? 2 : 0,
