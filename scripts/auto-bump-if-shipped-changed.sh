@@ -85,6 +85,20 @@ if git tag --points-at HEAD | grep -qx "$CURRENT_VER"; then
   exit 0
 fi
 
+# 1b. This push carried a hand-authored version bump: auto-tag-on-merge.yml owns
+# the tag for it, and both workflows fire on the same push. Without this, a
+# release push races that workflow to publish the same tag name, and one of the
+# two goes red on a correct release. If that workflow ever fails to cut the tag,
+# the next push meets the "version ahead of the tag" case below and heals it.
+PUSH_BASE="${GITHUB_EVENT_BEFORE:-}"
+if [ -n "$PUSH_BASE" ] && git cat-file -e "${PUSH_BASE}^{commit}" 2>/dev/null \
+   && git merge-base --is-ancestor "$PUSH_BASE" HEAD 2>/dev/null; then
+  if git diff --name-only "$PUSH_BASE" HEAD | grep -qx 'version'; then
+    echo "This push changed /version -- auto-tag-on-merge.yml owns its tag. No bump due."
+    exit 0
+  fi
+fi
+
 # 2. The newest release tag reachable from HEAD (creation-date order: this
 # repo's clone history carries a foreign v21-v25 epoch that version-sort ranks
 # above the real v7/v8 line).

@@ -113,7 +113,21 @@ else
   bad "tag v1.0.1 still missing after the re-cut"
 fi
 
-# ---- 5. /version BEHIND the newest tag: refuse, do not bump down ----------
+# ---- 5. A push that itself changed /version: auto-tag-on-merge owns the tag -
+# Both workflows fire on a release push; this one must stand down or they race
+# to publish the same tag name and one goes red on a correct release.
+BEFORE=$(git rev-parse HEAD)
+bash scripts/bump-version.sh v1.0.2 >/dev/null
+git commit -qam "v1.0.2 release (hand-authored)" && git push -q origin HEAD:refs/heads/main
+out=$(GITHUB_EVENT_BEFORE="$BEFORE" bash scripts/auto-bump-if-shipped-changed.sh --remote origin 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(head -1 version)" = "v1.0.2" ] \
+   && printf '%s' "$out" | grep -q "auto-tag-on-merge.yml owns its tag"; then
+  ok "a push that changed /version stands down for auto-tag-on-merge.yml"
+else
+  bad "a version-carrying push was bumped (rc=$rc, version=$(head -1 version)) -- output:"; sed 's/^/       /' <<<"$out"
+fi
+
+# ---- 6. /version BEHIND the newest tag: refuse, do not bump down ----------
 # Build a truthful v1.5.0 release (commit carrying v1.5.0, tagged v1.5.0), then
 # land a commit that puts /version BACK to v1.0.1. That is a real drift state
 # and the script must refuse rather than bump from a stale base.
