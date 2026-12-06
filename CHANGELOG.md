@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 LINK-C: unified identity in tenant-context
+
+- LINK-C (#894): `src/lib/auth/tenant-context.ts` — one tenant resolution path shared by the API surface; unit tests in `tests/unit/link-c-unified-identity.test.ts`.
+
 ## [v8.0.4] - 2026-12-06 - Auto-tagged: shipped changes merged since v8.0.3
 
 - Merge pull request #892 from trevorotts1/batch/blackceo-command-center/20261206-134511-n1
