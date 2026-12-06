@@ -727,6 +727,12 @@ export const UpdateAdCampaignStageSchema = z.object({
   approval: Skill75ApprovalEnvelopeSchema.optional(),
   // review — a typed independent-review record (Skill 75 envelope).
   review: Skill75ReviewEnvelopeSchema.optional(),
+  // ── F10 (a) — the producer already asked this in the client's chat ─────────
+  // Declared so the flag ARRIVES: without it the schema stripped the field and
+  // the Command Center sent a second copy of a question the client had already
+  // been asked (Skill 75 report 2.4 F). The question is still recorded on the
+  // card; only the outbound message is suppressed.
+  asked_in_chat: z.boolean().optional(),
 })
   // Same poison-state gate as UpdateTaskSchema: an ad stage card parked on a
   // human with no ask is just as unanswerable as a board card.
