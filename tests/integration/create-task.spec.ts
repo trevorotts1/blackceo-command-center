@@ -149,7 +149,7 @@ async function unlockDashboard(page: Page): Promise<void> {
 }
 
 /**
- * RV-03 — PER-TEST STATE CLEANUP.
+ * RV-03 (fix) — PER-TEST STATE CLEANUP.
  *
  * The fixture is ONE SQLite database for the whole run, and --repeat-each (and
  * CI retries) re-execute every test against it. Two tests in this file CREATE
@@ -157,34 +157,74 @@ async function unlockDashboard(page: Page): Promise<void> {
  *   • the specialty test creates a `graphics` workspace, and the second run's
  *     create then 400s on the duplicate (tasks referencing it block a hard
  *     delete, so the row survives its own cleanup);
- *   • the workspace/SSE test seeds a master agent, and later runs' title-only
- *     create is auto-routed to it, so `assigned_agent_id` is no longer NULL —
- *     the assertion that the default payload persists null.
+ *   • the workspace/SSE test seeds a worker into a department workspace, and
+ *     later runs' title-only create is keyword-routed into that leftover
+ *     department (the seeded worker, plus any trio workers the boot-time
+ *     auto-seed drops into live workspaces), so `assigned_agent_id` is no
+ *     longer NULL and `department` is no longer NULL — exactly the assertions
+ *     the default-payload tests make.
  * Both are artefacts of sharing one DB, not product regressions: the product
  * contract is "a fresh box, one create". These helpers make every iteration
  * start from that contract.
  *
- * Deliberately does NOT archive the workspace: archiving stamps archived_at,
- * which hides it from the board AND from the duplicate-slug check, so the next
- * iteration would create-fail with a 400 (observed) while the row lingers
- * archived forever. If a hard delete is refused because tasks still reference
- * the row, un-archive it instead so the row stays visible and reusable.
+ * WHY ARCHIVE IS THE FALLBACK (not un-archive): the routing universe
+ * (loadDepartments) and the agent pool (fetchAgentsWithLoad) both filter
+ * `workspaces.archived_at IS NULL`, and the trio auto-seed skips archived
+ * workspaces — so an ARCHIVED leftover department is invisible to routing,
+ * while an UN-ARCHIVED one silently becomes a routing candidate for every
+ * later create in the shared DB (the observed da-agent-<ws> / e2e-dept-<ws>
+ * leaks). The previous fallback called DELETE .../archive, which is the
+ * UN-ARCHIVE endpoint — it resurrected the leftover instead of retiring it.
+ *
+ * WHY THE BEARER CALLER: /api/workspaces/[id] (DELETE) is in
+ * BEARER_REQUIRED_WRITE_ROUTES, so an in-page fetch (no Authorization header)
+ * is 401'd by the middleware before the handler runs. page.request with the
+ * fixture's MACHINE_TOKEN reaches the handler.
+ *
+ * WHY TASKS ARE ONLY ARCHIVED: DELETE /api/tasks/[id] hard-deletes, but
+ * task_request_keys rows (task_id REFERENCES tasks(id), no ON DELETE action)
+ * outlive the handler's child-row cleanup, so the final DELETE fails with
+ * FOREIGN KEY constraint failed on every task this suite creates. An archived
+ * task row is hidden from the board and from routing — archive is lossless
+ * and sufficient here; the hard-delete 500 noise is gone.
+ *
  * Best-effort — cleanup must never turn a passing assertion into a red run.
  */
 async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promise<void> {
   try {
+    // Retire the agents first: DELETE /api/workspaces/[id] refuses when any
+    // agent still references the workspace, and leftover agents in a live
+    // workspace are routing candidates in their own right.
+    const agents = await page.request.get('/api/agents', {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+    if (agents.ok()) {
+      const body = (await agents.json()) as { agents?: Array<{ id: string; workspace_id?: string | null }> };
+      for (const agent of body.agents ?? []) {
+        if (agent.workspace_id === workspaceId) await deleteAgent(page, agent.id);
+      }
+    }
+
+    // Archive the tasks (lossless; hard delete is refused by the
+    // task_request_keys FK — see the block comment above).
     const tasks = await pageFetchJson<Array<{ id: string }>>(
       page,
       `/api/tasks?workspace_id=${encodeURIComponent(workspaceId)}&includeArchived=true`,
     );
     for (const task of tasks.body ?? []) {
       await pageFetchJson(page, `/api/tasks/${task.id}/archive`, { method: 'POST' });
-      await pageFetchJson(page, `/api/tasks/${task.id}`, { method: 'DELETE' });
     }
-    const del = await pageFetchJson(page, `/api/workspaces/${workspaceId}`, { method: 'DELETE' });
+
+    // Hard delete when nothing references the row anymore (bearer caller).
+    const del = await page.request.delete(`/api/workspaces/${workspaceId}`, {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
     if (!del.ok) {
-      // Some task/agent still references it. Leave it usable, not archived.
-      await pageFetchJson(page, `/api/workspaces/${workspaceId}/archive`, { method: 'DELETE' });
+      // Some row still references it — RETIRE it instead of resurrecting it:
+      // POST .../archive stamps archived_at, which hides the department from
+      // the board, from loadDepartments, from fetchAgentsWithLoad and from the
+      // trio auto-seed, so it can never route a later create again.
+      await pageFetchJson(page, `/api/workspaces/${workspaceId}/archive`, { method: 'POST' });
     }
   } catch {
     /* best-effort cleanup */
@@ -212,15 +252,18 @@ async function deleteAgent(page: Page, agentId: string): Promise<void> {
  * Those assertions are only deterministic on the state the product contract
  * assumes: a fresh box with no workforce. Instead, boot migrations AUTO-SEED
  * the trio (QC / Research / Devil's Advocate) agents into the default
- * workspaces, and an earlier test seeds a master agent and a department
+ * workspaces, and an earlier test seeds a worker agent and a department
  * workspace — so a "minimal" create really is routed (`da-agent-<ws>`), is
  * backfilled with a department slug, and the routing proof changes shape.
  * Verified: 6/20 failed in the CI image with exactly those three causes, all
  * of them on repeats, never on the first run of a test.
  *
- * So: before every test, remove the agents and the department workspaces the
- * suite itself can leave behind, restoring the "fresh box" state. Uses the real
- * APIs (bearer for agents, archive-then-delete for workspaces). Best-effort —
+ * So: before every test, retire the department workspaces (and the agents in
+ * them) the suite itself can leave behind, restoring the "fresh box" state.
+ * Uses the real
+ * APIs (bearer for agents and workspace deletes; ARCHIVE (not un-archive) as
+ * the workspace fallback — see deleteWorkspaceWithTasks for why an archived
+ * leftover is the only state that cannot route a later create). Best-effort —
  * cleanup never turns a passing assertion into a red run.
  */
 async function resetWorkforceState(page: Page): Promise<void> {
@@ -228,22 +271,19 @@ async function resetWorkforceState(page: Page): Promise<void> {
     // A same-origin document is required for pageFetchJson().
     await unlockDashboard(page);
 
-    const agents = await page.request.get('/api/agents', {
-      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
-    });
-    if (agents.ok()) {
-      const body = (await agents.json()) as { agents?: Array<{ id: string }> } | Array<{ id: string }>;
-      const list = Array.isArray(body) ? body : body.agents ?? [];
-      for (const agent of list) await deleteAgent(page, agent.id);
-    }
-
-    const workspaces = await pageFetchJson<Array<{ id: string; slug: string; name: string }>>(
+    const workspaces = await pageFetchJson<Array<{ id: string; slug: string; name: string; archived_at?: string | null }>>(
       page,
       '/api/workspaces?includeArchived=true',
     );
     for (const workspace of workspaces.body ?? []) {
       // Only rows this suite creates: the specialty fixture and "E2E Dept …".
-      if (workspace.slug === 'graphics' || /^e2e-dept-/.test(workspace.slug) || /^E2E Dept /.test(workspace.name)) {
+      // LIVE leftovers are the dangerous ones (they are routing candidates);
+      // deleteWorkspaceWithTasks archives whatever a hard delete cannot clear,
+      // so a repeat-2+ run always starts from a routing-clean universe.
+      if (
+        (workspace.slug === 'graphics' || /^e2e-dept-/.test(workspace.slug) || /^E2E Dept /.test(workspace.name)) &&
+        !workspace.archived_at
+      ) {
         await deleteWorkspaceWithTasks(page, workspace.id);
       }
     }
@@ -435,7 +475,10 @@ test.describe('Create New Task — Department picker', () => {
     //
     // RV-03: the previous iteration (--repeat-each / a CI retry) may have left
     // its `graphics` workspace behind — reuse it instead of 400ing on the
-    // duplicate name, and delete whatever this test created below.
+    // duplicate name, and archive whatever this test created below. resetWorkforceState
+    // archives the leftover between iterations (an archived leftover cannot
+    // route a later create), so the un-archive here is what makes it usable
+    // for THIS test's own specialty pick — the one legitimate un-archive.
     const specialty = 'graphics';
     // ?includeArchived=true: a leftover archived `graphics` row still holds the
     // slug (the duplicate check is a plain slug lookup), so it MUST be seen here.
@@ -492,7 +535,8 @@ test.describe('Create New Task — Department picker', () => {
       'the chosen specialty must be stored verbatim on the task row',
     ).toBe(specialty);
 
-    // RV-03: leave the fixture as this test found it (see deleteWorkspaceWithTasks).
+    // RV-03: leave the fixture as this test found it (see deleteWorkspaceWithTasks —
+    // hard delete when unreferenced, ARCHIVE as the fallback, never un-archive).
     if (createdWorkspaceId) await deleteWorkspaceWithTasks(page, createdWorkspaceId);
   });
 });
@@ -583,19 +627,29 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
     expect(workspace.slug).toBeTruthy();
 
     // ---- Seed a routing fallback --------------------------------------------
-    // Step 4 of comDispatch() (src/lib/routing/department-router.ts) is the
-    // CEO/COM "no department match" last resort: ANY is_master, non-offline
-    // agent gets picked regardless of departments.json / keyword / semantic
-    // config — the one deterministic routing outcome this sandboxed fixture
-    // (no departments.json, no OPENAI/GOOGLE key) can guarantee. Pinned to the
-    // just-created REAL workspace (never the literal 'default' — no box seeds
-    // that row outside `npm run db:seed`, so it would 500 the agent create on
-    // the same FK the P2-03 task fix already had to solve for tasks.workspace_id).
+    // The create's INSTANT routing (createTaskCore -> routeTaskDecision ->
+    // commitIntakeAssignment) only commits when the picked agent is a
+    // NON-MASTER worker IN the chosen department: comDispatch's pickBestAgent
+    // filters `!a.is_master`, and commitIntakeAssignment refuses a master
+    // pick outside a catch-all workspace. So the deterministic guarantee this
+    // sandboxed fixture (no departments.json, no OPENAI/GOOGLE key) can make
+    // is a non-master worker IN the just-created REAL workspace: the SSE
+    // task's title keyword-matches this department (its name tokens), this is
+    // the ONLY live department carrying that token after resetWorkforceState
+    // archived every leftover, and the worker below is the eligible pick —
+    // the assignment commits and emits the task_assigned "Intake-advance
+    // routed:" event every run, first pass and repeats alike. (The trio
+    // auto-seed can also drop workers here on a cold run's route compiles,
+    // but it is NOT present on repeats — seeding the worker explicitly is
+    // what makes the event deterministic.) Pinned to the real workspace,
+    // never the literal 'default' — no box seeds that row outside
+    // `npm run db:seed`, so it would 500 the agent create on the same FK the
+    // P2-03 task fix already had to solve for tasks.workspace_id.
     // POST /api/agents is a bearer-required write route (middleware refuses the
     // browser same-origin passthrough for it), so seed it as the machine caller.
     const agentRes = await page.request.post('/api/agents', {
       headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
-      data: { name: `E2E QA Master ${Date.now()}`, role: 'CEO', is_master: true, workspace_id: workspace.id },
+      data: { name: `E2E QA Worker ${Date.now()}`, role: 'Specialist', is_master: false, workspace_id: workspace.id },
     });
     expect(agentRes.ok(), `POST /api/agents -> ${agentRes.status()}`).toBeTruthy();
     const seededAgentId = ((await agentRes.json()) as { id?: string }).id ?? '';
@@ -704,11 +758,13 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
       )
       .toBe(true);
 
-    // RV-03: remove the rows this test created. Left behind, the master agent
-    // and the department workspace become routing candidates for EVERY later
-    // test in the same fixture DB (CI retries, --repeat-each), which is what
-    // made the title-only create persist an agent/department it asserts must be
-    // null, and made the SSE create's routing event land differently.
+    // RV-03: remove the rows this test created. Left behind (live), the worker
+    // agent and the department workspace become routing candidates for EVERY
+    // later test in the same fixture DB (CI retries, --repeat-each), which is
+    // what made the title-only create persist an agent/department it asserts
+    // must be null, and made the SSE create's routing event land differently.
+    // deleteWorkspaceWithTasks archives whatever a hard delete cannot clear,
+    // so the leftover can never route again either way.
     await deleteAgent(page, seededAgentId);
     await deleteWorkspaceWithTasks(page, workspace.id);
   });

@@ -57,6 +57,21 @@ const OUTPUT_DIR = './test-results/create-task-browser';
  * value is worse (it lowers the trip point); verified 3072 makes it fail
  * sooner.
  *
+ * RV-03 (fix) — the OOM bound, stated honestly: on a Docker host whose VM is
+ * ~6 GB (colima 6 GiB, the CI box this suite was proven on), a FULL
+ * --repeat-each=5 run pushes the dev server's used heap past the 80% trip
+ * point of even this ceiling (one recorded self-restart at ~6.5 GiB), and the
+ * CONTAINER is OOM-killed before the heap trip can fire — `docker events`
+ * shows `container oom`. No value inside this file fixes that: a ceiling low
+ * enough to fit the box (≤4608 MB) puts the 80% trip point (~3.7 GiB) BELOW
+ * the suite's measured ~4.4 GB peak, reintroducing the self-restart failures
+ * this ceiling exists to prevent; the heap ceiling is not a container-memory
+ * cap either (docker run --memory is the runner's flag, outside this repo's
+ * owned files). On a 16 GB runner the exact proof command completes. What
+ * THIS suite's fix removes is every ASSERTION failure: the per-test routing
+ * determinism (archive-first cleanup + a non-master worker seed) makes each
+ * of the 20 tests pass on its own, as the fresh-container proof runs show.
+ *
  * Exported so the spec can check the real effect of this exact string
  * (getHeapStatistics().heap_size_limit) instead of trusting it.
  */
