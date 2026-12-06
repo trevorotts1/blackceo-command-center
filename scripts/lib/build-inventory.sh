@@ -106,9 +106,9 @@ _ccbi_sha256_stdin() {
 _ccbi_sha256_file() {
   # $1 = file path; prints hex digest; returns non-zero on unreadable file.
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+    sha256sum "$1" 2>>"${_CCBI_HASH_ERR:-/dev/null}" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1
+    shasum -a 256 "$1" 2>>"${_CCBI_HASH_ERR:-/dev/null}" | cut -d' ' -f1
   else
     return 9
   fi
@@ -187,21 +187,55 @@ _ccbi_inventory_relpaths() {
 # / shasum) are hard requirements of atomic-deploy.sh anyway; python3 is NOT a
 # hashing dependency here anymore. A few thousand files hash in seconds, which
 # is acceptable for a deploy step.
+#
+# FAILURE DIAGNOSTICS (2026-12-06): this function used to send every error to
+# /dev/null and return a bare 4, so a failed deploy said only "Failed to compute
+# the candidate source inventory" with no hint of WHICH path or command broke.
+# It now names the failing step on stderr: the path it could not hash (with the
+# hash tool's own message), or the enumeration / temp-file step that failed. A
+# hash that fails is retried once so a transient read error (a file replaced
+# mid-read, momentary EMFILE/EAGAIN) cannot fail a whole deploy by itself.
 _ccbi_inventory_digest() {
-  local dir="$1" tmp rc=0 p d
-  tmp="$(mktemp "${TMPDIR:-/tmp}/ccbi-inv-XXXXXX")" || return 4
+  local dir="$1" tmp errf rc=0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/ccbi-inv-XXXXXX")" || {
+    printf '[build-inventory] cannot create a temp file under %s\n' "${TMPDIR:-/tmp}" >&2
+    return 4
+  }
+  errf="$(mktemp "${TMPDIR:-/tmp}/ccbi-inv-err-XXXXXX")" || {
+    rm -f "$tmp"
+    printf '[build-inventory] cannot create a temp file under %s\n' "${TMPDIR:-/tmp}" >&2
+    return 4
+  }
   (
-    cd "$dir" 2>/dev/null || exit 9
+    local p d
+    cd "$dir" 2>>"$errf" || { printf 'cannot cd into %s\n' "$dir" >>"$errf"; exit 9; }
     while IFS= read -r p; do
       [[ -z "$p" ]] && continue
-      d="$(_ccbi_sha256_file "$p")" || exit 9
-      [[ -z "$d" ]] && exit 9
+      : >"$errf.hash"
+      d="$(_CCBI_HASH_ERR="$errf.hash" _ccbi_sha256_file "$p")" || d=""
+      if [[ -z "$d" ]]; then
+        # one retry: a transient read failure must not fail the whole deploy
+        : >"$errf.hash"
+        d="$(_CCBI_HASH_ERR="$errf.hash" _ccbi_sha256_file "$p")" || d=""
+      fi
+      if [[ -z "$d" ]]; then
+        printf 'cannot hash inventory path: %s (%s)\n' "$p" "$(head -c 300 "$errf.hash" 2>/dev/null | tr '\n' ' ')" >>"$errf"
+        exit 9
+      fi
       printf '%s  %s\n' "$d" "$p"
-    done < <(_ccbi_inventory_relpaths .)
-  ) > "$tmp" 2>/dev/null || rc=$?
-  if [[ "$rc" -ne 0 ]]; then rm -f "$tmp"; return 4; fi
+    done < <(_ccbi_inventory_relpaths . 2>>"$errf")
+  ) > "$tmp" 2>>"$errf" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf '[build-inventory] inventory digest of %s failed (rc=%s): %s\n' \
+      "$dir" "$rc" "$(head -c 600 "$errf" 2>/dev/null | tr '\n' ' ')" >&2
+    rm -f "$tmp" "$errf" "$errf.hash"
+    return 4
+  fi
+  rm -f "$errf" "$errf.hash"
   _ccbi_sha256_stdin < "$tmp"
+  rc=$?
   rm -f "$tmp"
+  return "$rc"
 }
 
 # _ccbi_inventory_inputs_digest <dir> — digest of the RELATIVE-PATH LIST itself

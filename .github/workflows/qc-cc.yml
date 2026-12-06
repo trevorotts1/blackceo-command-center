@@ -648,6 +648,8 @@ jobs:
       # Fail-first contract test — see the file header for the four assertions.
       - name: cc-start.sh non-4000 drift ACK guard test (P1-02 Unit B)
         run: bash tests/unit/cc-start-port-ack-guard.test.sh
+      - name: atomic-deploy inventory diagnostics + receipt archive race test
+        run: bash tests/unit/atomic-deploy-inventory-diagnostics.test.sh
       # RR-03: parse the Rescue webhook secret without evaluation and resolve
       # its store from the actual service identity, not inherited HOME.
       - name: Rescue credential loader parser and service-store tests
