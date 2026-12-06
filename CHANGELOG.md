@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 F2: nine approval kinds, migration 184
+
+- F2 (#896): `src/lib/approval-requests.ts`, `src/lib/launch-approvals.ts`, `src/lib/db/migrations.ts` — approval kind CHECK widened to the nine helper kinds the onboarding helper mints (migration 184 `approval_kinds_helper_nine`); tests `tests/unit/approval-kinds-nine.test.ts` plus updates to the `approval-requests` and `council-migration` tests. QC.md migration-count pin re-derived to `182 184` (181 literal entries through 001-184) per `scripts/check-doc-number-drift.sh`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 LINK-E: interview-ready form wiring
 
 - LINK-E (#895): `src/app/api/auth/interview-ready/route.ts` + `src/lib/interview/invitation.ts` — interview-ready form wiring; unit tests in `tests/unit/link-e-form-ready.test.ts`.
