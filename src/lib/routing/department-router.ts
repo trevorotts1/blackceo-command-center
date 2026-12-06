@@ -919,6 +919,42 @@ async function modelCandidates(
 }
 
 /**
+ * WFC D-09 — the assistant's department guess (`routing_hint` on the ingest
+ * call), offered to the model pick as ONE more entry in its list of earlier
+ * guesses ("may be wrong"). It is never a decision: the decision engine, the
+ * 0.9 bar, the nearest-SOP vote, the candidate list and the rank acceptance
+ * never read it. ON by default; `ROUTING_AGENT_LEAN=0` switches it off (no
+ * hint text reaches the model, the request is byte-identical to before).
+ *
+ * The raw text is NEVER put in the prompt. It is matched against the
+ * departments actually in the pick (slug, id or name, case-insensitive,
+ * canonical slugs) and only the matched department's own name is used, so a
+ * hint cannot carry instructions and an unknown or General Task hint is dropped.
+ */
+export function agentHintEnabled(): boolean {
+  return (process.env.ROUTING_AGENT_LEAN ?? '1').trim() !== '0';
+}
+export const AGENT_HINT_MAX_CHARS = 80;
+export function resolveAgentHint(hint: string | null | undefined, departments: DepartmentConfig[]): DepartmentConfig | null {
+  if (!agentHintEnabled() || typeof hint !== 'string') return null;
+  const raw = hint.trim().toLowerCase();
+  if (!raw || raw.length > AGENT_HINT_MAX_CHARS) return null;
+  const bare = raw.replace(/^dept-/, '');
+  const hits = departments.filter((d) => {
+    const forms = [d.id, d.slug, d.name].filter((x): x is string => typeof x === 'string' && x.length > 0);
+    return forms.some((f) => {
+      const lf = f.trim().toLowerCase();
+      return lf === raw || lf.replace(/^dept-/, '') === bare || canonicalDeptSlug(f) === canonicalDeptSlug(raw);
+    });
+  });
+  if (hits.length !== 1) return null; // an ambiguous match is no hint, never a guess
+  const only = hits[0];
+  const forms = [only.id, only.slug, only.name].map((f) => String(f ?? '').trim().toLowerCase());
+  if (forms.some((f) => f === GENERAL_TASK_ID || f === 'dept-general-task' || f === 'general' || f === 'general task')) return null; // "nothing fits" is not a guess
+  return only;
+}
+
+/**
  * Model pick: a small model is shown the task, up to 3 candidate departments
  * and General Task (with what belongs there) and returns exactly one of them.
  * Runs through the single authorized tie-break adapter (same model and
@@ -972,7 +1008,7 @@ async function pickByModel(
 export async function pickDepartment(
   task: { title?: string | null; description?: string | null; priority?: TaskPriority | null },
   departments: DepartmentConfig[],
-  opts: { order?: readonly DepartmentPickerName[]; tail?: readonly DepartmentTailName[]; tiebreakSeam?: TiebreakSeamConfig } = {},
+  opts: { order?: readonly DepartmentPickerName[]; tail?: readonly DepartmentTailName[]; tiebreakSeam?: TiebreakSeamConfig; agentHint?: string | null } = {},
 ): Promise<DepartmentPick> {
   return (await pickDepartmentInternal(task, departments, opts)).pick;
 }
@@ -985,7 +1021,7 @@ export async function pickDepartment(
 async function pickDepartmentInternal(
   task: { title?: string | null; description?: string | null; priority?: TaskPriority | null },
   departments: DepartmentConfig[],
-  opts: { order?: readonly DepartmentPickerName[]; tail?: readonly DepartmentTailName[]; tiebreakSeam?: TiebreakSeamConfig } = {},
+  opts: { order?: readonly DepartmentPickerName[]; tail?: readonly DepartmentTailName[]; tiebreakSeam?: TiebreakSeamConfig; agentHint?: string | null } = {},
 ): Promise<{ pick: DepartmentPick; observation: EngineObservation | null }> {
   const title = task.title || '';
   const description = task.description || '';
@@ -1030,6 +1066,9 @@ async function pickDepartmentInternal(
     const guesses: string[] = [];
     if (lastResort.candidate) guesses.push(`the decision engine leaned to ${lastResort.candidate.name}`);
     if (sop?.ranked[0]) guesses.push(`the nearest SOPs lean to ${sop.ranked[0].department.name}${sop.ranked[1] ? ` then ${sop.ranked[1].department.name}` : ''}`);
+    // WFC D-09: the assistant's own guess, last in the list, model pick only.
+    const hinted = resolveAgentHint(opts.agentHint, departments);
+    if (hinted) guesses.push(`the assistant that took the request leaned to ${hinted.name}`);
     const picked = await pickByModel(text, cands, opts.tiebreakSeam ?? {}, { guesses, examples: sop?.examples });
     if (picked) return { pick: picked, observation };
   }
@@ -1241,6 +1280,8 @@ export async function comDispatch(
      * that department's teams. The automatic pick is limited to them.
      */
     department_teams?: string[];
+    /** WFC D-09 — the assistant's department guess; read by the model pick only. */
+    agent_hint?: string | null;
   },
   agents: AgentWithLoad[],
   departments: DepartmentConfig[],
@@ -1327,7 +1368,7 @@ export async function comDispatch(
   if (pickFrom.length === 0) {
     return catchAllAssignment(agents, departments, 'The cleared department has no eligible team', task.source_reference ?? null);
   }
-  const { pick, observation: enginePick } = await pickDepartmentInternal(task, pickFrom, { tiebreakSeam });
+  const { pick, observation: enginePick } = await pickDepartmentInternal(task, pickFrom, { tiebreakSeam, agentHint: task.agent_hint });
   if (observationOut) observationOut.observation = enginePick;
   if (!pick.department) {
     console.log(`[DepartmentRouter] ${pick.note} — routing to General Task catch-all`);
@@ -1492,6 +1533,8 @@ export type RoutingTask = Pick<Task, 'title' | 'priority'> & {
    * cleared `finance-legal` can never land on an unrelated team.
    */
   department_teams?: string[];
+  /** WFC D-09 — the assistant's department guess (ingest `routing_hint`); one more guess for the model pick, never a decision. */
+  agent_hint?: string | null;
   target_agent?: string | null;
   /** B14 — durable task/correlation id for the receipt's source reference. */
   source_reference?: string | null;

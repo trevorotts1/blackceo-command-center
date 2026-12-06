@@ -167,6 +167,13 @@ interface IngestPayload {
   source?: unknown;
   source_ref?: unknown;
   department_slug?: unknown;
+  /**
+   * WFC D-09 — the assistant's own department guess (`mc-route.sh task --hint`).
+   * Only the model pick of the automatic department pick ever sees it, as one more
+   * "may be wrong" guess; it never decides and never skips a step. Ignored when
+   * `department_slug` is given. `ROUTING_AGENT_LEAN=0` switches it off.
+   */
+  routing_hint?: unknown;
   persona?: unknown;
   external_session_id?: unknown;
   idempotency_key?: unknown;
@@ -1052,6 +1059,7 @@ export async function POST(request: NextRequest) {
           // fallback for when routeTask returns null.)
           workspace_id: undefined,
           company_id: ingestCompanyId,
+          agent_hint: typeof body.routing_hint === 'string' ? body.routing_hint.slice(0, 200) : null,
         });
         if (routing) {
           // Override the CEO/default workspace with the resolved department
@@ -1505,6 +1513,7 @@ export async function GET() {
       source: 'string (optional provenance)',
       source_ref: 'string (optional provenance / dedupe fallback)',
       department_slug: 'string (optional; resolves workspace, default CEO)',
+      routing_hint: 'string (optional; WFC D-09 — the assistant\'s department guess; offered to the automatic pick\'s model step as one more "may be wrong" guess, never a decision; ignored when department_slug is set; ROUTING_AGENT_LEAN=0 turns it off)',
       persona: 'string (optional; resolves workspace by name)',
       target_agent: 'string (optional; owner-direct specialist pin — routes straight to the named AI, alias: specialist)',
       external_session_id: 'string (optional provenance)',
