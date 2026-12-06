@@ -248,7 +248,13 @@ test.describe('Create New Task — real UI, real API, real DB', () => {
     await unlockDashboard(page);
 
     await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
 
     await dismissWalkthroughIfPresent(page);
 
@@ -332,7 +338,13 @@ test.describe('Create New Task — Department picker', () => {
     await unlockDashboard(page);
 
     await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
     await dismissWalkthroughIfPresent(page);
 
     const title = `E2E dept-untouched ${Date.now()}`;
@@ -371,7 +383,13 @@ test.describe('Create New Task — Department picker', () => {
     await unlockDashboard(page);
 
     await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
     await dismissWalkthroughIfPresent(page);
 
     // F-18: the picker lists this box's REAL workspaces, so seed one whose slug
@@ -548,7 +566,13 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
 
     // ---- Open the department board, idle (no task of its own submitted) ----
     await page.goto(`/workspace/${workspace.slug}`, { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
     await dismissWalkthroughIfPresent(page);
 
     // ==== PART (b): workspace-scoped board create ===========================
