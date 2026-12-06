@@ -8934,6 +8934,34 @@ export const migrations: Migration[] = [
       console.log('[Migration 184] approval kinds helper nine ready');
     },
   },
+  {
+    id: '185',
+    name: 'backfill_ad_campaign_source',
+    up: (db) => {
+      // F9 (report 2.4 G): ad-campaign cards used to be inserted with no
+      // `tasks.source`, so the board advancers treated each stage card as
+      // ordinary queued work and dispatched it beside the live run. New cards
+      // are stamped 'ad-campaign' at create (ad-campaigns.ts); this backfill
+      // stamps the cards that already exist, identified by the provenance
+      // block every ad card carries as its first description line. Additive
+      // and idempotent: only NULL sources that match are touched, updated_at
+      // is left alone (a stamp must not wake a sweep), and a second run is a
+      // no-op.
+      console.log('[Migration 185] backfill tasks.source for ad-campaign cards...');
+      const cols = (db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('source')) {
+        console.log('[Migration 185] tasks.source absent (pre-089) — nothing to stamp');
+        return;
+      }
+      const res = db
+        .prepare(
+          `UPDATE tasks SET source = 'ad-campaign'
+            WHERE source IS NULL AND description LIKE '[fb-ad-run] stage=%'`,
+        )
+        .run();
+      console.log(`[Migration 185] stamped ${res.changes} ad-campaign card(s)`);
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
