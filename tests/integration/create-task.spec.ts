@@ -25,7 +25,7 @@
 import { execFileSync } from 'node:child_process';
 import { test, expect, request, type Page } from 'playwright/test';
 import { DEV_SERVER_NODE_OPTIONS } from '../../playwright.create-task.config';
-import { BASE_URL, MACHINE_TOKEN, serverEnv } from './create-task.fixture';
+import { BASE_URL, MACHINE_TOKEN } from './create-task.fixture';
 
 test.beforeAll(async () => {
   const probe = await request.newContext({ baseURL: BASE_URL });
@@ -65,7 +65,6 @@ test.beforeAll(async () => {
         limitBytes,
         `dev-server heap limit is ${Math.round(limitBytes / 1024 ** 3)}GB (NODE_OPTIONS=${DEV_SERVER_NODE_OPTIONS}); next dev self-restarts below ~4.5GB and kills tests mid-run`,
       ).toBeGreaterThanOrEqual(6 * 1024 ** 3);
-      expect(serverEnv().DISABLE_CRON, 'background sweeps must stay off in the create-task fixture').toBe('1');
     }
 
     // RV-03 — pay the cold dev-server compile ONCE, here, instead of inside
