@@ -1,3 +1,10 @@
+## [Unreleased] - 2026-12-05 - D-09: the assistant's department guess reaches the model pick (as a hint only)
+
+- `POST /api/tasks/ingest` accepts an optional `routing_hint` (the assistant's department guess). For a bare task (no `department_slug`) it is matched to a real department on the box and offered to the model pick as ONE more "may be wrong" entry in its list of earlier guesses. The decision engine, the 0.9 bar, the nearest-SOP vote, the candidate list and the rank acceptance never read it. A hint that matches no department, matches more than one, or names General Task is dropped; the raw text never reaches the prompt.
+- On by default. `ROUTING_AGENT_LEAN=0` switches it off: the request to the model is then byte-identical to before.
+- Measured offline (169 replay with the recorded model; 169 and 500 held-out sets through the real chain with a fixed stand-in model, `scripts/eval-agent-hint.ts`): accuracy and wrong-pick counts identical with no hint, the right hint and a wrong hint; nothing decided before the model step moved. How a live model reacts to the extra guess is not measured.
+- Tests: D-09 cases in `tests/unit/jev502-department-picker-accuracy.test.ts`, new `tests/unit/wfc-d09-ingest-hint-wiring.test.ts`.
+
 ## [v8.0.2] - 2026-12-05 - Version bump, dual-layout proof, migration-182 wording, engineering persona hints
 
 - chore(version): ONE coherent patch bump to v8.0.2 in all five locations the version-consistency workflow checks — `version`, `package.json`, `package-lock.json` root `version`, `package-lock.json` `packages[""].version`, and this CHANGELOG's top entry — plus the two README current-release prose tokens `scripts/bump-version.sh` rolls. The annotated tag is cut by `auto-tag-on-merge.yml` after merge; a box can now be told apart before and after.
