@@ -1,3 +1,8 @@
+## [v8.0.3] - 2026-12-06 - Auto-tagged: shipped changes merged since v8.0.2
+
+- Merge pull request #886 from trevorotts1/batch/blackceo-command-center/20261206-013026-n1
+- Merge pull request #884 from trevorotts1/batch/blackceo-command-center/20261206-001507-n1
+
 ## [Unreleased] - 2026-12-05 - Live feed: a busy moment no longer loses a task_created (Create-task e2e flake)
 
 - fix(sse): `GET /api/events/stream` cross-process journal poll advanced its cursor past every row, even a row the connection could not take that tick (consumer backed up, e.g. when the journal backlog is flushed to a freshly opened stream). That row was lost for good and the board missed the new card until the next reconnect. The cursor now moves only past rows that were delivered (or deliberately skipped: own-origin, other company); a backed-up row is retried on the next tick, in order. The strike budget still drops a consumer that stays stuck.
