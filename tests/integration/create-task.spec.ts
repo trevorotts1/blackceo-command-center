@@ -146,6 +146,61 @@ async function deleteAgent(page: Page, agentId: string): Promise<void> {
 }
 
 /**
+ * RV-03 — RESET THE WORKFORCE STATE BEFORE EACH TEST.
+ *
+ * The fixture DB is shared by every test (and every --repeat-each iteration /
+ * CI retry), and three of these tests assert ROUTING OUTCOMES:
+ *   • title-only create must persist assigned_agent_id NULL,
+ *   • untouched department picker must persist department NULL,
+ *   • the SSE create must produce a routing event.
+ * Those assertions are only deterministic on the state the product contract
+ * assumes: a fresh box with no workforce. Instead, boot migrations AUTO-SEED
+ * the trio (QC / Research / Devil's Advocate) agents into the default
+ * workspaces, and an earlier test seeds a master agent and a department
+ * workspace — so a "minimal" create really is routed (`da-agent-<ws>`), is
+ * backfilled with a department slug, and the routing proof changes shape.
+ * Verified: 6/20 failed in the CI image with exactly those three causes, all
+ * of them on repeats, never on the first run of a test.
+ *
+ * So: before every test, remove the agents and the department workspaces the
+ * suite itself can leave behind, restoring the "fresh box" state. Uses the real
+ * APIs (bearer for agents, archive-then-delete for workspaces). Best-effort —
+ * cleanup never turns a passing assertion into a red run.
+ */
+async function resetWorkforceState(page: Page): Promise<void> {
+  try {
+    // A same-origin document is required for pageFetchJson().
+    await unlockDashboard(page);
+
+    const agents = await page.request.get('/api/agents', {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+    if (agents.ok()) {
+      const body = (await agents.json()) as { agents?: Array<{ id: string }> } | Array<{ id: string }>;
+      const list = Array.isArray(body) ? body : body.agents ?? [];
+      for (const agent of list) await deleteAgent(page, agent.id);
+    }
+
+    const workspaces = await pageFetchJson<Array<{ id: string; slug: string; name: string }>>(
+      page,
+      '/api/workspaces?includeArchived=true',
+    );
+    for (const workspace of workspaces.body ?? []) {
+      // Only rows this suite creates: the specialty fixture and "E2E Dept …".
+      if (workspace.slug === 'graphics' || /^e2e-dept-/.test(workspace.slug) || /^E2E Dept /.test(workspace.name)) {
+        await deleteWorkspaceWithTasks(page, workspace.id);
+      }
+    }
+  } catch {
+    /* best-effort cleanup */
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  await resetWorkforceState(page);
+});
+
+/**
  * The first-visit product walkthrough ("Kanban walkthrough · 1 of 6") renders
  * as a modal dialog that intercepts pointer events on the board below it.
  * Dismiss it before interacting with the board — a fresh fixture DB/workspace
