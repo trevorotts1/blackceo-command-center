@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E1: plain-message library
+
+- E1 (#893): `src/lib/plain-message.ts` (+ tests in `tests/unit/plain-message.test.ts`).
+
 ## [Unreleased] - 2026-12-06 - DEC6 LINK-C: unified identity in tenant-context
 
 - LINK-C (#894): `src/lib/auth/tenant-context.ts` — one tenant resolution path shared by the API surface; unit tests in `tests/unit/link-c-unified-identity.test.ts`.
