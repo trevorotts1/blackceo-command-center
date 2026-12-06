@@ -5,23 +5,28 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 // STD001: banner stays visible on a standard placeholder (interview is NOT complete); only the copy changes.
-async function bannerState(): Promise<{ complete: boolean; placeholder: boolean }> {
+// DONE-B (DEC6): a FAILED read hides the banner. The old version answered
+// `complete: false` on any error, so a 401/timeout/5xx painted "Your interview
+// is not yet complete" over a client who had finished — the banner lied. Now a
+// failed read is `unknown`, and unknown never shows the banner.
+async function bannerState(): Promise<{ complete: boolean; placeholder: boolean } | null> {
   try {
     const r = await fetch('/api/interview/state', { cache: 'no-store' });
-    if (!r.ok) return { complete: false, placeholder: false };
-    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return null;
+    const d = await r.json().catch(() => null);
+    if (!d || typeof d !== 'object') return null;
     return {
       complete: d.interviewComplete === true || d.buildCompleted === true || d.priorCompletionDeclared === true,
       placeholder: d.standardPlaceholder === true,
     };
-  } catch { return { complete: false, placeholder: false }; }
+  } catch { return null; }
 }
 
 export default function InterviewBypassBanner() {
   const router = useRouter();
   const [visible, setVisible] = useState(false);
   const [placeholder, setPlaceholder] = useState(false);
-  useEffect(() => { let c = false; void (async () => { const s = await bannerState(); if (!c) { setVisible(!s.complete); setPlaceholder(s.placeholder); } })(); return () => { c = true; }; }, []);
+  useEffect(() => { let c = false; void (async () => { const s = await bannerState(); if (!c) { setVisible(s !== null && !s.complete); setPlaceholder(s?.placeholder === true); } })(); return () => { c = true; }; }, []);
   if (!visible) return null;
   return (
     <div role="alert" aria-live="polite" data-walkthrough="interview-bypass-banner"
