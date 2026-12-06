@@ -62,6 +62,20 @@ cd "$REPO_ROOT"
   exit 2
 }
 
+# 0. Act only on the CURRENT tip of the remote branch. Two pushes landing close
+# together start two runs; the older one checked out a sha that a newer run (or
+# a newer bump) already moved past, and bumping it would push a non-fast-forward
+# or, worse, re-bump from a stale base. The newer run owns the work -- every
+# push reaches the tag-vs-version state below, so nothing is skipped by standing
+# down here.
+git fetch --quiet "$REMOTE" main 2>/dev/null || true
+TIP=$(git rev-parse --verify --quiet "refs/remotes/${REMOTE}/main" \
+      || git rev-parse --verify --quiet FETCH_HEAD || true)
+if [ -n "$TIP" ] && [ "$(git rev-parse HEAD)" != "$TIP" ]; then
+  echo "HEAD is not ${REMOTE}/main (a newer push owns this work) -- no bump due."
+  exit 0
+fi
+
 CURRENT_VER=$(head -1 version | tr -d '[:space:]')
 case "$CURRENT_VER" in
   v[0-9]*.[0-9]*.[0-9]*) ;;
