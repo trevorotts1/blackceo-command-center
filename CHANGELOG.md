@@ -1,3 +1,9 @@
+## [v8.0.4] - 2026-12-06 - Auto-tagged: shipped changes merged since v8.0.3
+
+- Merge pull request #892 from trevorotts1/batch/blackceo-command-center/20261206-134511-n1
+- Merge pull request #890 from trevorotts1/batch/blackceo-command-center/20261206-104502-n1
+- Merge pull request #888 from trevorotts1/batch/blackceo-command-center/20261206-101514-n1
+
 ## [Unreleased] - 2026-12-06 - Auto-tag on merge actually tags (pins U1)
 
 - fix(release): `scripts/bump-version.sh` read the CHANGELOG top version through `grep | head -1`, which under pipefail on Linux fails with SIGPIPE and prints a second MISSING line, so `--check` reported DRIFT and the auto-bump never tagged. It now uses `grep -m1`. `auto-bump-if-shipped-changed.sh` keeps creation date as the main tag order with a version tiebreak, and no longer hides `bump-version.sh` output, so a failure says why.
