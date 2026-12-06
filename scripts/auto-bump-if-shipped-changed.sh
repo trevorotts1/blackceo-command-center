@@ -116,7 +116,7 @@ fi
 # 2. The newest release tag reachable from HEAD (creation-date order: this
 # repo's clone history carries a foreign v21-v25 epoch that version-sort ranks
 # above the real v7/v8 line).
-BASE_TAG=$(git for-each-ref --merged HEAD --sort=-creatordate \
+BASE_TAG=$(git for-each-ref --merged HEAD --sort=-v:refname --sort=-creatordate \
              --format='%(refname:short)' refs/tags \
            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
 
@@ -203,7 +203,7 @@ BULLETS=$(git log -n 50 --first-parent --format='- %s' $RANGE || true)
 mv CHANGELOG.md.bump CHANGELOG.md
 
 # 8. Roll every version location + both README tokens.
-bash "$REPO_ROOT/scripts/bump-version.sh" "$NEXT" >/dev/null
+bash "$REPO_ROOT/scripts/bump-version.sh" "$NEXT"
 
 # 9. The guards CI would run on this commit, run here instead (a GITHUB_TOKEN
 # push starts no workflows), so an untruthful bump never reaches main.
