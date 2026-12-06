@@ -165,10 +165,12 @@ export default defineConfig({
     //
     // Next's switch is `experimental.devMemoryThresholdRestart: false` in
     // next.config.mjs; this suite does not own that file, so instead give the
-    // dev server a HIGHER ceiling: the restart fires at 80% of the V8 heap
-    // limit, and the measured trigger was ~3.5 GB used, so a 6 GB old-space
-    // limit moves the trip point above anything this suite reaches. (Verified
-    // NOT to use a small limit: 3 GB lowered the trip point and made it worse.)
+    // dev server a HIGHER ceiling (DEV_SERVER_NODE_OPTIONS, 8192 MB). The
+    // restart fires at 80% of the V8 heap limit; the measured trigger was
+    // ~3.5 GB used under Node's default ~4.1 GiB limit, so an 8192 MB ceiling
+    // puts the trip point at ~6.5 GiB — above the ~4.4 GB peak this suite
+    // reaches. (Verified NOT to use a small limit: 3072 lowered the trip point
+    // to ~2.4 GB and made it fail sooner.)
     command: 'npm run dev',
     url: `${BASE_URL}/api/health`,
     env: {
