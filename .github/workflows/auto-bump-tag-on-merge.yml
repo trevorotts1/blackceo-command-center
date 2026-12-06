@@ -1,0 +1,83 @@
+name: Auto-bump + tag on merge to main
+
+# Every merge to main that changes SHIPPED code must end up tagged.
+#
+# WHY THIS EXISTS (measured 2026-12-06)
+# -------------------------------------
+# auto-tag-on-merge.yml tags only when /version changed in the push. Six merges
+# landed on main after v8.0.2 (2026-12-05) with no version bump, so all six
+# shipped untagged -- and the fleet installs Command Center BY TAG. The measured
+# cost of that gap: Onboarding cc-compat.json pinned v7.6.128 while CC main was
+# 158 commits ahead of that tag. The tag was never missing by accident; it was
+# missing because nothing created one when the change was not a release.
+#
+# THIS WORKFLOW closes that: on every push to main it diffs what landed, and if
+# a shipped file changed with no version bump it bumps the patch version, rolls
+# every version location, runs the same guards CI runs, pushes the bump commit
+# to main and tags it -- all in this one run, because a push made with
+# GITHUB_TOKEN starts no workflows, so an auto-tag-on-merge handoff could never
+# happen.
+#
+# It does nothing when: a tag already points at HEAD (the version-carrying path
+# already cut it), the change is docs/tests/CI only, or the change is version
+# bookkeeping only (which is this workflow's own bump commit -- the guard that
+# stops it bumping itself forever).
+#
+# Security note: push to main only (never pull_request, never a fork), consumes
+# only repo file content + git metadata plus the `before` sha from the event,
+# and its one write action is fully delegated to scripts/push-version-tag.sh,
+# which independently refuses to publish a tag whose target is not an ancestor
+# of origin/main and refuses to move an already-published tag.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report what would be bumped; write and push nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-bump-tag-on-merge
+  cancel-in-progress: false
+
+jobs:
+  auto-bump:
+    name: Bump the patch version + tag if shipped code merged without one
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout full history + tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # Push back with the workflow token; the default token is read-only
+          # in this repo, so `permissions: contents: write` above grants it.
+          persist-credentials: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set git identity for the bump commit + tag
+        run: |
+          git config user.name "Trevor Otts"
+          git config user.email "trevor@blackceo.com"
+
+      - name: Bump the patch version + tag if shipped code merged without one
+        env:
+          # The sha main pointed at before this push. Empty on the very first
+          # push to a branch; the script falls back to HEAD^1 then.
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          ARGS=(--remote origin)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
+             && [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          bash scripts/auto-bump-if-shipped-changed.sh "${ARGS[@]}"
