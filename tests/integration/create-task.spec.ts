@@ -52,12 +52,13 @@ test.beforeAll(async () => {
       // `node` from PATH (the same node `npm run dev` resolves), printing the
       // numeric heap limit with no other output. process.execPath inside a
       // Playwright worker is not a plain node, which silently yielded NaN.
+      // Minimal, explicit env: inheriting the worker's env has proven unreliable
+      // here, and the ONLY variable this check is about is NODE_OPTIONS.
       const limitBytes = Number(
-        execFileSync(
-          'node',
-          ['-p', 'require("v8").getHeapStatistics().heap_size_limit'],
-          { env: { ...process.env, NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS }, encoding: 'utf-8' },
-        ).trim(),
+        execFileSync('node', ['-p', 'require("v8").getHeapStatistics().heap_size_limit'], {
+          env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS },
+          encoding: 'utf-8',
+        }).trim(),
       );
       expect(Number.isFinite(limitBytes), `could not read the heap limit (got ${limitBytes})`).toBe(true);
       expect(
