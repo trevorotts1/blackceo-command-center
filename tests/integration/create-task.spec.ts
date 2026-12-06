@@ -22,14 +22,46 @@
  * the second `test.describe` block below.
  */
 
+import { execFileSync } from 'node:child_process';
 import { test, expect, request, type Page } from 'playwright/test';
-import { BASE_URL, MACHINE_TOKEN } from './create-task.fixture';
+import { DEV_SERVER_NODE_OPTIONS } from '../../playwright.create-task.config';
+import { BASE_URL, MACHINE_TOKEN, serverEnv } from './create-task.fixture';
 
 test.beforeAll(async () => {
   const probe = await request.newContext({ baseURL: BASE_URL });
   try {
     const res = await probe.get('/api/health', { timeout: 10_000 });
     expect(res.ok(), `dev server not reachable at ${BASE_URL}/api/health`).toBeTruthy();
+
+    // RV-03 REGRESSION LOCK for the flake this suite exists to kill.
+    //
+    // Root cause, reproduced in the CI image: `next dev` self-restarts when
+    // used heap passes 80% of the V8 heap limit ("Server is approaching the
+    // used memory threshold, restarting..."); the test running at that moment
+    // fails with ERR_CONNECTION_REFUSED and the NEXT one passes against the
+    // restarted server — the "failed twice, passed on the third try" shape.
+    // playwright.create-task.config.ts raises that ceiling via NODE_OPTIONS on
+    // the webServer it spawns. Drop that line and the flake is back, so it is
+    // checked here rather than trusted.
+    //
+    // Real check, not trust: spawn Node with the EXACT NODE_OPTIONS the config
+    // gives the dev server and assert the heap limit it actually yields. If the
+    // config ever drops or lowers the ceiling, this fails here instead of
+    // turning into the old intermittent ERR_CONNECTION_REFUSED.
+    {
+      const limitBytes = Number(
+        execFileSync(
+          process.execPath,
+          ['-e', 'console.log(require("v8").getHeapStatistics().heap_size_limit)'],
+          { env: { ...process.env, NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS }, encoding: 'utf-8' },
+        ).trim(),
+      );
+      expect(
+        limitBytes,
+        `dev-server heap limit is ${Math.round(limitBytes / 1024 ** 3)}GB (NODE_OPTIONS=${DEV_SERVER_NODE_OPTIONS}); next dev self-restarts below ~4.5GB and kills tests mid-run`,
+      ).toBeGreaterThanOrEqual(6 * 1024 ** 3);
+      expect(serverEnv().DISABLE_CRON, 'background sweeps must stay off in the create-task fixture').toBe('1');
+    }
 
     // RV-03 — pay the cold dev-server compile ONCE, here, instead of inside
     // whichever test happens to run first.

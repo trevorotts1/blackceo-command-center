@@ -46,6 +46,23 @@ fs.mkdirSync(E2E_OUT_DIR, { recursive: true });
 const OUTPUT_DIR = './test-results/create-task-browser';
 
 /**
+ * RV-03: the heap ceiling the fixture dev server must run with.
+ *
+ * `next dev` restarts itself when used heap passes 80% of the V8 heap limit
+ * (node_modules/next/dist/server/lib/utils.js getMemoryRestartStats), which
+ * kills the server mid-test. Measured on this app: used heap reaches ~4.4 GB
+ * during a full run and the restart fired at ~3.5 GB (80% of Node's default
+ * ~4.1 GiB limit), so the ceiling is set to 8192 MB — an ~6.5 GiB limit whose
+ * 80% trip point is ~5.2 GiB, comfortably above the observed peak. A LOWER
+ * value is worse (it lowers the trip point); verified 3072 makes it fail
+ * sooner.
+ *
+ * Exported so the spec can check the real effect of this exact string
+ * (getHeapStatistics().heap_size_limit) instead of trusting it.
+ */
+export const DEV_SERVER_NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=8192`.trim();
+
+/**
  * RV-03: pre-mint the interview gate cookie instead of racing hydration for it.
  *
  * `unlockDashboard()` in the spec used to re-navigate to /interview on every
@@ -165,7 +182,7 @@ export default defineConfig({
       // suite proves the CREATE path; it never intends to observe background
       // advancement. Instrumentation honours this flag before registering cron.
       DISABLE_CRON: '1',
-      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=6144`.trim(),
+      NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS,
     },
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
