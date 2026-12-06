@@ -72,6 +72,18 @@ import type { Task } from '@/lib/types';
 
 export type AdCardStatus = 'backlog' | 'in_progress' | 'review' | 'blocked' | 'done';
 
+/**
+ * F9 (report 2.4 G) — EVERY card this producer creates carries its own
+ * `tasks.source`. Ad cards are inserted straight into Backlog, unassigned, and
+ * used to carry no source at all, so every board advancer selected them like
+ * ordinary queued work: the intake sweep routed each stage card and dispatched
+ * it as a SECOND executor beside the live Skill 75/48 run, with its own
+ * audience-confirm hold, review-evidence gate and owner-question reminders.
+ * The value joins ENGINE_OWNED_SOURCES below, so the sweeps exclude these cards
+ * in their SELECTs and the dispatcher's GUARD 4d refuses them on a direct call.
+ */
+export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
+
 export interface AdStageInput {
   slug: string;
   title?: string;
@@ -644,8 +656,8 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
     //    return to the recorded requester conversation.
     for (const card of cardsToInsert) {
       run(
-        `INSERT INTO tasks (id, title, description, status, priority, assigned_agent_id, created_by_agent_id, workspace_id, business_id, department, campaign_id, stage_slug, requester_channel, requester_chat_id, requester_session_key, created_at, updated_at)
-         VALUES (?, ?, ?, 'backlog', 'medium', NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, title, description, status, priority, assigned_agent_id, created_by_agent_id, workspace_id, business_id, department, campaign_id, stage_slug, requester_channel, requester_chat_id, requester_session_key, source, created_at, updated_at)
+         VALUES (?, ?, ?, 'backlog', 'medium', NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           card.id,
           card.title,
@@ -659,6 +671,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
           requesterChannel,
           requesterChatId,
           requesterSessionKey,
+          AD_CAMPAIGN_SOURCE,
           now,
           now,
         ],
