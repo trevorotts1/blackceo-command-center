@@ -45,6 +45,10 @@ export type RequestStatus = 'pending' | 'approved' | 'changes_requested' | 'expi
 
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_TTL_MS = 30 * 24 * 3600 * 1000;
+/** E11: a pending approval older than this gets one reminder, once a day. */
+export const APPROVAL_REMINDER_AFTER_MS = 24 * 3600 * 1000;
+/** E11: three reminders at most, then the expiry notice is the last word. */
+export const MAX_APPROVAL_REMINDERS = 3;
 const ALLOWED_FIELDS = new Set([
   'kind', 'location_id', 'action', 'object_key', 'plan_sha256', 'title', 'summary',
   'preview', 'requested_by', 'expires_at', 'valid_until', 'cap_minor', 'currency',
@@ -103,6 +107,24 @@ export interface ApprovalRequest {
 export type ApproveChannel = 'command_center' | 'telegram' | 'chat_app';
 export const APPROVE_BY: ApproveChannel[] = ['command_center', 'telegram', 'chat_app'];
 export const shortCodeOf = (requestId: string): string => requestId.slice(0, 6);
+
+/**
+ * E11: the reminder and the expiry notice, built from the request's own title,
+ * summary and code — the same words the client already read, never new ones.
+ * Pure: one string in, no IO, so the notices cannot drift from the request.
+ */
+export function composeApprovalReminder(r: Pick<ApprovalRequest, 'title' | 'summary' | 'short_code'>): string {
+  const summary = r.summary.trim();
+  return [
+    `Still waiting on you: ${r.title.trim()}.`,
+    summary ? summary : null,
+    `Reply YES with code ${r.short_code} to approve, or reply with code ${r.short_code} and say what to change.`,
+  ].filter((x): x is string => !!x).join('\n\n');
+}
+
+export function composeApprovalExpired(r: Pick<ApprovalRequest, 'title' | 'short_code'>): string {
+  return `"${r.title.trim()}" (code ${r.short_code}) timed out after seven days, so I put it away. Nothing was sent or paid. Ask me to raise it again when you want it.`;
+}
 
 export interface Row {
   request_id: string; tenant_id: string; kind: RequestKind; location_id: string; action: string;
