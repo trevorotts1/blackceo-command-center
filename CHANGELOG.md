@@ -1,3 +1,8 @@
+## [Unreleased] - 2026-12-05 - Live feed: a busy moment no longer loses a task_created (Create-task e2e flake)
+
+- fix(sse): `GET /api/events/stream` cross-process journal poll advanced its cursor past every row, even a row the connection could not take that tick (consumer backed up, e.g. when the journal backlog is flushed to a freshly opened stream). That row was lost for good and the board missed the new card until the next reconnect. The cursor now moves only past rows that were delivered (or deliberately skipped: own-origin, other company); a backed-up row is retried on the next tick, in order. The strike budget still drops a consumer that stays stuck.
+- Root cause of the `Create-task e2e (Playwright)` failures on main (runs 47569740497, 47587593644): in the dev server the tasks route and the stream route load separate copies of the broadcaster, so the new card travels by the journal poll, whose backlog burst hit the backed-up window and was dropped. Not caused by D-09 (#883). Test assertions unchanged; locally 0 of 5 runs fail after the fix (about 3 of 5 failed before).
+
 ## [Unreleased] - 2026-12-05 - D-09: the assistant's department guess reaches the model pick (as a hint only)
 
 - `POST /api/tasks/ingest` accepts an optional `routing_hint` (the assistant's department guess). For a bare task (no `department_slug`) it is matched to a real department on the box and offered to the model pick as ONE more "may be wrong" entry in its list of earlier guesses. The decision engine, the 0.9 bar, the nearest-SOP vote, the candidate list and the rank acceptance never read it. A hint that matches no department, matches more than one, or names General Task is dropped; the raw text never reaches the prompt.
