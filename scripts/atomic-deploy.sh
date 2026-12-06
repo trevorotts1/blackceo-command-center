@@ -533,7 +533,14 @@ _ccbi_archive_transaction_receipt() {
   local outcome="$1"
   [[ -f "$TRANSACTION_RECEIPT" ]] || return 0
   local archive="${APP_DIR}/.atomic-deploy-transaction.reconciled.$(date +%Y%m%d-%H%M%S).$$"
-  mv "$TRANSACTION_RECEIPT" "$archive" || return 1
+  # A receipt that vanished between the -f test and the mv was already archived
+  # or removed by a concurrent cleanup: that is the desired end state, not a
+  # second failure to print over the real error (mv's own message is silenced
+  # only when the receipt is genuinely gone).
+  if ! mv "$TRANSACTION_RECEIPT" "$archive" 2>/dev/null; then
+    [[ -e "$TRANSACTION_RECEIPT" ]] || return 0
+    mv "$TRANSACTION_RECEIPT" "$archive" || return 1
+  fi
   _log "  Transaction receipt archived (${outcome}): ${archive}"
   return 0
 }
