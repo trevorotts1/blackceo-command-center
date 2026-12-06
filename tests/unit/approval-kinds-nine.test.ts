@@ -59,13 +59,17 @@ test('each of the nine kinds registers a request and gets 201', () => {
 
 test('the approval_requests table accepts all nine kinds after the new migration', () => {
   const db = new Database(':memory:');
-  // Build the table exactly as it stands at migration 181 (the unit's stated
-  // starting point), then run only the later migrations on top of it.
+  // Build both tables exactly as they stand at migration 181 (the unit's stated
+  // starting point); on a real box 177 and 179 always precede 184.
+  migrations.find((m) => m.id === '177')!.up(db);
   migrations.find((m) => m.id === '179')!.up(db);
   migrations.find((m) => m.id === '181')!.up(db);
   const at181 = (db.prepare("SELECT sql FROM sqlite_master WHERE name='approval_requests'").get() as { sql: string }).sql;
   assert.ok(!at181.includes("'stub_render'"), 'a database at 181 must not yet know the six new kinds');
-  for (const m of migrations.filter((x) => Number(x.id) > 181)) m.up(db);
+  const mig = migrations.find((m) => m.name === 'approval_kinds_helper_nine');
+  assert.ok(mig, 'this suite assumes migration approval_kinds_helper_nine exists');
+  mig.up(db);
+  assert.doesNotThrow(() => mig.up(db), 'a re-run must be a no-op');
   db.prepare(`INSERT INTO approval_requests (request_id, tenant_id, kind, location_id, action, object_key,
     plan_sha256, title, summary, requested_by, expires_at, created_at)
     VALUES ('keep-me','t','publish','l','a','o',?,'T','S','agent','2099-01-01','2026-01-01')`).run(PLAN);
@@ -75,7 +79,7 @@ test('the approval_requests table accepts all nine kinds after the new migration
       VALUES (?, 't', ?, 'l', 'a', 'o', ?, 'T', 'S', 'agent', '2099-01-01', '2026-01-01')`)
       .run(`r-${i}`, kind, PLAN), `table refused kind ${kind}`);
   });
-  assert.doesNotThrow(() => db.prepare(`INSERT INTO approval_requests (request_id, tenant_id, kind,
+  assert.throws(() => db.prepare(`INSERT INTO approval_requests (request_id, tenant_id, kind,
     location_id, action, object_key, plan_sha256, title, summary, requested_by, expires_at, created_at)
     VALUES ('bad','t','bogus','l','a','o',?,'T','S','agent','2099-01-01','2026-01-01')`).run(PLAN),
     'still must refuse an unknown kind');
@@ -83,16 +87,23 @@ test('the approval_requests table accepts all nine kinds after the new migration
   db.close();
 });
 
-test('launch_approvals accepts all nine kinds after the new migration', () => {
+test('launch_approvals accepts all nine kinds after the new migration, guards intact', () => {
   const db = new Database(':memory:');
   migrations.find((m) => m.id === '177')!.up(db);
-  for (const m of migrations.filter((x) => Number(x.id) > 177 && Number(x.id) < 179)) m.up(db);
-  for (const m of migrations.filter((x) => Number(x.id) > 181)) m.up(db);
+  migrations.find((m) => m.id === '179')!.up(db);
+  const at177 = (db.prepare("SELECT sql FROM sqlite_master WHERE name='launch_approvals'").get() as { sql: string }).sql;
+  assert.ok(!at177.includes("'qc_session'"), 'a database at 177 must not yet know qc_session');
+  const mig = migrations.find((m) => m.name === 'approval_kinds_helper_nine');
+  assert.ok(mig, 'this suite assumes migration approval_kinds_helper_nine exists');
+  mig.up(db);
   HELPER_KINDS.forEach((kind, i) => {
     assert.doesNotThrow(() => db.prepare(`INSERT INTO launch_approvals (approval_id, tenant_id,
       client_identity_ref, kind, plan_hash, scope, expires_at, source_message_ref, created_at)
       VALUES (?, 't', 'owner@client.test', ?, ?, '{}', '2099-01-01', ?, '2026-01-01')`)
       .run(`a-${i}`, kind, PLAN, `m-${i}`), `launch_approvals refused kind ${kind}`);
   });
+  // The no-delete and revoke-only guards survive the rebuild.
+  assert.throws(() => db.prepare("DELETE FROM launch_approvals WHERE approval_id='a-0'").run(), /never deleted/);
+  assert.throws(() => db.prepare("UPDATE launch_approvals SET scope='{\"x\":1}' WHERE approval_id='a-0'").run(), /immutable except revoke/);
   db.close();
 });
