@@ -83,6 +83,7 @@ import { autoRouteTask } from '@/lib/routing/auto-route';
 import { notifyOwner, notifySystem, resolveWorkspaceBase } from '@/lib/notify';
 import { QC_MAX_REROUTES } from '@/lib/qc-cap';
 import { notifyOwnerDone } from '@/lib/owner-reports';
+import { openOwnerQuestion, pushOwnerQuestion } from '@/lib/owner-questions';
 import { transition, TransitionError, type LifecycleState } from '@/lib/task-lifecycle';
 import { requiresRegisteredCertificate, requiresRegisteredProof } from '@/lib/presentations-cert-gate';
 import { bootstrapProofForPass } from '@/lib/presentation-proof-registry';
@@ -360,6 +361,20 @@ export function qcCapAlertMessage(p: { taskTitle: string } & Omit<QCCapAlert, 's
   ].join('\n');
 }
 
+/**
+ * The recommendation the store attaches to the QC-stop notice (E4 / A12).
+ *
+ * The store refuses a blank recommendation, and every question must tell the
+ * client what the house advises. The house advice for a QC stop is always the
+ * same: let the work go back for one more try rather than ship it wrong.
+ */
+export function capAlertRecommendation(taskTitle: string): string {
+  const t = (taskTitle ?? '').trim().slice(0, 80);
+  return t
+    ? `I recommend: let "${t}" go back for one more quality pass. Reply YES and I will restart it right away.`
+    : 'I recommend: let the work go back for one more quality pass. Reply YES and I will restart it right away.';
+}
+
 /** The gaps the DURABLE verdict recorded for this card (migration 160).
  *
  * The owner alert quotes what the database will still say tomorrow, not a
@@ -622,16 +637,27 @@ export async function blockTaskForQC(p: BlockTaskForQCParams): Promise<boolean> 
           ...capAlert,
           gaps: storedVerdictGaps(p.taskId) ?? capAlert.gaps,
         });
+        // E4 / A12: the notice that says "reply here to unblock it" must carry a
+        // CODE and have a record behind it. When the caller injected a sender
+        // (a test), send exactly as before — no DB question is opened for a
+        // fixture. Otherwise the message goes through the question store, which
+        // owns the one push, the code, E3's fan-out and the 24-hour reminder
+        // policy; the store's message IS the notice, so nothing is sent twice.
         let delivered = false;
-        try {
-          delivered = (capAlert.send ?? notifyOwner)(message);
-        } catch (notifyErr) {
-          console.error('[blockTaskForQC] BLOCKED owner notify error (non-fatal):', (notifyErr as Error).message);
+        if (capAlert.send) {
+          try { delivered = capAlert.send(message); } catch { delivered = false; }
+        } else {
+          const notice = openOwnerQuestion({
+            taskId: p.taskId,
+            kind: 'owner_block',
+            question: message,
+            recommendation: capAlertRecommendation(p.taskTitle),
+          });
+          delivered = notice.ok && pushOwnerQuestion(notice.row.id).status === 'pushed';
         }
-        // Stamped on an UNDELIVERED alert too: notifyOwner already escalates an
-        // undeliverable owner message to the operator lane (MSG-07), so retrying
-        // it on the next at-cap block would only repeat a failure that has
-        // already been reported.
+        // Stamped on an UNDELIVERED alert too: the store already escalates an
+        // undeliverable owner message to the operator lane, so retrying it on
+        // the next at-cap block would only repeat a failure already reported.
         recordCapAlert(p.taskId, capAlert.attempts, message, delivered);
       }
     } else {
@@ -5835,31 +5861,54 @@ export function isOwnerTask(description: string | null | undefined): boolean {
 }
 
 /**
- * Emit the owner-approval event.
+ * Emit the owner-approval event (A13 / E4).
  *
  * §4: when source=owner AND artifact passes criteria, the terminal step is
- * "deliver to owner for approval" via Telegram with approve/redo buttons —
- * NOT autonomous gating.
+ * "deliver to owner for approval" via Telegram — NOT autonomous gating.
  *
- * This function writes:
- *   1. A `qc_owner_approval_pending` event (board-visible, picked up by the
- *      OpenClaw Telegram bridge).
- *   2. A clear TODO seam comment for the Telegram plumbing.
+ * E4: the notice is a QUESTION, not a web request. It opens the card's
+ * `owner_block` question and pushes it once through the store, so the client
+ * reads a code and can answer YES in chat (owner-questions applies it), instead
+ * of reading `PATCH <address> {"status":"done"}` — a web request, not a human
+ * action. The board event keeps the audit trail and carries the code too.
  *
- * The actual Telegram send is handled by the OpenClaw gateway when it observes
- * the `qc_owner_approval_pending` event type. If the gateway is not available,
- * the event stays in the DB and the operator sees it in the Live Feed.
+ * The store's `owner_block` answer resumes a BLOCKED card. This path leaves the
+ * card in `review` (decision: owner decides), so the answer is applied to the
+ * record and the card still leaves review by the board's own approve/redo door.
+ * Wiring the answer straight to review→done is E5's `stop-card`/route work.
  */
 export function emitOwnerApprovalPending(
   taskId: string,
   taskTitle: string,
   artifactPath: string | null | undefined,
-  missionControlUrl: string,
+  // Kept in the signature: every caller passes it, and a later lane may put the
+  // board link in the notice. E4's notice carries no web address on purpose.
+  _missionControlUrl: string,
 ): void {
   const now = new Date().toISOString();
 
-  const approveUrl = `${missionControlUrl}/api/tasks/${taskId}`;
-  const artifactNote = artifactPath ? `\nArtifact: ${artifactPath}` : '';
+  const artifactNote = artifactPath ? ` The file is called "${path.basename(artifactPath)}".` : '';
+  const question =
+    `"${taskTitle.trim()}" passed our quality check and is ready for you to look at.${artifactNote} ` +
+    `Nothing further goes out until you say yes.`;
+  const recommendation =
+    `I recommend: approve it as it stands. Reply YES and I will mark "${taskTitle.trim()}" done. ` +
+    `If you want changes instead, say what to change in your own words.`;
+
+  // The one record: an owner question. `openOwnerQuestion` refuses a blank
+  // recommendation and an operator/archived card; a refusal falls through to
+  // the plain notice below rather than going silent.
+  let code: string | null = null;
+  try {
+    const opened = openOwnerQuestion({ taskId, kind: 'owner_block', question, recommendation });
+    if (opened.ok) {
+      code = opened.row.short_code;
+      pushOwnerQuestion(opened.row.id);
+    }
+  } catch (err) {
+    console.error('[QCScorer] owner-approval question failed (non-fatal):', (err as Error).message);
+  }
+  const codeLine = code ? ` (ref ${code})` : '';
 
   run(
     `INSERT INTO events (id, type, task_id, message, created_at)
@@ -5868,7 +5917,7 @@ export function emitOwnerApprovalPending(
       uuidv4(),
       'qc_owner_approval_pending',
       taskId,
-      `[QC-OWNER-APPROVAL] Task "${taskTitle}" passed artifact criteria and is awaiting owner approval.${artifactNote}\nApprove: PATCH ${approveUrl} {"status":"done"}\nRedo: PATCH ${approveUrl} {"status":"in_progress"}`,
+      `[QC-OWNER-APPROVAL] Task "${taskTitle}" passed artifact criteria and is awaiting owner approval.${artifactNote}${codeLine}`,
       now,
     ],
   );
@@ -5881,22 +5930,24 @@ export function emitOwnerApprovalPending(
       uuidv4(),
       'task_status_changed',
       taskId,
-      `[QC-OWNER-APPROVAL] "${taskTitle}" criteria passed — pending owner approval via Telegram`,
+      `[QC-OWNER-APPROVAL] "${taskTitle}" criteria passed — awaiting the owner's yes${codeLine}`,
       now,
     ],
   );
 
   // ── OWNER NOTIFICATION (OWNER-APPROVAL PENDING) ───────────────────────
-  // Guaranteed board-side send: replaces the old TODO(telegram) seam.
-  // The event above remains in the DB as the audit trail; this call is the
-  // actual push.  Failure is logged and NEVER blocks the board transition.
-  try {
-    const artifactLine = artifactPath ? `\nArtifact ready: ${artifactPath}` : '';
-    notifyOwner(
-      `👀 Review needed: "${taskTitle}" passed QC criteria and is waiting for your approval.${artifactLine}\n\nApprove: PATCH ${approveUrl} {"status":"done"}\nRedo: PATCH ${approveUrl} {"status":"in_progress"}`,
-    );
-  } catch (notifyErr) {
-    console.error('[QCScorer] owner-approval notify error (non-fatal):', (notifyErr as Error).message);
+  // The store push above IS the notice. Only when the store refused (operator
+  // card, archived card, no table) does the plain owner send run, so the client
+  // still hears once — never twice. Neither branch carries a web request.
+  if (!code) {
+    try {
+      notifyOwner(
+        `👀 Review needed: "${taskTitle}" passed our quality check and is waiting for your yes.${artifactNote} ` +
+        `Reply YES to approve it, or tell me what to change.`,
+      );
+    } catch (notifyErr) {
+      console.error('[QCScorer] owner-approval notify error (non-fatal):', (notifyErr as Error).message);
+    }
   }
   // ── End OWNER NOTIFICATION (OWNER-APPROVAL PENDING) ──────────────────
 }
