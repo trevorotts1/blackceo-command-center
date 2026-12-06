@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 LINK-E: interview-ready form wiring
+
+- LINK-E (#895): `src/app/api/auth/interview-ready/route.ts` + `src/lib/interview/invitation.ts` — interview-ready form wiring; unit tests in `tests/unit/link-e-form-ready.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E1: plain-message library
 
 - E1 (#893): `src/lib/plain-message.ts` (+ tests in `tests/unit/plain-message.test.ts`).
