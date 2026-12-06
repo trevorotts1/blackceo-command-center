@@ -36,29 +36,90 @@ test.beforeAll(async () => {
 });
 
 /**
- * Fire the sanctioned interview-gate cookie setter (root layout's
- * InterviewGateSync shim reads the fixture's pre-seeded
- * interviewComplete:true build-state and mints the signed cookie). Mirrors
- * the poll used in interview-lock.spec.ts's UNLOCK test — the setter is
- * fire-and-forget, so we reload an exempt page until the app itself confirms.
+ * RV-03 — DASHBOARD UNLOCK WITHOUT RACING HYDRATION.
+ *
+ * The old helper re-navigated to /interview on EVERY poll iteration and waited
+ * for that page's InterviewGateSync shim to complete a fire-and-forget server
+ * action. Each navigation aborts the previous page's in-flight hydration, so on
+ * a cold `next dev` (the create-task suite spawns one every run; /interview
+ * compiled in 17-20s in CI) the action frequently never landed, the signed
+ * `mc_interview_complete` cookie was never minted, and /tasks/all stayed 302
+ * for the whole 30s poll — the exact CI failure "Received: 302".
+ *
+ * The gate cookie is now pre-signed in playwright.create-task.config.ts (same
+ * HMAC the middleware verifies), so this only has to wait for the server to
+ * admit the session. No re-navigation loop.
  */
 async function unlockDashboard(page: Page): Promise<void> {
   await expect
     .poll(
       async () => {
-        const resp = await page.goto('/interview', { waitUntil: 'domcontentloaded' });
-        void resp;
-        // /tasks/all resolves 200 (not a 302 → /interview) once the cookie is set.
+        // A same-origin document must exist before relative navigations/fetches;
+        // /interview is gate-exempt so this never redirects, and it is compiled
+        // once for the whole suite.
+        await page.goto('/interview', { waitUntil: 'domcontentloaded' });
+        // /tasks/all resolves 200 (not a 302 → /interview) once the gate cookie
+        // is present and valid. A COLD dev server has to compile the route on
+        // its first hit (measured 6-10s in CI); the poll interval below
+        // deliberately backs off so a slow first compile is waited out rather
+        // than re-requested every 500ms.
         const check = await page.request.get('/tasks/all', { maxRedirects: 0 });
         return check.status();
       },
       {
-        timeout: 30_000,
-        intervals: [500, 1_000, 2_000, 3_000],
-        message: 'dashboard never unlocked (interview gate cookie was never minted complete)',
+        timeout: 60_000,
+        intervals: [1_000, 2_000, 5_000],
+        message: 'dashboard never unlocked (interview gate cookie was never accepted)',
       },
     )
     .toBe(200);
+}
+
+/**
+ * RV-03 — PER-TEST STATE CLEANUP.
+ *
+ * The fixture is ONE SQLite database for the whole run, and --repeat-each (and
+ * CI retries) re-execute every test against it. Two tests in this file CREATE
+ * ROWS that change what later iterations observe:
+ *   • the specialty test creates a `graphics` workspace, and the second run's
+ *     create then 400s ("A workspace with this name already exists");
+ *   • the workspace/SSE test seeds a master agent, and later runs' title-only
+ *     create is auto-routed to it, so `assigned_agent_id` is no longer NULL —
+ *     the assertion that the default payload persists null.
+ * Both are artefacts of sharing one DB, not product regressions: the product
+ * contract is "a fresh box, one create". Cleaning up after each test restores
+ * that contract for every iteration instead of letting repeats inherit state.
+ *
+ * Deletes go through the REAL API (so the archive-before-delete guards are
+ * honoured): archive the tasks that reference the row, delete them, then delete
+ * the row itself. Best-effort — a failed cleanup must never turn a passing
+ * assertion into a red run.
+ */
+async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promise<void> {
+  try {
+    const tasks = await pageFetchJson<Array<{ id: string }>>(
+      page,
+      `/api/tasks?workspace_id=${encodeURIComponent(workspaceId)}&includeArchived=true`,
+    );
+    for (const task of tasks.body ?? []) {
+      await pageFetchJson(page, `/api/tasks/${task.id}/archive`, { method: 'POST' });
+      await pageFetchJson(page, `/api/tasks/${task.id}`, { method: 'DELETE' });
+    }
+    await pageFetchJson(page, `/api/workspaces/${workspaceId}/archive`, { method: 'POST' });
+    await pageFetchJson(page, `/api/workspaces/${workspaceId}`, { method: 'DELETE' });
+  } catch {
+    /* best-effort cleanup */
+  }
+}
+
+async function deleteAgent(page: Page, agentId: string): Promise<void> {
+  try {
+    await page.request.delete(`/api/agents/${agentId}`, {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+  } catch {
+    /* best-effort cleanup */
+  }
 }
 
 /**
@@ -219,13 +280,28 @@ test.describe('Create New Task — Department picker', () => {
     // IS a specialty of the ten departments ("graphics" -> Creative & Media).
     // Created before the modal mounts, since the picker reads /api/workspaces
     // once on mount.
+    //
+    // RV-03: the previous iteration (--repeat-each / a CI retry) may have left
+    // its `graphics` workspace behind — reuse it instead of 400ing on the
+    // duplicate name, and delete whatever this test created below.
     const specialty = 'graphics';
-    const wsRes = await pageFetchJson<{ slug: string }>(page, '/api/workspaces', {
-      method: 'POST',
-      body: { name: 'Graphics' },
-    });
-    expect(wsRes.ok, `POST /api/workspaces -> ${wsRes.status}`).toBeTruthy();
-    expect(wsRes.body.slug).toBe(specialty);
+    const workspacesBefore = await pageFetchJson<Array<{ id: string; slug: string }>>(
+      page,
+      '/api/workspaces',
+    );
+    const existingGraphics = (workspacesBefore.body ?? []).find((w) => w.slug === specialty);
+    let createdWorkspaceId: string | null = null;
+    if (existingGraphics) {
+      createdWorkspaceId = null;
+    } else {
+      const wsRes = await pageFetchJson<{ id: string; slug: string }>(page, '/api/workspaces', {
+        method: 'POST',
+        body: { name: 'Graphics' },
+      });
+      expect(wsRes.ok, `POST /api/workspaces -> ${wsRes.status}`).toBeTruthy();
+      expect(wsRes.body.slug).toBe(specialty);
+      createdWorkspaceId = wsRes.body.id;
+    }
 
     const title = `E2E dept-specialty ${Date.now()}`;
     await page.locator('[data-walkthrough="new-task"]').click();
@@ -258,6 +334,9 @@ test.describe('Create New Task — Department picker', () => {
       created?.department,
       'the chosen specialty must be stored verbatim on the task row',
     ).toBe(specialty);
+
+    // RV-03: leave the fixture as this test found it (see deleteWorkspaceWithTasks).
+    if (createdWorkspaceId) await deleteWorkspaceWithTasks(page, createdWorkspaceId);
   });
 });
 
@@ -362,6 +441,7 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
       data: { name: `E2E QA Master ${Date.now()}`, role: 'CEO', is_master: true, workspace_id: workspace.id },
     });
     expect(agentRes.ok(), `POST /api/agents -> ${agentRes.status()}`).toBeTruthy();
+    const seededAgentId = ((await agentRes.json()) as { id?: string }).id ?? '';
 
     // ---- Open the department board, idle (no task of its own submitted) ----
     await page.goto(`/workspace/${workspace.slug}`, { waitUntil: 'domcontentloaded' });
@@ -435,12 +515,11 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
     // TaskModal's own optimistic addTask()).
     await expect(backlogColumn.getByText(titleC, { exact: true })).toBeVisible({ timeout: 5_000 });
 
-    // Instant routing kicked off and completed: intake-advance routes the card
-    // to the department's role-fit agent and records a `task_assigned`
-    // "Intake-advance routed:" event (the old `task_dispatched` "Auto-routed:"
-    // row no longer exists; real dispatch now defers until the persona pin
-    // lands and needs a gateway this fixture deliberately lacks). It must exist for this exact task within a few
-    // seconds of creation (bounded poll, no fixed sleep).
+    // Instant routing kicked off and completed: createTaskCore's inline routing
+    // (src/lib/tasks.ts, "INSTANT ROUTING") calls the same commitIntakeAssignment
+    // that intake-advance uses, and it records a `task_assigned` "Intake-advance
+    // routed:" event. It must exist for this exact task within a few seconds of
+    // creation (bounded poll, no fixed sleep).
     await expect
       .poll(
         async () => {
@@ -461,5 +540,13 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
         },
       )
       .toBe(true);
+
+    // RV-03: remove the rows this test created. Left behind, the master agent
+    // and the department workspace become routing candidates for EVERY later
+    // test in the same fixture DB (CI retries, --repeat-each), which is what
+    // made the title-only create persist an agent/department it asserts must be
+    // null, and made the SSE create's routing event land differently.
+    await deleteAgent(page, seededAgentId);
+    await deleteWorkspaceWithTasks(page, workspace.id);
   });
 });

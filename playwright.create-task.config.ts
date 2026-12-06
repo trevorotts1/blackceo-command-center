@@ -1,5 +1,64 @@
+import crypto from 'crypto';
+import fs from 'fs';
 import { defineConfig } from 'playwright/test';
-import { BASE_URL, serverEnv, signFixtureTenantGrant } from './tests/integration/create-task.fixture';
+import {
+  BASE_URL,
+  COOKIE_SECRET,
+  E2E_OUT_DIR,
+  serverEnv,
+  signFixtureTenantGrant,
+} from './tests/integration/create-task.fixture';
+
+/**
+ * RV-03: the fixture directory must exist BEFORE the web server boots.
+ *
+ * Playwright starts configured webServer plugins in its "plugin setup" step,
+ * which runs BEFORE globalSetup (see playwright/lib/runner createGlobalSetupTasks:
+ * createPluginSetupTasks comes before createGlobalSetupTask). The fixture used to
+ * create test-results/create-task/ only inside globalSetup, so on a clean
+ * checkout `next dev` opened DATABASE_PATH in a directory that did not exist yet:
+ *   "[instrumentation] FATAL: DB init failed (db open/schema) ...
+ *    TypeError: Cannot open database because the directory does not exist"
+ * and the startup lock failed ENOENT for the same reason. That is the boot
+ * failure the CI log records on every clean run; it is not chance.
+ *
+ * The config file itself is evaluated before ANY task runs, so creating the
+ * directory here is the one place guaranteed to precede the server. resetFixture()
+ * in globalSetup still empties and re-seeds the DB; it only needs the parent.
+ */
+fs.mkdirSync(E2E_OUT_DIR, { recursive: true });
+
+/**
+ * RV-03: pre-mint the interview gate cookie instead of racing hydration for it.
+ *
+ * `unlockDashboard()` in the spec used to re-navigate to /interview on every
+ * poll iteration and wait for the root layout's InterviewGateSync shim to call
+ * the refreshInterviewGate server action. Every navigation aborts the in-flight
+ * hydration of the previous one, so on a cold dev server (route compiles in the
+ * 3-17s range here) the action frequently never completes, the signed
+ * `mc_interview_complete` cookie is never set, and /tasks/all stays 302 for the
+ * full 30s poll — exactly the CI failure "Received: 302".
+ *
+ * The middleware only verifies the cookie; it does not care who minted it. So
+ * sign it here, once, before the server boots — the same approach this config
+ * already takes for `mc_tenant_session` via signFixtureTenantGrant().
+ *
+ * Payload/signature format mirrors src/lib/interview/gate-cookie.ts:
+ * base64url(JSON({complete,exp,scope})) + "." + base64url(HMAC-SHA256(secret)).
+ * `scope` must match what the middleware computes for this request:
+ *   `${tenantId}:${installationId}:${host}` — taken from the fixture registry.
+ */
+function signInterviewGateCookie(): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      complete: true,
+      exp: Math.floor(Date.now() / 1000) + 60 * 60,
+      scope: 'create-task-tenant:create-task-install:127.0.0.1',
+    }),
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', COOKIE_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
 
 /**
  * Dedicated, self-contained Playwright config for the P2-03 create-task
@@ -41,6 +100,17 @@ export default defineConfig({
           secure: false,
           sameSite: 'Strict',
         },
+        // RV-03: interview shell-lock pre-satisfied (see signInterviewGateCookie).
+        {
+          name: 'mc_interview_complete',
+          value: signInterviewGateCookie(),
+          domain: '127.0.0.1',
+          path: '/',
+          expires: -1,
+          httpOnly: true,
+          secure: false,
+          sameSite: 'Lax',
+        },
       ],
       origins: [],
     },
@@ -51,7 +121,19 @@ export default defineConfig({
   webServer: {
     command: 'npm run dev',
     url: `${BASE_URL}/api/health`,
-    env: serverEnv(),
+    env: {
+      ...serverEnv(),
+      // RV-03: keep background sweeps out of a create-path test.
+      //
+      // The fixture is ONE database shared by every test and every
+      // --repeat-each iteration, and the CI job lives ~2-5 minutes — long
+      // enough for the every-2-minute intake-advance sweep to route cards this
+      // suite created (and to keep routing state moving between repeats). The
+      // suite proves the CREATE path; it never intends to observe background
+      // advancement, and the interview-lock/interview suites isolate the same
+      // way. Instrumentation honours this flag before registering any cron.
+      DISABLE_CRON: '1',
+    },
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
     stdout: 'pipe',
