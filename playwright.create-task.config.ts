@@ -199,6 +199,28 @@ export default defineConfig({
       // suite proves the CREATE path; it never intends to observe background
       // advancement. Instrumentation honours this flag before registering cron.
       DISABLE_CRON: '1',
+      // RV-03 (fix): skip the production startup lock in the fixture server.
+      //
+      // The lock's uncaughtException handler is the ONLY listener on the
+      // server process that exits: Next's own handler (installed with
+      // removeUncaughtErrorAndRejectionListeners=false, the default) is
+      // log-only, so it prints "Error: aborted {code:'ECONNRESET}'" and the
+      // process keeps serving. But src/lib/startup-lock.ts:200 calls
+      // process.exit(1) after releasing, so a browser disconnect that aborts
+      // an in-flight server-side fetch (a page close / navigation killing an
+      // open SSE stream) kills the whole dev server mid-suite — observed in
+      // the qc-r2 run2/run3 logs ("[startup-lock] uncaught exception — lock
+      // released: Error: aborted") followed by ECONNREFUSED and 9-17 tests
+      // "did not run". rv03's files cannot change the handler (out of scope),
+      // but the lock itself documents DISABLE_STARTUP_LOCK=1 as its opt-out,
+      // and a THROWAWAY fixture DB inside test-results/ has nothing the lock
+      // protects: its entire threat model is "a second CC booted against the
+      // production DB", impossible here (fresh DB, Playwright owns the server
+      // PID and lifecycle). Production boots are untouched — this env is set
+      // only on this webServer. The abort is still logged by Next; the server
+      // now survives it, which is the "not exit() while the webServer is
+      // managed by Playwright" behaviour the unit needs.
+      DISABLE_STARTUP_LOCK: '1',
       NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS,
     },
     reuseExistingServer: !process.env.CI,

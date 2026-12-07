@@ -132,13 +132,25 @@ test.beforeAll(async () => {
  * admit the session. No re-navigation loop.
  */
 async function unlockDashboard(page: Page): Promise<void> {
+  // RV-03 (fix): NAVIGATE ONCE, then poll the status check only.
+  //
+  // The old helper re-navigated to /interview on EVERY poll iteration. Each
+  // navigation aborts the previous page's in-flight hydration — and on the
+  // server those aborted renders/fetches surface as "Error: aborted
+  // (ECONNRESET)" uncaught exceptions. With the startup-lock handler gone
+  // (playwright.create-task.config.ts sets DISABLE_STARTUP_LOCK=1 so the
+  // server no longer exits on them) this is log noise, but it is OUR noise:
+  // the spec's own comment block below (the cookie-minting race) already
+  // documented navigation-abort as the failure mechanism, so stop triggering
+  // it rather than merely surviving it. A same-origin document is still
+  // required before relative fetches resolve — the single /interview goto
+  // provides it; it is gate-exempt so it never redirects. The poll then only
+  // probes /tasks/all's status (page.request survives navigation), backing
+  // off while the cold dev server compiles the route.
+  await page.goto('/interview', { waitUntil: 'domcontentloaded' });
   await expect
     .poll(
       async () => {
-        // A same-origin document must exist before relative navigations/fetches;
-        // /interview is gate-exempt so this never redirects, and it is compiled
-        // once for the whole suite.
-        await page.goto('/interview', { waitUntil: 'domcontentloaded' });
         // /tasks/all resolves 200 (not a 302 → /interview) once the gate cookie
         // is present and valid. A COLD dev server has to compile the route on
         // its first hit (measured 6-10s in CI); the poll interval below
@@ -232,7 +244,25 @@ async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promis
       // POST .../archive stamps archived_at, which hides the department from
       // the board, from loadDepartments, from fetchAgentsWithLoad and from the
       // trio auto-seed, so it can never route a later create again.
-      await pageFetchJson(page, `/api/workspaces/${workspaceId}/archive`, { method: 'POST' });
+      //
+      // RV-03 (fix): call the archive as the BEARER caller (page.request, not
+      // pageFetchJson's in-page fetch). The in-page fetch needs a loaded
+      // same-origin document; in the qc-r2 runs the fallback never appeared in
+      // the server log after two DELETE 400s ("archived rows still count in the
+      // delete guard" + "NO POST .../archive fallback visible") — the evaluate
+      // raced the next iteration's navigation and the catch swallowed it, so
+      // the department workspace stayed LIVE and kept routing later creates.
+      // /api/workspaces/[id]/archive is not a bearer-required route, but the
+      // middleware admits an MC_API_TOKEN bearer call on any route (the agent
+      // DELETEs above already work this way), and page.request survives page
+      // navigation/closure — the archive now fires on every path, exactly when
+      // the hard delete was refused.
+      const arch = await page.request.post(`/api/workspaces/${workspaceId}/archive`, {
+        headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+      });
+      if (!arch.ok()) {
+        console.warn(`[cleanup] workspace ${workspaceId} stayed live: archive POST ${arch.status()}`);
+      }
     }
   } catch {
     /* best-effort cleanup */
