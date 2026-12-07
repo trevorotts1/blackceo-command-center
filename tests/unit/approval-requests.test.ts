@@ -141,7 +141,9 @@ describe('the agent door', () => {
     expect((await create(body({ approval_id: 'x' }), { bearer: TOKEN })).status).toBe(403);
     expect((await create(body({ verification_class: 'authenticated_platform_record' }), { bearer: TOKEN })).status).toBe(403);
     expect((await create(body({ surprise: 1 }), { bearer: TOKEN })).status).toBe(400);
-    expect((await create(body({ kind: 'plan_build' }), { bearer: TOKEN })).status).toBe(400);
+    // F2: plan_build is now one of the nine helper kinds (was the "bad kind"
+    // example here); a genuinely unknown kind is still refused.
+    expect((await create(body({ kind: 'not_a_kind' }), { bearer: TOKEN })).status).toBe(400);
     expect((await create(body({ plan_sha256: 'abc' }), { bearer: TOKEN })).status).toBe(400);
     expect((await create(body({ preview: { links: [{ label: 'x', url: 'javascript:alert(1)' }] } }), { bearer: TOKEN })).status).toBe(400);
     expect((await create(body({ preview: { images: ['http://insecure.test/a.png'] } }), { bearer: TOKEN })).status).toBe(400);
