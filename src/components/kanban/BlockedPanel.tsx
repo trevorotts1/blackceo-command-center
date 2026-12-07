@@ -25,7 +25,11 @@ import { explainBlock, whoFixesText } from '@/lib/block-explanations';
 export type BlockedPanelTask = Pick<
   Task,
   'status' | 'block_reason' | 'block_gaps' | 'block_needs' | 'block_audience' | 'dispatch_attempts'
->;
+> & {
+  /** E5 — needed for the Try again / Tell support buttons; a narrower face
+   *  row may omit it, in which case the buttons are simply not rendered. */
+  id?: string;
+};
 
 export function BlockedPanel({ task }: { task: BlockedPanelTask }) {
   if (!(task.status === 'blocked' && (task.block_reason || task.block_needs || task.block_audience))) {
@@ -92,6 +96,26 @@ export function BlockedPanel({ task }: { task: BlockedPanelTask }) {
             Next step: {task.block_needs}
           </p>
         )
+      )}
+      {/* E5 — our-side stops: two buttons, never a support ticket the client
+          has to guess how to open. "Nothing for you to do." stops show none. */}
+      {task.id && explained?.who === 'support' && (
+        <div className="flex items-center gap-2 pt-0.5" data-testid="card-face-support-actions">
+          <button
+            type="button"
+            className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-medium text-red-700"
+            onClick={() => { void fetch(`/api/tasks/${task.id}/resume`, { method: 'POST' }); }}
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-medium text-red-700"
+            onClick={() => { void fetch(`/api/tasks/${task.id}/tell-support`, { method: 'POST' }); }}
+          >
+            Tell support
+          </button>
+        </div>
       )}
       {/* U061 — compact heal indicator on the card face only (detail in the modal) */}
       {typeof task.dispatch_attempts === 'number' && task.dispatch_attempts > 0 && (

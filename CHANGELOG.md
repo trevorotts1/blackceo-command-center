@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E5: our-side stops become a notice with Try again and Tell support
+
+- E5 (#915): `src/app/api/tasks/[id]/tell-support/route.ts`, `src/components/kanban/BlockedPanel.tsx`, `src/lib/owner-reports.ts`, `src/lib/stop-card.ts` — our-side stops become a notice with Try again and Tell support; tests `tests/unit/dec6-e5-stop-support.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E4: chat YES completes the A13 review card
 
 - E4 (#912): `src/lib/owner-questions.ts`, `src/lib/qc-scorer.ts` — a chat YES to the A13 approval completes the review card; tests `tests/unit/dec6-e4-question-store.test.ts`.
