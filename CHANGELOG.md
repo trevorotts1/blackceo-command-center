@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 UX-A: interview says what really happens
+
+- UX-A (#901): `src/app/interview/InterviewClient.tsx`, `src/components/interview/ReviewScreen.tsx`, `src/lib/interview/browser-recovery.ts`, `playwright.interview-lock.config.ts` — the interview says what really happens and access errors name their cause; tests `tests/unit/ux-a-honest-interview-messages.test.ts`, `tests/integration/interview-phone-walkthrough.spec.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 LINK-D: one friendly sign-in page, no dead ends
 
 - LINK-D (#897): `src/middleware.ts` — one friendly sign-in page, no dead ends; tests `tests/unit/link-d-friendly-refusal-page.test.ts`.
