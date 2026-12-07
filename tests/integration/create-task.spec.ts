@@ -28,6 +28,14 @@ import { DEV_SERVER_NODE_OPTIONS } from '../../playwright.create-task.config';
 import { BASE_URL, MACHINE_TOKEN } from './create-task.fixture';
 
 test.beforeAll(async () => {
+  // RV-03 (fix): a COLD dev server pays boot migrations (~15s) plus the first
+  // compiles of 17 warm-up routes inside this ONE hook, and the hook inherits
+  // the 60s test timeout — measured over budget in the fresh-container proof
+  // (beforeAll hook timeout of 60000ms exceeded on the first iteration). The
+  // warm-up is an allowance in the same sense as the 45s board waits below:
+  // no assertion changes, no retry count and no per-TEST timeout is raised,
+  // only this hook's own budget.
+  test.setTimeout(180_000);
   const probe = await request.newContext({ baseURL: BASE_URL });
   try {
     const res = await probe.get('/api/health', { timeout: 10_000 });
@@ -610,6 +618,13 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
   test('department-workspace create stamps real workspace_id + department; a second, independent create is picked up live via SSE with routing + persona-pin kicked off', async ({
     page,
   }) => {
+    // RV-03 (fix): on a cold dev server the FIRST /workspace/<slug> render
+    // compiled in 35s (fresh-container proof), and this test's own assertions
+    // then carry the 45s board allowance — 35s + 45s overshoots the inherited
+    // 60s test budget before anything could assert. Same allowance class as
+    // the 45s column waits (no assertion, no retry, no suite-wide change):
+    // this test alone gets room to pay the compile it provokes.
+    test.setTimeout(120_000);
     // A same-origin page must be loaded before any pageFetchJson() call below
     // (relative fetch() needs a document to resolve against, and the gate
     // needs the real Origin header a loaded page sends).
