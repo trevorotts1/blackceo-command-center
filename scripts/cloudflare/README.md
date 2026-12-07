@@ -79,18 +79,89 @@ Multiple operator emails are supported by listing them after the subdomain.
    the existing email `include` list are preserved. A policy that is
    already clean is left untouched; no other field is ever modified.
 
+5. **Creates a second, path-scoped "bypass, everyone" application** for the
+   surfaces that authenticate themselves (step 4 below). The whole-address app
+   above still gates every other path.
+
+## Path-scoped bypass application (LINK-1)
+
+The whole-address application turns every unauthenticated request into an edge
+login before the Command Center runs; the interview, onboarding and
+owner-login surfaces authenticate themselves (signed ticket / session cookie),
+so an unlisted client is stopped at the edge and never presents one. The script
+therefore creates a SECOND Access application for the same address whose only
+policy is `decision: "bypass"`, `include: [{"everyone": {}}]`, scoped to (each
+written as the bare path AND `path/*`):
+
+```
+/interview  /onboarding  /owner-login  /api/interview  /api/auth  /_next
+/api/logo   /favicon.svg
+```
+
+Why both forms: a Cloudflare path rule protects only the path written, and
+`path/*` does not cover `path` itself. When two applications cover the same
+hostname the MORE SPECIFIC path wins, so the whole-address app still gates
+everything outside this list.
+<https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/>
+
+`/api/logo` (the page's own logo read) and `/favicon.svg` were added after
+loading `/interview` once in a headless browser and listing every request it
+makes — see "What the request list does NOT cover" below. The remaining page
+requests the capture found (`/api/clients`, `/api/company`,
+`/api/council/capabilities`) are intentionally NOT bypassed: they are
+whole-address data APIs that the app already refuses without a verified
+tenant, and the interview page renders without them.
+
+The traffic on these paths is not logged by Access (bypass traffic is
+excluded); the routes' own ticket/session checks are the control.
+<https://developers.cloudflare.com/cloudflare-one/policies/access/>
+
+### Applying it to a host that already has the whole-address app
+
+Adding an application to a live account is a real change, so it happens
+automatically only in a run that CREATES the whole-address app. For a host
+provisioned before this step existed, re-run with:
+
+```bash
+ACCESS_BYPASS_APPLY=1 ./scripts/cloudflare/setup-access-app.sh <subdomain> <email...>
+```
+
+That is the LINK-1 remediation. The script finds the bypass application by
+name and path and creates it only when missing; a re-run when it already
+exists makes no call. `ACCESS_BYPASS_PATHS` overrides the path list
+(space-separated) for a host whose asset paths differ; `ACCESS_BYPASS_REQUIRED=1`
+turns a failed bypass call into a hard stop instead of a loud warning.
+
+### What the request list does NOT cover
+
+The list came from one headless-Chromium load of `/interview` on a fresh build.
+Besides the routes above, the page requested `/favicon.svg`, `/api/logo`,
+`/api/clients`, `/api/company` and `/api/council/capabilities`. `/favicon.svg`
+and `/api/logo` are bypassed (both public-safe: the logo route returns a URL
+string from a machine-local JSON file). The other three are NOT: they are
+whole-address data APIs, and the page renders without them (default brand,
+closed nav) while exposing them would lift their tenant gate. Add them with
+`ACCESS_BYPASS_PATHS` only after checking the route's own gate.
+
+The capture is a snapshot; chunk names change every build, which is why the
+`_next` PREFIX is bypassed. A future build that adds a request outside these
+prefixes will fail that one request at the edge — re-run the capture and
+extend the list.
+
 ## Idempotency
 
 Safe to re-run. The script checks for the existing IdP, Application,
-Application `allowed_idps`, and Policy before any create/update call. On a
+Application `allowed_idps`, Policy, and the path-scoped bypass application
+before any create/update call. On a
 second run for the same subdomain you will see "already exists" /
 "already offers every available login method" / "no login_method
 restriction to remove" lines on stderr and the same Application UUID +
 AUD on stdout. The only mutations on an already-existing app are: adding
 whichever of One-Time PIN / Google its `allowed_idps` is missing (GET-merge
-PUT, see step 3), and removing a stale `login_method` require clause from
+PUT, see step 3), removing a stale `login_method` require clause from
 the "Allowed users" policy if one is found and Google is available to
-attach.
+attach, and — only with `ACCESS_BYPASS_APPLY=1` or on a run that creates the
+whole-address app — adding the path-scoped bypass application described above.
 
 **Residue on apps provisioned before this fix:** pulling this fix into the
 repo does not change anything on a box until the script is actually run
