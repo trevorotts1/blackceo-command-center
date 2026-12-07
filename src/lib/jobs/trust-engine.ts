@@ -611,6 +611,13 @@ export interface PlanContext {
   blockedChatIds?: Set<string>;
   /** Override night-hold detection (defaults to box-local clock on `now`). */
   isNight?: boolean;
+  /**
+   * E4: true when the question store is already asking the client about this
+   * card. The BLOCKED-on-OWNER sender stands down then — the store's coded
+   * message is the one notice for that item. Defaults to "nothing is asking",
+   * so every existing caller/test keeps its behaviour; the sweep wires the DB.
+   */
+  storeIsAsking?: (taskId: string) => boolean;
   /** Resolves a task's current phase for per-phase progress. Returns null when the task
    *  has no phase activity -- a non-pipeline task must produce NO phase messages. */
   phaseFor?: (taskId: string) => {
@@ -735,6 +742,26 @@ function ageMs(now: Date, iso: string): number {
   return Number.isNaN(t) ? Number.POSITIVE_INFINITY : now.getTime() - t;
 }
 
+/**
+ * E4: is the question store already asking the client about this card?
+ *
+ * `planSends` is the PURE planner (no IO), so the lookup is injected through
+ * `PlanContext.storeIsAsking` and defaults to "nothing is asking" — every
+ * existing test and caller keeps its exact behaviour, and the sweep wires the
+ * real DB lookup in. Best-effort on the real lookup: an un-migrated box reports
+ * false, which keeps the old notice rather than silencing it.
+ */
+function storeAskingFor(taskId: string): boolean {
+  try {
+    return !!queryOne<{ x: number }>(
+      'SELECT 1 AS x FROM owner_questions WHERE task_id = ? AND answered_at IS NULL LIMIT 1',
+      [taskId],
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Earlier-stage stamps a later message makes pointless. Claimed with the
  *  later message so the earlier one is never sent after it. */
 function covers(task: TrustTaskRow, cols: Array<'ack_sent_at' | 'progress_last_sent_at'>): StampOp[] {
@@ -850,6 +877,13 @@ export function planSends(tasks: TrustTaskRow[], ctx: PlanContext): PlannedSend[
 
     // ── Message 2 — BLOCKED on OWNER (the phantom-spec finding: the ask never reached anyone) ──
     if (task.status === 'blocked' && task.block_audience === 'OWNER') {
+      // E4: ONE answerable notice per item. When the question store is already
+      // asking the client about this card (the stop chokepoint or the QC stop
+      // opened a question), THIS sender stands down: its "paused waiting on you"
+      // carries no code, and a second wording for the same item is the defect
+      // (section 2.2 item 6, up to four messages). The store's own reminder is
+      // the client's reminder.
+      const storeIsAsking = (ctx.storeIsAsking ?? (() => false))(task.id);
       // U065: blocked-with-reason has its OWN stamp. Until 2026-07-26 it shared
       // progress_last_sent_at, which produced two wrong behaviours: a task that blocked
       // before its first progress message never received a progress message at all, and a
@@ -859,7 +893,7 @@ export function planSends(tasks: TrustTaskRow[], ctx: PlanContext): PlannedSend[
       const throttled =
         task.blocked_notice_sent_at !== null &&
         ageMs(ctx.now, task.blocked_notice_sent_at) < BLOCKED_RENOTIFY_INTERVAL_MS;
-      if (!throttled && !(night && task.blocked_notice_sent_at !== null)) {
+      if (!storeIsAsking && !throttled && !(night && task.blocked_notice_sent_at !== null)) {
         const message = blockedMessage(task);
         perTask.push({
           chatId,
@@ -1730,6 +1764,7 @@ export function runTrustEngineSweep(opts?: {
     now,
     deliverableFor: loadDeliverable,
     blockedChatIds: internalChatIds(),
+    storeIsAsking: storeAskingFor,
   });
   const result = executeSends(plans, { now, send: opts?.send, escalate: opts?.escalate });
   return { scanned: tasks.length, ...result };

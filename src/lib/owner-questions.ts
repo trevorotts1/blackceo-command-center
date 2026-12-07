@@ -382,7 +382,9 @@ const PRE_DISPATCH_STATES = new Set(['inbox', 'planning', 'backlog', 'pending_di
  * True when the card no longer waits on the owner for THIS question: gone,
  * archived, an operator fault, or (audience) the persona bundle is no longer
  * pending / the card left the pre-dispatch states, or (owner_block) the card
- * is no longer blocked on the owner.
+ * is no longer blocked on the owner — EXCEPT a card sitting in `review` with
+ * the owner-approval ask (E4/A13): its question is exactly what the owner
+ * answers to finish the card, so it stays open and answerable there.
  */
 export function isQuestionStale(q: Pick<OwnerQuestionRow, 'task_id' | 'kind'>): boolean {
   const t = queryOne<{ status: string; archived_at: string | null; audience_source: string | null; blocked_on_human: string | null; block_audience: string | null }>(
@@ -391,7 +393,10 @@ export function isQuestionStale(q: Pick<OwnerQuestionRow, 'task_id' | 'kind'>): 
   );
   if (!t || t.archived_at || t.blocked_on_human === 'operator' || t.block_audience === 'SYSTEM') return true;
   const blockedOnOwner = t.status === 'blocked' && (t.block_audience === 'OWNER' || t.blocked_on_human === 'owner');
-  if (q.kind === 'owner_block') return !blockedOnOwner;
+  if (q.kind === 'owner_block') {
+    if (t.status === 'review') return false; // A13 owner-approval: the YES completes the card (answerOwnerQuestion)
+    return !blockedOnOwner;
+  }
   // audience
   if (!blockedOnOwner && !PRE_DISPATCH_STATES.has(t.status)) return true; // running / finished: nothing left to confirm
   if ((ANSWERED_AUDIENCE_SOURCES as readonly string[]).includes(t.audience_source ?? '') && t.status !== 'blocked') return true;
@@ -467,6 +472,15 @@ export interface AnswerResult {
   row: OwnerQuestionRow;
   applied: OwnerQuestionKind;
   replayed: boolean;
+}
+
+/** The card's current status, or null when the card is gone / the table is absent. */
+function taskStatus(taskId: string): string | null {
+  try {
+    return queryOne<{ status: string | null }>('SELECT status FROM tasks WHERE id = ?', [taskId])?.status ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** Resume a blocked card the same way POST /api/tasks/[id]/resume does. */
@@ -568,7 +582,22 @@ export async function answerOwnerQuestion(p: {
         accepted ? `You said yes to my recommendation: ${q.recommendation}` : `Your answer: ${typed}`,
         { question: q.short_code, source: p.source, accepted },
       );
-      await resumeBlockedTask(q.task_id, 'owner answered');
+      // E4/A13: an owner_block ask opened on a card in `review` (the QC
+      // owner-approval lane) IS the review decision — a YES is the owner's
+      // approve, and it completes the card through the ONE lifecycle path
+      // (review→done CAS; a concurrent writer that already moved the card is a
+      // no-op, not an error). A NO or a free-text answer changes nothing: the
+      // owner said what they want, and the card still leaves review by the
+      // board's own approve/redo door.
+      if (accepted && taskStatus(q.task_id) === 'review') {
+        await transition(q.task_id, 'done', {
+          actor: 'owner',
+          reason: `[owner-question] ${q.short_code}: owner approved in chat`,
+          expectedFrom: 'review',
+        });
+      } else {
+        await resumeBlockedTask(q.task_id, 'owner answered');
+      }
     }
   } catch (err) {
     // Roll the claim back so the client can answer again.
