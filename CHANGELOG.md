@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 LINK-D: one friendly sign-in page, no dead ends
+
+- LINK-D (#897): `src/middleware.ts` — one friendly sign-in page, no dead ends; tests `tests/unit/link-d-friendly-refusal-page.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 LINK-A: path-scoped Cloudflare bypass for interview pages
 
 - LINK-A (#899): `docs/CLOUDFLARE_ACCESS_SETUP.md`, `scripts/cloudflare/README.md`, `scripts/cloudflare/setup-access-app.sh` — a path-scoped bypass Access app lets interview pages through; fixture `tests/fixtures/cloudflare/fake-cloudflare-api.py`; tests `tests/unit/link-a-cf-bypass-app.test.ts`.
