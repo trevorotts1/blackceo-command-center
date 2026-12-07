@@ -81,7 +81,7 @@ import {
 } from './interview-theme';
 import DeptCard, { type DeptVerb } from './DeptCard';
 import { fetchWithCsrfHeal } from '@/lib/interview/browser-recovery';
-import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, INTERVIEW_DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
 import { buildAnswerPayload } from '@/lib/interview/answer-payload';
 import registryRaw from '@/lib/interview-questions.v2.json';
 
@@ -351,15 +351,28 @@ function nameFromId(id: string): string {
 }
 
 /**
- * Build the board's ten department cards from the vendored group map. Every
- * shipped specialty appears under exactly one card; a saved decision is read
- * per specialty and rolls up to the card's three-state summary.
+ * General is the eleventh department and every box has it (DEC6 plan section
+ * 11), so it cannot be removed in the interview — like the CEO. This is the one
+ * predicate the board and its card use to decide whether a remove control is
+ * rendered; it is exported so a test can pin the rule without a DOM.
+ */
+export function isRemovableDepartment(id: string): boolean {
+  return id !== 'general';
+}
+
+/**
+ * Build the board's cards from the vendored group map. The ten departments come
+ * first in master order; General is last (DEC6 CORE-03). Every shipped
+ * specialty appears under exactly one card; a saved decision is read per
+ * specialty and rolls up to the card's three-state summary.
  */
 export function buildDepartmentBoard(
   saved: SavedDecisionMap = {},
   names: Record<string, string> = {},
+  { includeGeneral = false }: { includeGeneral?: boolean } = {},
 ): BoardDepartment[] {
-  return DEPARTMENTS.map(({ id, label }) => {
+  const departments = includeGeneral ? INTERVIEW_DEPARTMENTS : DEPARTMENTS;
+  return departments.map(({ id, label }) => {
     const specialties = specialtiesOf(id).map((specialtyId) => ({
       id: specialtyId,
       name: names[specialtyId] ?? nameFromId(specialtyId),
@@ -863,14 +876,14 @@ export default function DepartmentBoard({
     [customs, saveCustoms],
   );
 
-  /* ---- the ten department cards, specialties rolled up underneath ---- */
+  /* ---- the department cards, specialties rolled up underneath ---- */
 
   const departmentCards = useMemo(() => {
     const names: Record<string, string> = {};
     for (const entry of catalog?.mandatory ?? []) names[entry.id] = entry.display_name;
     for (const entry of catalog?.universal_primary_vertical ?? []) names[entry.id] = entry.display_name;
     const saved: SavedDecisionMap = {};
-    for (const { id } of DEPARTMENTS) {
+    for (const { id } of INTERVIEW_DEPARTMENTS) {
       for (const specialtyId of specialtiesOf(id)) {
         const local = localDecisions[specialtyId];
         if (local) {
@@ -882,7 +895,7 @@ export default function DepartmentBoard({
         else if (coveredSet.has(key)) saved[specialtyId] = { decision: 'yes' };
       }
     }
-    return buildDepartmentBoard(saved, names);
+    return buildDepartmentBoard(saved, names, { includeGeneral: true });
   }, [catalog, localDecisions, declinedSet, coveredSet]);
 
   /* ---- derived counts (never a hardcoded total) ---- */
@@ -989,13 +1002,13 @@ export default function DepartmentBoard({
           </div>
         )}
 
-        {/* ── ten departments; specialties expand underneath ──────────────── */}
+        {/* ── every department; specialties expand underneath ──────────────── */}
         <Section
           title="Your departments"
           subtitle={
             standardReady
-              ? 'Ten departments, already built. Open one to keep or remove each specialty.'
-              : 'Ten departments. Open one to keep or remove each specialty.'
+              ? 'The ten departments plus General, already built. Open one to keep or remove each specialty.'
+              : 'The ten departments plus General. Open one to keep or remove each specialty.'
           }
         >
           <CardGrid>
@@ -1022,8 +1035,10 @@ export default function DepartmentBoard({
                   error={error}
                   disabled={busyDept !== null && !busySpecialty}
                   specialties={department.specialties}
-                  onToggleSpecialty={(specialtyId, nextKept) =>
-                    void decide(specialtyId, nextKept ? 'yes' : 'no')
+                  onToggleSpecialty={
+                    isRemovableDepartment(department.id)
+                      ? (specialtyId, nextKept) => void decide(specialtyId, nextKept ? 'yes' : 'no')
+                      : undefined
                   }
                   standardReady={standardReady}
                 />
