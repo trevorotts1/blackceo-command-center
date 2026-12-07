@@ -8867,6 +8867,101 @@ export const migrations: Migration[] = [
       console.log(`[Migration 183] workspaces.department_group re-stamp done (stamped=${stamped}/${rows.length})`);
     },
   },
+  {
+    id: '184',
+    name: 'approval_kinds_helper_nine',
+    up: (db) => {
+      // F2 (Skill 75 cause 2): the onboarding helper (shared-utils/owner_approval/
+      // owner_approval.py KINDS) mints nine approval kinds; Command Center could
+      // store only three on approval_requests and six on launch_approvals, so six
+      // kinds were refused at the table. This teaches both kind CHECKs the same
+      // nine. Same copy-out/copy-back as 181: SQLite cannot widen a CHECK in
+      // place, so the table is rebuilt only when a kind is still missing; every
+      // row, extra local column, index and trigger is kept. Idempotent.
+      console.log('[Migration 184] approval kinds: helper nine...');
+      const KINDS = [
+        'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
+        'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
+      ];
+      const missingKinds = (sql: string) => KINDS.filter((k) => !sql.includes(`'${k}'`));
+      const widen = (table: string) => {
+        const current = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined)?.sql;
+        if (!current) throw new Error(`[Migration 184] ${table} missing; its creating migration must run first`);
+        const missing = missingKinds(current);
+        if (!missing.length) return;
+        // Match the kind CHECK whatever spacing or quoting the box stored it with.
+        const widened = current.replace(
+          /(kind\s+IN\s*\([^)]*?)(\s*\))/i,
+          (_m, list: string, close: string) => `${list}${missing.map((k) => `,'${k}'`).join('')}${close}`,
+        );
+        if (missing.some((k) => !widened.includes(`'${k}'`))) throw new Error(`[Migration 184] could not locate the ${table} kind CHECK`);
+        const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => `"${c.name}"`).join(', ');
+        // Indexes and triggers a box added itself (or the launch_approvals
+        // no-delete / revoke-only guards) are recreated after the rebuild.
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all(table) as { sql: string }[]).map((r) => r.sql);
+        // A child table that deletes with its parent would lose rows at the
+        // drop (deferring only postpones the check), so refuse loudly instead.
+        const children = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+          .filter((t) => (db.prepare(`PRAGMA foreign_key_list("${t.name}")`).all() as { table: string; on_delete: string }[])
+            .some((fk) => fk.table === table && /CASCADE|SET NULL|SET DEFAULT/i.test(fk.on_delete)))
+          .map((t) => t.name);
+        if (children.length) throw new Error(`[Migration 184] ${children.join(', ')} would lose rows when ${table} is rebuilt; migrate them first`);
+        const SCRATCH = `${table}_scratch184`;
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count(table);
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${cols} FROM ${table}`);
+        if (count(SCRATCH) !== before) throw new Error(`[Migration 184] ${table} copy lost rows; original kept`);
+        db.pragma('defer_foreign_keys = ON');
+        // DROP TABLE removes the table's own triggers before its implicit
+        // delete, so the no-delete guard does not fire; `extras` recreates it.
+        db.exec(`DROP TABLE ${table}`);
+        db.exec(widened);
+        db.exec(`INSERT INTO ${table} (${cols}) SELECT ${cols} FROM ${SCRATCH}`);
+        if (count(table) !== before) throw new Error(`[Migration 184] ${table} restore lost rows`);
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      };
+      widen('approval_requests');
+      widen('launch_approvals');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(tenant_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
+        CREATE INDEX IF NOT EXISTS idx_launch_approvals_plan ON launch_approvals(tenant_id, plan_hash);
+      `);
+      console.log('[Migration 184] approval kinds helper nine ready');
+    },
+  },
+  {
+    id: '185',
+    name: 'backfill_ad_campaign_source',
+    up: (db) => {
+      // F9 (report 2.4 G): ad-campaign cards used to be inserted with no
+      // `tasks.source`, so the board advancers treated each stage card as
+      // ordinary queued work and dispatched it beside the live run. New cards
+      // are stamped 'ad-campaign' at create (ad-campaigns.ts); this backfill
+      // stamps the cards that already exist, identified by the provenance
+      // block every ad card carries as its first description line. Additive
+      // and idempotent: only NULL sources that match are touched, updated_at
+      // is left alone (a stamp must not wake a sweep), and a second run is a
+      // no-op.
+      console.log('[Migration 185] backfill tasks.source for ad-campaign cards...');
+      const cols = (db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('source')) {
+        console.log('[Migration 185] tasks.source absent (pre-089) — nothing to stamp');
+        return;
+      }
+      const res = db
+        .prepare(
+          `UPDATE tasks SET source = 'ad-campaign'
+            WHERE source IS NULL AND description LIKE '[fb-ad-run] stage=%'`,
+        )
+        .run();
+      console.log(`[Migration 185] stamped ${res.changes} ad-campaign card(s)`);
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
