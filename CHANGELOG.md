@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 CORE-01: roster-gated lookups with department-head fallback
+
+- CORE-01 (#913): `src/app/api/tasks/[id]/dispatch/route.ts`, `src/lib/routing/executor-runtime.ts` — department and assignee lookups now read the box roster first and fall back to the department head instead of dispatching to an unknown owner; tests `tests/unit/core-01-department-head-fallback.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 F2: nine approval kinds, migration 184
 
 - F2 (#896): `src/lib/approval-requests.ts`, `src/lib/launch-approvals.ts`, `src/lib/db/migrations.ts` — approval kind CHECK widened to the nine helper kinds the onboarding helper mints (migration 184 `approval_kinds_helper_nine`); tests `tests/unit/approval-kinds-nine.test.ts` plus updates to the `approval-requests` and `council-migration` tests. QC.md migration-count pin re-derived to `182 184` (181 literal entries through 001-184) per `scripts/check-doc-number-drift.sh`.
