@@ -87,6 +87,8 @@ import { notifySystem } from '@/lib/notify';
 import { isSeededStarterTask } from '@/lib/starter-task';
 import { sendRequesterAudienceAsk, sendProviderChoiceAsk } from '@/lib/jobs/trust-engine';
 import { openOwnerQuestion, pushOwnerQuestion, buildOwnerBlockRecommendation } from '@/lib/owner-questions';
+import { explainBlock } from '@/lib/block-explanations';
+import { buildPlainMessage } from '@/lib/plain-message';
 
 /** Who a permanent stop is addressed to. SYSTEM never reaches the client. */
 export type StopAudience = 'OWNER' | 'SYSTEM';
@@ -145,7 +147,7 @@ export interface StopCardResult {
   /** This call won the notice claim and sent. False means someone already did. */
   notified: boolean;
   /** How the notice was delivered, or why it was not. */
-  delivery: 'telegram' | 'session' | 'system' | 'already-claimed' | 'undeliverable' | 'not-blocked' | 'starter-silent';
+  delivery: 'telegram' | 'session' | 'system' | 'already-claimed' | 'undeliverable' | 'not-blocked' | 'starter-silent' | 'no-action-needed';
 }
 
 /** `ask` is capped to 500 to match UpdateTaskSchema.ask's validation limit. */
@@ -186,6 +188,56 @@ function claimStopNotice(taskId: string, now: string): boolean {
     // guarantee exactly-once. Sending is still strictly better than silence —
     // a duplicate notice is a nuisance, a missing one is the defect.
     return true;
+  }
+}
+
+/** E5 — the recommendation a support-owned stop asks the client to accept. */
+export const SUPPORT_RECOMMENDATION =
+  'I recommend: let support fix it. Tap Tell support and we will take it from here.';
+
+/** E5 — one support ask per card per 15 minutes, recorded durably. */
+const TELL_SUPPORT_TTL_MS = 15 * 60_000;
+
+/**
+ * E5 — send ONE escalation for a client asking support to fix a stopped card.
+ * Marked `client-request` on BOTH the message and the agent name, because the
+ * housekeeping mute (notify.ts) drops anything shaped like a board alert — a
+ * client's explicit ask is not housekeeping and must reach Rescue Rangers.
+ * The 15-minute duplicate guard is ours here (a durable events row), on top of
+ * the receiver's own request-id dedup, so a double tap cannot open two tickets.
+ *
+ * Returns true when this call escalated, false when one is already on record
+ * inside the window.
+ */
+export function escalateClientStopToSupport(taskId: string): boolean {
+  try {
+    const task = queryOne<{ title: string; block_reason: string | null }>(
+      'SELECT title, block_reason FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    if (!task) return false;
+    const now = new Date();
+    const since = new Date(now.getTime() - TELL_SUPPORT_TTL_MS).toISOString();
+    const recent = queryOne<{ id: string }>(
+      `SELECT id FROM events WHERE type = 'tell_support_sent' AND task_id = ? AND created_at >= ?`,
+      [taskId, since],
+    );
+    if (recent) return false;
+    run(
+      `INSERT INTO events (id, type, task_id, message, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      [uuidv4(), 'tell_support_sent', taskId, `Client asked for support on "${task.title}"`,
+        JSON.stringify({ requested_by: 'client', reason: task.block_reason ?? null }), now.toISOString()],
+    );
+    const e = explainBlock(task.block_reason);
+    const problem = e ? `${e.happened} ${e.why}` : (task.block_reason ?? 'The card stopped.');
+    notifySystem(
+      `[client-request] A client asked for support on "${task.title}". ${problem}`,
+      { agent: 'client-request', action: 'escalate' },
+    );
+    return true;
+  } catch (err) {
+    console.error('[stop-card] tell-support escalation failed (non-fatal):', (err as Error).message);
+    return false;
   }
 }
 
@@ -277,12 +329,22 @@ export async function stopCardPermanently(p: StopCardParams): Promise<StopCardRe
     return { blocked: true, notified: false, delivery: 'already-claimed' };
   }
 
-  const message = stoppedNotice({
-    title: task.title,
-    reason: p.reason,
-    needs: p.needs,
-    retriesExhausted: p.retriesExhausted,
-  });
+  const explained = explainBlock(p.reason);
+  const supportOwned = explained?.who === 'support';
+  const message = supportOwned
+    ? buildPlainMessage({
+        happened: explained.happened,
+        why: explained.why,
+        best: { text: 'Ask support to fix it', button: 'Tell support' },
+        others: [{ text: 'Try the card again in a few minutes', button: 'Try again' }],
+        code: explained.code,
+      })
+    : stoppedNotice({
+        title: task.title,
+        reason: p.reason,
+        needs: p.needs,
+        retriesExhausted: p.retriesExhausted,
+      });
 
   if (p.audience === 'SYSTEM') {
     // MOVE-IN-SILENCE: an internal gap the client cannot act on never reaches
@@ -302,6 +364,15 @@ export async function stopCardPermanently(p: StopCardParams): Promise<StopCardRe
     return { blocked: true, notified: false, delivery: 'starter-silent' };
   }
 
+  // E5 — WHO FIXES THIS DECIDES WHAT THE CLIENT IS TOLD. E2's table names the
+  // owner of a machine-reason stop: 'support' is our side (one plain notice
+  // with Try again and Tell support), 'itself' needs nothing from the client
+  // (nothing is sent), 'you' keeps the existing owner question. A plain
+  // sentence has no entry and keeps the existing behaviour too.
+  if (explained?.who === 'itself') {
+    return { blocked: true, notified: false, delivery: 'no-action-needed' };
+  }
+
   // OWNER lane. Same sender the audience-confirm gate uses: the requester's own
   // chat when the card has one, their gateway session when it does not. A card
   // an internal producer minted has no requester at all, so it falls through to
@@ -314,7 +385,9 @@ export async function stopCardPermanently(p: StopCardParams): Promise<StopCardRe
   try {
     const oq = p.ownerQuestion ?? {
       kind: 'owner_block' as const,
-      recommendation: buildOwnerBlockRecommendation(p.needs, task.title),
+      recommendation: supportOwned
+        ? SUPPORT_RECOMMENDATION
+        : buildOwnerBlockRecommendation(p.needs, task.title),
       recommendedValue: null,
     };
     const opened = openOwnerQuestion({
