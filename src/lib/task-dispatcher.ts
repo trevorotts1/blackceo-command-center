@@ -2114,8 +2114,11 @@ ${personaSection}
 ${renderOwnerMessagesSection(task.id)}${artifactFragment}${contextPack ? renderContextPackSection(contextPack) : ''}
 ${renderWriteBackInstructions(missionControlUrl, task.id, 'artifact', `${taskArtifactDir}/filename.png`, executionId)}
 
-When complete, reply with:
-\`TASK_COMPLETE: [brief summary of what you did]\`
+When complete, reply with these four lines (a one-line reply is still accepted):
+\`TASK_COMPLETE: <one sentence: what was done>\`
+\`WHERE: <the file, link or place the owner can find it>\`
+\`NEEDS OWNER: none | <one plain question, with the recommended answer>\`
+\`NEXT: none | <one suggested next step for the company>\`
 
 If you need help or clarification, ask the orchestrator.`;
 
