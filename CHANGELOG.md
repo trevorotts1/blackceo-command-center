@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E6: four blocks that were never the client problem removed
+
+- E6 (#907): `src/lib/task-dispatcher.ts`, `src/lib/tasks.ts` — four blocks that were never the client's problem are removed from the client surface; tests `tests/unit/e6-four-blocks-not-clients-problem.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E5: our-side stops become a notice with Try again and Tell support
 
 - E5 (#915): `src/app/api/tasks/[id]/tell-support/route.ts`, `src/components/kanban/BlockedPanel.tsx`, `src/lib/owner-reports.ts`, `src/lib/stop-card.ts` — our-side stops become a notice with Try again and Tell support; tests `tests/unit/dec6-e5-stop-support.test.ts`.
