@@ -501,16 +501,22 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // re-derived 2026-11-17 for owner questions: POST /api/owner-questions/[id]/chat-answer
   // adds one mutating, bearer-gated route: 169 mutating, 162 non-webhook, 53 patterns,
   // 57 templates, 56 bearer-ONLY.
-  it('API routes exporting a mutating method: 169 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(169);
+  //
+  // re-derived 2026-12-07 for E5's POST /api/tasks/{id}/tell-support (measured on
+  // the batch tree at 37c754be, independent of vitest): one more mutating route,
+  // so the census is 170 mutating, 163 non-webhook. Webhook totals stand (7 — the
+  // new route is not webhook-gated); bearer totals stand (53 patterns / 57
+  // templates / 56 bearer-ONLY — the route sits behind the existing board session).
+  it('API routes exporting a mutating method: 170 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(170);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 162 (169 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(162);
+  it('non-webhook write routes: 163 (170 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(163);
   });
 
   it('interface call templates found by multi-line scanner', () => {
