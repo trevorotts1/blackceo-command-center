@@ -7,8 +7,10 @@
  * what waits on the owner, what is stuck on our side, and the team's ideas.
  *
  * The facts are built from the Command Center's own records with NO model call,
- * so the report still goes out when a model is down. CORE-19 adds the CEO's up
- * to three recommendations on top of these same facts.
+ * so the report still goes out when a model is down. CORE-19's step then asks
+ * the CEO once for up to three recommendations built from these same facts and
+ * the owner's goals; they ride before the action line, and any failure, timeout
+ * or empty answer leaves the facts-only report unchanged.
  *
  * No spam, as rules: one message a day; never inside quiet hours; never a second
  * copy after a restart (the local date it sent is recorded in an `events` row);
@@ -33,6 +35,13 @@ import {
 import { notifySession, notifyTelegram, resolveOwnerChatId } from '@/lib/notify';
 import { tenantRegistryIdentities } from '@/lib/auth/tenant-context';
 import fs from 'fs';
+import type { ChatTransport } from '@/lib/ceo-chat/gateway';
+import {
+  MAX_RECOMMENDATIONS,
+  generateMorningRecommendations,
+  type MorningRecommendation,
+  type MorningReportFacts,
+} from '@/lib/jobs/owner-morning-recommendations';
 
 /** Every 10 minutes: the tick that makes 07:30 exact within ten minutes, and
  *  catches up after a restart later the same morning. */
@@ -242,6 +251,36 @@ export interface ComposeInput {
   waiting: AttentionRow[];
   stuck: number;
   namingLine: boolean;
+  /** CORE-19: already-formatted numbered lines, placed before the action line. */
+  recommendationLines?: string[];
+}
+
+function recommendationBlock(lines: string[] | undefined): string {
+  return lines && lines.length > 0 ? ['IDEAS FROM YOUR CEO', ...lines].join('\n') : '';
+}
+
+/** One plain numbered line per kept recommendation (CORE-19), at most three. */
+export function recommendationLinesOf(recs: MorningRecommendation[]): string[] {
+  const clean = (t: string) => t.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '');
+  return recs.slice(0, MAX_RECOMMENDATIONS).map(
+    (r, i) => `${i + 1}. ${clean(r.goal)}. ${clean(r.department)}: ${clean(r.firstStep)}.`,
+  );
+}
+
+/** Adapter: CORE-18's records -> the facts shape CORE-19's step reads. */
+export function toRecommendationFacts(input: {
+  done: DoneRow[];
+  working: Array<{ department: string; title: string }>;
+  waiting: AttentionRow[];
+  stuck: number;
+}): MorningReportFacts {
+  return {
+    doneYesterday: input.done.map((d) => ({ department: d.department, done: d.summary, where: d.where ?? '' })),
+    workingOnNow: input.working.map((w) => `${w.department}: ${w.title}`),
+    waitingOnOwner: input.waiting.map((w) => safe(w.title, 'One item')),
+    stuckCount: input.stuck,
+    ideas: input.done.map((d) => d.next).filter((n): n is string => Boolean(n)),
+  };
 }
 
 /**
@@ -260,6 +299,8 @@ export function composeMorningReport(input: ComposeInput): string {
     if (input.namingLine) {
       quiet.push('Your team now has a leader for each department.\nWant to name them?\nTell me, like: name Marketing Tom.');
     }
+    const quietRecs = recommendationBlock(input.recommendationLines);
+    if (quietRecs) quiet.push(quietRecs);
     quiet.push('Nothing for you to do.');
     quiet.push(`Code: ${MORNING_REPORT_CODE}`);
     return quiet.join('\n');
@@ -300,6 +341,9 @@ export function composeMorningReport(input: ComposeInput): string {
     if (config.ownerGoals.length > 0) lines.push(`Your goal: ${safe(config.ownerGoals[0], '').replace(/[.\s]+$/, '')}.`);
     blocks.push(['IDEAS FOR TODAY', ...lines].join('\n'));
   }
+
+  const recs = recommendationBlock(input.recommendationLines);
+  if (recs) blocks.push(recs);
 
   if (input.namingLine) {
     blocks.push(
@@ -364,12 +408,15 @@ function markNaming(): void {
 
 /**
  * The job the scheduler ticks. Optional overrides exist for tests only; in
- * production it is called with no arguments and sends through the same fan-out
- * address resolution E3 uses (owner chat and the owner's session).
+ * production it is called with no arguments and sends to the box's owner chat
+ * only (an owner-lane send resolved independently of any task row).
  */
 export async function runOwnerMorningReport(opts: {
   now?: Date;
   send?: (target: FanoutChannel, message: string) => boolean;
+  /** Tests only: a stand-in CEO transport for the recommendations step. */
+  recommendationTransport?: ChatTransport;
+  recommendationTimeoutMs?: number;
 } = {}): Promise<OwnerMorningReportResult> {
   if (process.env.DISABLE_OWNER_MORNING_REPORT === '1' || process.env.DISABLE_OWNER_MORNING_REPORT === 'true') {
     return { skippedReason: 'DISABLE_OWNER_MORNING_REPORT set', sent: 0 };
@@ -392,8 +439,27 @@ export async function runOwnerMorningReport(opts: {
     done, working: workingNow(), waiting: waitingRows(), stuck: stuckCount(),
   };
 
-  let text = composeMorningReport({ ...base, namingLine });
+  // CORE-19: one CEO call for up to three recommendations. Never throws and
+  // never holds the report; empty on any failure.
+  let recommendationLines: string[] = [];
+  try {
+    const recs = await generateMorningRecommendations({
+      facts: toRecommendationFacts(base),
+      ownerContext: config.ownerGoals.join('; '),
+      transport: opts.recommendationTransport,
+      timeoutMs: opts.recommendationTimeoutMs,
+    });
+    recommendationLines = recommendationLinesOf(recs);
+  } catch { recommendationLines = []; }
+
+  let text = composeMorningReport({ ...base, namingLine, recommendationLines });
   let plainCheck = checkPlainMessage(text);
+  if (recommendationLines.length > 0 && (text.length > MAX_CHARS || !plainCheck.ok)) {
+    // The recommendations never push the report over the cap or past the
+    // plain-words check: drop them and send the facts-only report.
+    text = composeMorningReport({ ...base, namingLine });
+    plainCheck = checkPlainMessage(text);
+  }
   if (!plainCheck.ok) {
     // The words must be readable: fall back to the quiet-day shape, never drop
     // the report itself. The problems are logged for the operator.

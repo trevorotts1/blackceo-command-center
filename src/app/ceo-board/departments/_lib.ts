@@ -12,7 +12,7 @@ const IDENTITY_ALIASES: Record<string, string> =
 export interface DepartmentRollUp {
   id: string;
   label: string;
-  /** The department's standard specialties (30 in total across the ten). */
+  /** The department's standard specialties (29 in total across the ten; General Task, the 30th, sits in `general`). */
   specialties: string[];
   /** Active identities this department owns, in list order. */
   active: string[];
@@ -24,7 +24,7 @@ export interface DepartmentRollUpResult {
   custom: string[];
 }
 
-/** The 30 standard floor specialties, in department order (WF-09 listing). */
+/** The 29 standard specialties the ten cards hold, in department order (WF-09 listing; General Task is the 30th, in `general`). */
 export function standardSpecialties(): string[] {
   return groupedDepartments().flatMap((department) => department.specialties);
 }
