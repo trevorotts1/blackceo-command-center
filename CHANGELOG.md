@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 CUST-B: a custom department saves and reloads
+
+- CUST-B (#911): `src/components/interview/DepartmentBoard.tsx`, `src/components/interview/QuestionCard.tsx`, `src/lib/interview-questions.v2.json` — a custom department chosen in the interview now saves through the answer route and reloads on return; tests `tests/unit/wfc-cust-b-custom-departments-saved.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 CORE-01: roster-gated lookups with department-head fallback
 
 - CORE-01 (#913): `src/app/api/tasks/[id]/dispatch/route.ts`, `src/lib/routing/executor-runtime.ts` — department and assignee lookups now read the box roster first and fall back to the department head instead of dispatching to an unknown owner; tests `tests/unit/core-01-department-head-fallback.test.ts`.
