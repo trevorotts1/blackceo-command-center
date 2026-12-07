@@ -26,6 +26,9 @@ export const APPROVAL_KINDS = [
   'automation_write',
   'pin_rotation',
   'design_board',
+  'stub_render',
+  'email_deploy',
+  'qc_session',
 ] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
