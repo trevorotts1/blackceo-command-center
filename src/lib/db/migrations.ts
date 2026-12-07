@@ -8962,6 +8962,56 @@ export const migrations: Migration[] = [
       console.log(`[Migration 185] stamped ${res.changes} ad-campaign card(s)`);
     },
   },
+  {
+    id: '186',
+    name: 'general_department_restamp',
+    up: (db) => {
+      // CORE-03 (DEC6 plan section 11): General is the eleventh department.
+      // Before it existed, a General Task workspace row was stamped
+      // department_group = 'operations-delivery' (migration 182/183). The
+      // vendored group map now homes `general-task` under `general`, so those
+      // stamped rows are stale — and 183 never re-runs (its applied-state is
+      // keyed on the id). This restamps ONLY rows the map now homes in
+      // `general`; every other value is left alone, and a second run is a
+      // true no-op. The row's id, slug, folder and head agent never move.
+      console.log('[Migration 186] General Task department_group re-stamp...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        console.log('[Migration 186] workspaces.department_group absent — nothing to restamp');
+        return;
+      }
+
+      // The one identity that moved. `departmentGroupOf` cannot be imported
+      // here (migrations run before routing is loaded, and the resolver reads
+      // the same vendored file this migration is about), so the move is
+      // stated once, narrowly: a General Task identity and its old home.
+      const rows = db
+        .prepare(
+          `SELECT id, slug, name FROM workspaces
+            WHERE department_group = 'operations-delivery'
+              AND (lower(id) IN ('general-task', 'dept-general-task', 'general')
+                OR lower(slug) IN ('general-task', 'dept-general-task', 'general')
+                OR lower(name) IN ('general task', 'general'))`,
+        )
+        .all() as { id: string; slug: string | null; name: string | null }[];
+      const restamp = db.prepare("UPDATE workspaces SET department_group = 'general' WHERE id = ?");
+      let stamped = 0;
+      for (const row of rows) stamped += restamp.run(row.id).changes;
+
+      // The housekeeping bucket seed.ts names "General" is not a department —
+      // it now sits beside a real one, so a client reading the board would see
+      // two "General" columns. Rename the display name only, and only while it
+      // is still the shipped default; the id and every other column stay.
+      const renamed = db
+        .prepare(
+          `UPDATE workspaces SET name = 'Unsorted'
+            WHERE id = 'default' AND lower(slug) = 'default' AND name = 'General'`,
+        )
+        .run().changes;
+
+      console.log(`[Migration 186] restamped ${stamped}/${rows.length} General Task row(s); renamed default bucket=${renamed}`);
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
