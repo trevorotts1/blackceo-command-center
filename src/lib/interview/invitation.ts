@@ -79,7 +79,12 @@ export async function createInterviewInvitation(req: NextRequest, recipientHash:
     }
     const ready = await readiness(req);
     const receipt = await ready.json();
-    if (ready.status !== 200 || receipt.ready !== true || receipt.interviewComplete !== false) {
+    // LINK-E: a ticket is a FORM artifact. Issue it on the form's own
+    // prerequisites (`formReady`), not on full runtime readiness — a missing
+    // persona catalog or interviewer model must not stop the client receiving
+    // an interview link. Completion still closes issuance, and an older
+    // readiness body without `formReady` is not trusted to issue.
+    if (receipt.formReady !== true || receipt.interviewComplete !== false) {
       return NextResponse.json({ error: 'interview_not_ready' }, { status: 409, headers });
     }
     const expiresAt = Math.floor(Date.now() / 1000) + INTERVIEW_INVITATION_TTL_SECONDS;
