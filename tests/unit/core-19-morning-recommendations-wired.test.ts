@@ -67,8 +67,8 @@ const ANSWER = [
 function seedWorking(id: string): void {
   const now = new Date().toISOString();
   db.run(
-    `INSERT INTO tasks (id, title, status, priority, department, created_at, updated_at)
-     VALUES (?, ?, 'in_progress', 'medium', 'marketing', ?, ?)`,
+    `INSERT INTO tasks (id, title, status, priority, department, created_at, updated_at, workspace_id, business_id)
+     VALUES (?, ?, 'in_progress', 'medium', 'marketing', ?, ?, NULL, NULL)`,
     [id, `Card ${id}`, now, now],
   );
 }
