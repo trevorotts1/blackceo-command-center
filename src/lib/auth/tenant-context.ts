@@ -147,12 +147,18 @@ export function invitationPrerequisites(context: { kind: TenantContext['kind']; 
   const reasons: string[] = [];
   if (context.kind !== 'self') reasons.push('dedicated_self_registration');
   if (context.installationId !== process.env.MC_INSTALLATION_ID) reasons.push('installation_id');
-  // LINK-6: the Cloudflare Access triple (issuer + audience + subjects) is a
-  // provisioning prerequisite for EDGE owner login, not for minting a ticket.
-  // The ticket is a signed bearer capability verified in-process by
-  // verifyTenantGrant, so refusing issuance over a missing triple blocked every
-  // box whose registry lacks it while the link itself would have worked.
-  // `access_identity_unregistered` is therefore no longer an issuance blocker.
+  // The Access triple (issuer + audience + subjects) is an issuance
+  // prerequisite, not merely an edge-login one: readiness and issuance must
+  // answer the SAME question the same way (items 07 + 13), so a host whose
+  // registry cannot verify the owner who opens a link is refused BY NAME here
+  // rather than promised a ticket it will never mint.
+  let registration: TenantRegistration | null = null;
+  try {
+    registration = tenantRegistration(context.host);
+  } catch {
+    registration = null;
+  }
+  if (!registration?.issuer || !registration?.audience || !registration.subjects?.length) reasons.push('access_identity_unregistered');
   return { issuable: reasons.length === 0, reasons };
 }
 
@@ -242,11 +248,7 @@ const jwks = new Map<string, { expires: number; keys: JsonWebKey[] }>();
  *  signature-verified, issuer/audience/expiry/claim-checked RS256 token. */
 export interface VerifiedAccessIdentity { sub: string; email: string | null; }
 async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<VerifiedAccessIdentity | null> {
-  // LINK-2 (1): a client-owned box (kind: 'self') needs ONLY the issuer and
-  // audience to verify an Access token — never the email list. A `client`-kind
-  // proxy host still requires its exact subject list, unchanged.
-  if (!reg.issuer || !reg.audience) return null;
-  if (reg.kind === 'client' && !reg.subjects?.length) return null;
+  if (!reg.issuer || !reg.audience || !reg.subjects?.length) return null;
   try {
     const issuer = new URL(reg.issuer);
     if (issuer.protocol !== 'https:') return null;
@@ -260,17 +262,9 @@ async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<
     // before first login, so the email form is what registries actually hold;
     // it matches ONLY the signed `email` claim, exactly (case-insensitive), and
     // is identical whether the owner signed in with Google or a one-time code.
-    const matched = reg.subjects?.includes(claims.sub) ? claims.sub as string
-      : signedEmail ? reg.subjects?.find(s => s.includes('@') && s.toLowerCase() === signedEmail.toLowerCase()) : undefined;
-    // LINK-2 (2): on a client-owned box (kind: 'self') ONE email list rules —
-    // Cloudflare's. Every existing box carries a one-email `subjects` list, so
-    // requiring membership refused every owner who signed in with any other
-    // address Cloudflare already accepted. A token that passed signature,
-    // issuer, audience, expiry and nbf is accepted, and its SIGNED email is the
-    // identity. An explicit allowedEmails list, when set, is still honoured.
-    // `kind: 'client'` keeps the exact-match rule above, unchanged.
-    const selfOwned = reg.kind === 'self';
-    if (!matched && !(selfOwned && signedEmail)) return null;
+    const matched = reg.subjects.includes(claims.sub) ? claims.sub as string
+      : signedEmail ? reg.subjects.find(s => s.includes('@') && s.toLowerCase() === signedEmail.toLowerCase()) : undefined;
+    if (!matched) return null;
     // Exact allowed-email allowlist, enforced ONLY on the signed `email` claim.
     // Unsigned headers never participate. When configured, a valid JWT whose
     // signed email is not listed is rejected — identity without authorization.
@@ -304,7 +298,7 @@ async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<
     if (!keyData || keyData.kty !== 'RSA') return null;
     const key = await crypto.subtle.importKey('jwk', keyData, {name: 'RSASSA-PKCS1-v1_5', hash:'SHA-256'}, false, ['verify']);
     if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes(sig), enc.encode(`${headerRaw}.${payloadRaw}`))) return null;
-    return { sub: matched ?? signedEmail!, email: signedEmail };
+    return { sub: matched, email: signedEmail };
   } catch { return null; }
 }
 export async function resolveTenantContext(request: { headers: Headers }): Promise<TenantContext> {

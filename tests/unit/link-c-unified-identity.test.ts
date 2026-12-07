@@ -1,18 +1,7 @@
 /**
- * LINK-C — one email list, and signatures that survive.
+ * LINK-C — signatures that survive, and the cookie path.
  *
  * Defects this pins (DEC6 diagnosis):
- *   LINK-2  Every existing box carries a one-email `subjects` list filled with
- *           the contact email on file, so any other owner email that Cloudflare
- *           Access accepts is refused here. On a client-owned box (`kind:
- *           'self'`) the ONLY identity list is Cloudflare's: a token that
- *           passes signature, issuer, audience and expiry is accepted, and its
- *           signed email becomes the identity. An explicit `allowedEmails`
- *           list, when set, is still honoured. `kind: 'client'` keeps the
- *           exact-match rule.
- *   LINK-6  A ticket was refused with `access_identity_unregistered` unless the
- *           registry carried the Access triple — a provisioning prerequisite,
- *           not a verification of whoever opens the link.
  *   LINK-9  Tickets and sessions signed with the main API token died the moment
  *           a dedicated secret was added, because verification read only the
  *           dedicated secret. Verification now tries the dedicated secret
@@ -23,6 +12,12 @@
  *           application cookie is domain/subdomain-scoped unless the opt-in
  *           Cookie Path Attribute is enabled, and Bypass disables edge
  *           enforcement for the matching path only.
+ *
+ * The registry subject list stays authoritative: an Access token whose signed
+ * email is not a registered subject is refused on every kind of host. The
+ * `kind: 'self'` email-list relaxation and the LINK-6 issuance relaxation are
+ * NOT part of this branch — both contradict the items 07 + 13 contract that
+ * readiness and issuance answer the same question the same way.
  *
  * Isolated: no DB, no network (JWKS fetch stubbed), made-up hosts.
  */
@@ -88,22 +83,24 @@ function request(host: string, headers: Record<string, string> = {}) {
   return { headers: new Headers({ host, ...headers }) };
 }
 
-test('self box: a valid token for an email NOT on the registry list is accepted, and its signed email is the identity', async () => {
+test('a registered email is the identity on a self box', async () => {
   const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
   const context = await resolveTenantContext(request(selfHost, {
-    'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example'),
+    'cf-access-jwt-assertion': accessJwt('contact@lane.example'),
   }));
   assert.equal(context.kind, 'self');
-  assert.equal(context.subject, 'stranger@elsewhere.example');
-  assert.equal(context.email, 'stranger@elsewhere.example');
+  assert.equal(context.subject, 'contact@lane.example');
+  assert.equal(context.email, 'contact@lane.example');
 });
 
-test('client box: the same valid token is refused — exact match is unchanged', async () => {
+test('a signed email outside the registry subject list is refused on every kind of box', async () => {
   const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
-  await assert.rejects(
-    resolveTenantContext(request(clientHost, { 'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example') })),
-    'client-kind host must only accept a registered subject',
-  );
+  for (const host of [selfHost, clientHost]) {
+    await assert.rejects(
+      resolveTenantContext(request(host, { 'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example') })),
+      `${host} must only accept a registered subject`,
+    );
+  }
 });
 
 test('a wrong audience is refused everywhere', async () => {
@@ -118,23 +115,25 @@ test('a wrong audience is refused everywhere', async () => {
 
 test('an explicit allowedEmails list is still honoured on a self box', async () => {
   const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
-  await withRegistry({ [selfHost]: { ...registeredSelf, allowedEmails: ['listed@lane.example'] } }, async () => {
+  await withRegistry({ [selfHost]: {
+    ...registeredSelf, subjects: ['contact@lane.example', 'listed@lane.example'],
+    allowedEmails: ['listed@lane.example'],
+  } }, async () => {
     await assert.rejects(
-      resolveTenantContext(request(selfHost, { 'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example') })),
-      'an unlisted signed email is refused when allowedEmails is set',
+      resolveTenantContext(request(selfHost, { 'cf-access-jwt-assertion': accessJwt('contact@lane.example') })),
+      'a registered subject absent from allowedEmails is refused',
     );
     const listed = await resolveTenantContext(request(selfHost, { 'cf-access-jwt-assertion': accessJwt('listed@lane.example') }));
     assert.equal(listed.subject, 'listed@lane.example');
   });
 });
 
-test('issuance: a self registration without the Access triple is no longer blocked (LINK-6)', async () => {
+test('issuance: a self registration without the Access triple is refused by name (items 07 + 13)', async () => {
   const { invitationPrerequisites } = await import('../../src/lib/auth/tenant-context');
   await withRegistry({ [selfHost]: { ...identity, kind: 'self' } }, () => {
     const gate = invitationPrerequisites({ kind: 'self', installationId: identity.installationId, host: selfHost });
-    assert.equal(gate.issuable, true);
-    assert.deepEqual(gate.reasons, []);
-    assert.ok(!gate.reasons.includes('access_identity_unregistered'));
+    assert.equal(gate.issuable, false);
+    assert.deepEqual(gate.reasons, ['access_identity_unregistered']);
   });
 });
 
@@ -163,8 +162,8 @@ test('a session signed with the main token still verifies after a dedicated secr
 test('item 5: with no header, the same token is read from the CF_Authorization cookie and verified identically', async () => {
   const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
   const context = await resolveTenantContext(request(selfHost, {
-    cookie: `CF_Authorization=${accessJwt('cookie@elsewhere.example')}`,
+    cookie: `CF_Authorization=${accessJwt('contact@lane.example')}`,
   }));
-  assert.equal(context.subject, 'cookie@elsewhere.example');
-  assert.equal(context.email, 'cookie@elsewhere.example');
+  assert.equal(context.subject, 'contact@lane.example');
+  assert.equal(context.email, 'contact@lane.example');
 });
