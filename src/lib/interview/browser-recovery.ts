@@ -20,7 +20,7 @@ export const INTERVIEW_SESSION_ERROR_HELP: Record<string, string> = {
   session_expired_or_missing: INTERVIEW_SIGN_IN_HELP,
   invalid_enrollment: 'This interview link is not valid. Ask your operator for a fresh private link — your saved answers are still there and will resume once you sign in with it.',
   enrollment_session_mismatch: 'You are signed in as a different person than this link was issued for. Sign out, then re-open your own private interview link.',
-  interview_already_complete: 'This interview is already complete — there is nothing left to sign in to. Your operator can confirm the finished result.',
+  interview_already_complete: 'This interview is already complete. There is nothing left to sign in to — your dashboard is where to continue.',
   enrollment_unavailable: 'Sign-in is temporarily unavailable. Please retry; there is no need to start over.',
 };
 export function signInHelpForSessionError(code: string | null | undefined): string {
@@ -29,7 +29,40 @@ export function signInHelpForSessionError(code: string | null | undefined): stri
   }
   return INTERVIEW_SIGN_IN_HELP;
 }
+/** The interview is finished: that is a receipt, not a sign-in problem. The
+ *  caller sends the client to the dashboard instead of showing link advice. */
+export function accessErrorIsFinished(help: string | null | undefined): boolean {
+  return help === INTERVIEW_SESSION_ERROR_HELP.interview_already_complete;
+}
 export const INTERVIEW_RETRY_HELP = 'Your saved progress is temporarily unavailable. Please retry; there is no need to start over.';
+
+/**
+ * UX-A: honest expectations, three short lines each. The welcome says what the
+ * interview is and that answers save on the way; the finish says what pressing
+ * the build trigger starts and where its progress lives. Neither promises a
+ * minute count or a message that a blocked finalization may never send.
+ */
+export const INTERVIEW_WELCOME_LINES: readonly string[] = [
+  '15 short questions, about 12 minutes — most of them one tap.',
+  'Every answer is saved as you go on your own system, so you can close this page and come back with the same link.',
+  'When you finish, building your AI workforce starts, and your dashboard shows its progress.',
+];
+export const INTERVIEW_FINISH_LINES: readonly string[] = [
+  'Pressing this saves your final answers and starts the build right away.',
+  'The build takes as long as it takes — the next page shows its live progress.',
+  'You can close that page; your dashboard shows the same progress when you come back.',
+];
+
+/** The refusal body's own `error` code, when it is JSON (read-only). */
+export async function refusalCode(response: Response): Promise<string | null> {
+  try {
+    const payload: unknown = await response.clone().json();
+    const code = payload && typeof payload === 'object' ? (payload as Record<string, unknown>).error : null;
+    return typeof code === 'string' ? code : null;
+  } catch {
+    return null;
+  }
+}
 
 export function verifiedProgress(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
