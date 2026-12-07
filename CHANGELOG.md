@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E7: one waiting-on-you list
+
+- E7 (#909): `src/app/api/attention/route.ts`, `src/app/approvals/page.tsx`, `src/components/approvals/ApprovalsBadge.tsx`, `src/lib/attention.ts` — one waiting-on-you list over five existing stores; tests `tests/unit/attention-e7.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E6: four blocks that were never the client problem removed
 
 - E6 (#907): `src/lib/task-dispatcher.ts`, `src/lib/tasks.ts` — four blocks that were never the client's problem are removed from the client surface; tests `tests/unit/e6-four-blocks-not-clients-problem.test.ts`.
