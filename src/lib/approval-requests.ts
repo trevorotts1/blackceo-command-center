@@ -29,8 +29,16 @@ import {
   registeredClientIdentity,
 } from '@/lib/launch-approvals';
 
-/** Kinds the owner can approve: the two the safety gate reads, plus a money cap. */
-export const REQUEST_KINDS = ['automation_write', 'publish', 'paid_asset_budget'] as const;
+/**
+ * Kinds the owner can approve: every kind the onboarding helper can ask about
+ * (shared-utils/owner_approval/owner_approval.py KINDS). Each travels the same
+ * request / deliver / decide / wait path; none implies another (F2, Skill 75
+ * cause 2 — the helper's six other kinds were refused 400 at this door).
+ */
+export const REQUEST_KINDS = [
+  'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
+  'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
+] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 
 export type RequestStatus = 'pending' | 'approved' | 'changes_requested' | 'expired';
