@@ -9,7 +9,7 @@ import { getSession } from '@/lib/interview/store';
 import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
 import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
-import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, departmentHeadRuntimeId, departmentOf } from '@/lib/routing/department-groups';
 import { resolveActiveCompanyId } from '@/lib/company';
 import { boardWhereClause, assertBoardNotSilentlyEmpty, BoardScopeError } from '@/lib/workspaces/board-query';
 
@@ -38,16 +38,11 @@ interface DepartmentEntry {
 }
 
 /**
- * CORE-20 — the runtime id a department's tasks resolve to (CORE-01's rule:
- * `dept-<department_group>`; General keeps `dept-general-task` on every box).
- * A custom workspace has no group and keeps its own head agent.
+ * CORE-20 — the runtime id a department's tasks resolve to is CORE-01's rule
+ * (`dept-<department_group>`; General keeps `dept-general-task` on every box),
+ * computed by `departmentHeadRuntimeId` in src/lib/routing/department-groups.ts
+ * (route files may only export route handlers — Next.js TS2344 otherwise).
  */
-export function departmentHeadRuntimeId(departmentGroup: string | null | undefined): string | null {
-  const dept = (departmentGroup ?? '').trim().toLowerCase();
-  if (!dept) return null;
-  if (dept === 'general' || dept === 'general-task') return 'dept-general-task';
-  return `dept-${dept}`;
-}
 
 /** The roster's runtime id → display name, read once per request. */
 function rosterNames(): Map<string, string> {

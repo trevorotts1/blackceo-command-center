@@ -40,13 +40,13 @@ process.env.DATABASE_PATH = path.join(ROOT, 'mission-control.test.db');
 type DbModule = typeof import('../../src/lib/db');
 type RouteModule = typeof import('../../src/app/api/departments/route');
 type SidebarModule = typeof import('../../src/components/AgentsSidebar');
-type OverviewModule = typeof import('../../src/app/overview/page');
+type MorningReportModule = typeof import('../../src/lib/morning-report');
 
 let db: ReturnType<DbModule['getDb']>;
 let closeDb: DbModule['closeDb'];
 let GET: RouteModule['GET'];
 let departmentHeadLabel: SidebarModule['departmentHeadLabel'];
-let latestMorningReport: OverviewModule['latestMorningReport'];
+let latestMorningReport: MorningReportModule['latestMorningReport'];
 
 const NOW = '2026-12-06T12:00:00.000Z';
 
@@ -78,7 +78,8 @@ test.before(async () => {
 
   GET = ((await import('../../src/app/api/departments/route')) as RouteModule).GET;
   departmentHeadLabel = ((await import('../../src/components/AgentsSidebar')) as SidebarModule).departmentHeadLabel;
-  latestMorningReport = ((await import('../../src/app/overview/page')) as OverviewModule).latestMorningReport;
+  latestMorningReport = ((await import('../../src/lib/morning-report')) as MorningReportModule)
+    .latestMorningReport;
 });
 
 test.after(() => {
