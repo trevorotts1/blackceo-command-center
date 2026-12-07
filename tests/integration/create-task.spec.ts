@@ -22,44 +22,345 @@
  * the second `test.describe` block below.
  */
 
+import { execFileSync } from 'node:child_process';
 import { test, expect, request, type Page } from 'playwright/test';
+import { DEV_SERVER_NODE_OPTIONS } from '../../playwright.create-task.config';
 import { BASE_URL, MACHINE_TOKEN } from './create-task.fixture';
 
 test.beforeAll(async () => {
+  // RV-03 (fix): a COLD dev server pays boot migrations (~15s) plus the first
+  // compiles of 17 warm-up routes inside this ONE hook, and the hook inherits
+  // the 60s test timeout — measured over budget in the fresh-container proof
+  // (beforeAll hook timeout of 60000ms exceeded on the first iteration). The
+  // warm-up is an allowance in the same sense as the 45s board waits below:
+  // no assertion changes, no retry count and no per-TEST timeout is raised,
+  // only this hook's own budget.
+  test.setTimeout(180_000);
   const probe = await request.newContext({ baseURL: BASE_URL });
   try {
     const res = await probe.get('/api/health', { timeout: 10_000 });
     expect(res.ok(), `dev server not reachable at ${BASE_URL}/api/health`).toBeTruthy();
+
+    // RV-03 REGRESSION LOCK for the flake this suite exists to kill.
+    //
+    // Root cause, reproduced in the CI image: `next dev` self-restarts when
+    // used heap passes 80% of the V8 heap limit ("Server is approaching the
+    // used memory threshold, restarting..."); the test running at that moment
+    // fails with ERR_CONNECTION_REFUSED and the NEXT one passes against the
+    // restarted server — the "failed twice, passed on the third try" shape.
+    // playwright.create-task.config.ts raises that ceiling via NODE_OPTIONS on
+    // the webServer it spawns. Drop that line and the flake is back, so it is
+    // checked here rather than trusted.
+    //
+    // Real check, not trust: spawn Node with the EXACT NODE_OPTIONS the config
+    // gives the dev server and assert the heap limit it actually yields. If the
+    // config ever drops or lowers the ceiling, this fails here instead of
+    // turning into the old intermittent ERR_CONNECTION_REFUSED.
+    {
+      // `node` from PATH (the same node `npm run dev` resolves), printing the
+      // numeric heap limit with no other output. process.execPath inside a
+      // Playwright worker is not a plain node, which silently yielded NaN.
+      // Minimal, explicit env: inheriting the worker's env has proven unreliable
+      // here, and the ONLY variable this check is about is NODE_OPTIONS.
+      const limitBytes = Number(
+        execFileSync('node', ['-p', 'require("v8").getHeapStatistics().heap_size_limit'], {
+          env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', NODE_OPTIONS: DEV_SERVER_NODE_OPTIONS },
+          encoding: 'utf-8',
+        }).trim(),
+      );
+      expect(Number.isFinite(limitBytes), `could not read the heap limit (got ${limitBytes})`).toBe(true);
+      expect(
+        limitBytes,
+        `dev-server heap limit is ${Math.round(limitBytes / 1024 ** 3)}GB (NODE_OPTIONS=${DEV_SERVER_NODE_OPTIONS}); next dev self-restarts below ~4.5GB and kills tests mid-run`,
+      ).toBeGreaterThanOrEqual(6 * 1024 ** 3);
+    }
+
+    // RV-03 — pay the cold dev-server compile ONCE, here, instead of inside
+    // whichever test happens to run first.
+    //
+    // This suite stands up a fresh `next dev` every run and `next dev` compiles
+    // a route on its first hit. Measured in CI (job 146054785647): /tasks/all
+    // 9.8s, the board's first data calls 2-6s each. The first test's
+    // assertions carry 15-20s budgets, so that one test absorbed the whole
+    // compile bill and flaked, while later tests reused the warm routes and
+    // passed — the "failed twice, passed on the third try" shape. Warming the
+    // exact requests a board render makes moves that cost out of every test's
+    // timeout window. Failures here are NOT fatal: the tests themselves still
+    // assert what matters (and the first one would fail with a clearer error
+    // than "route not compiled").
+    for (const path of [
+      '/tasks/all',
+      '/api/tasks',
+      '/api/agents',
+      '/api/workspaces',
+      // The per-column agent lists and the board's header calls; each of these
+      // is a separate route compile on first hit.
+      '/api/agents?workspace_id=presentations',
+      '/api/agents?workspace_id=anthology',
+      '/api/agents?workspace_id=podcast',
+      '/api/openclaw/sessions?session_type=subagent&status=active',
+      '/api/workspaces?stats=true',
+      '/api/events/client-feed?limit=50',
+      '/api/approval-requests?status=pending',
+      '/api/council/capabilities',
+      '/api/interview/state',
+      '/api/settings/board-slas',
+      '/api/clients',
+      '/api/logo',
+      '/api/system/status',
+    ]) {
+      await probe.get(path, { timeout: 60_000 }).catch(() => undefined);
+    }
   } finally {
     await probe.dispose();
   }
 });
 
 /**
- * Fire the sanctioned interview-gate cookie setter (root layout's
- * InterviewGateSync shim reads the fixture's pre-seeded
- * interviewComplete:true build-state and mints the signed cookie). Mirrors
- * the poll used in interview-lock.spec.ts's UNLOCK test — the setter is
- * fire-and-forget, so we reload an exempt page until the app itself confirms.
+ * RV-03 — DASHBOARD UNLOCK WITHOUT RACING HYDRATION.
+ *
+ * The old helper re-navigated to /interview on EVERY poll iteration and waited
+ * for that page's InterviewGateSync shim to complete a fire-and-forget server
+ * action. Each navigation aborts the previous page's in-flight hydration, so on
+ * a cold `next dev` (the create-task suite spawns one every run; /interview
+ * compiled in 17-20s in CI) the action frequently never landed, the signed
+ * `mc_interview_complete` cookie was never minted, and /tasks/all stayed 302
+ * for the whole 30s poll — the exact CI failure "Received: 302".
+ *
+ * The gate cookie is now pre-signed in playwright.create-task.config.ts (same
+ * HMAC the middleware verifies), so this only has to wait for the server to
+ * admit the session. No re-navigation loop.
  */
 async function unlockDashboard(page: Page): Promise<void> {
+  // RV-03 (fix): NAVIGATE ONCE, then poll the status check only.
+  //
+  // The old helper re-navigated to /interview on EVERY poll iteration. Each
+  // navigation aborts the previous page's in-flight hydration — and on the
+  // server those aborted renders/fetches surface as "Error: aborted
+  // (ECONNRESET)" uncaught exceptions. With the startup-lock handler gone
+  // (playwright.create-task.config.ts sets DISABLE_STARTUP_LOCK=1 so the
+  // server no longer exits on them) this is log noise, but it is OUR noise:
+  // the spec's own comment block below (the cookie-minting race) already
+  // documented navigation-abort as the failure mechanism, so stop triggering
+  // it rather than merely surviving it. A same-origin document is still
+  // required before relative fetches resolve — the single /interview goto
+  // provides it; it is gate-exempt so it never redirects. The poll then only
+  // probes /tasks/all's status (page.request survives navigation), backing
+  // off while the cold dev server compiles the route.
+  await page.goto('/interview', { waitUntil: 'domcontentloaded' });
   await expect
     .poll(
       async () => {
-        const resp = await page.goto('/interview', { waitUntil: 'domcontentloaded' });
-        void resp;
-        // /tasks/all resolves 200 (not a 302 → /interview) once the cookie is set.
+        // /tasks/all resolves 200 (not a 302 → /interview) once the gate cookie
+        // is present and valid. A COLD dev server has to compile the route on
+        // its first hit (measured 6-10s in CI); the poll interval below
+        // deliberately backs off so a slow first compile is waited out rather
+        // than re-requested every 500ms.
         const check = await page.request.get('/tasks/all', { maxRedirects: 0 });
         return check.status();
       },
       {
-        timeout: 30_000,
-        intervals: [500, 1_000, 2_000, 3_000],
-        message: 'dashboard never unlocked (interview gate cookie was never minted complete)',
+        timeout: 60_000,
+        intervals: [1_000, 2_000, 5_000],
+        message: 'dashboard never unlocked (interview gate cookie was never accepted)',
       },
     )
     .toBe(200);
 }
+
+/**
+ * RV-03 (fix) — PER-TEST STATE CLEANUP.
+ *
+ * The fixture is ONE SQLite database for the whole run, and --repeat-each (and
+ * CI retries) re-execute every test against it. Two tests in this file CREATE
+ * ROWS that change what later iterations observe:
+ *   • the specialty test creates a `graphics` workspace, and the second run's
+ *     create then 400s on the duplicate (tasks referencing it block a hard
+ *     delete, so the row survives its own cleanup);
+ *   • the workspace/SSE test seeds a worker into a department workspace, and
+ *     later runs' title-only create is keyword-routed into that leftover
+ *     department (the seeded worker, plus any trio workers the boot-time
+ *     auto-seed drops into live workspaces), so `assigned_agent_id` is no
+ *     longer NULL and `department` is no longer NULL — exactly the assertions
+ *     the default-payload tests make.
+ * Both are artefacts of sharing one DB, not product regressions: the product
+ * contract is "a fresh box, one create". These helpers make every iteration
+ * start from that contract.
+ *
+ * WHY ARCHIVE IS THE GUARANTEE (not un-archive, not only a fallback): the
+ * routing universe (loadDepartments) and the agent pool (fetchAgentsWithLoad)
+ * both filter `workspaces.archived_at IS NULL`, and the trio auto-seed skips
+ * archived workspaces — so an ARCHIVED leftover department is invisible to
+ * routing, while an UN-ARCHIVED one silently becomes a routing candidate for
+ * every later create in the shared DB (the observed da-agent-<ws> /
+ * e2e-dept-<ws> leaks). The previous fallback called DELETE .../archive, which
+ * is the UN-ARCHIVE endpoint — it resurrected the leftover instead of retiring
+ * it. The helper therefore ARCHIVES FIRST (one fast bearer POST that carries
+ * the whole guarantee), then tidies best-effort — see the comments at the top
+ * of the function for why the archive must fire before the slow tail.
+ *
+ * WHY THE BEARER CALLER: /api/workspaces/[id] (DELETE) is in
+ * BEARER_REQUIRED_WRITE_ROUTES, so an in-page fetch (no Authorization header)
+ * is 401'd by the middleware before the handler runs. page.request with the
+ * fixture's MACHINE_TOKEN reaches the handler (and the archive POST uses the
+ * same bearer caller so it never depends on a loaded same-origin page).
+ *
+ * WHY TASKS ARE ONLY ARCHIVED: DELETE /api/tasks/[id] hard-deletes, but
+ * task_request_keys rows (task_id REFERENCES tasks(id), no ON DELETE action)
+ * outlive the handler's child-row cleanup, so the final DELETE fails with
+ * FOREIGN KEY constraint failed on every task this suite creates. An archived
+ * task row is hidden from the board and from routing — archive is lossless
+ * and sufficient here; the hard-delete 500 noise is gone.
+ *
+ * Best-effort — cleanup must never turn a passing assertion into a red run.
+ */
+async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promise<void> {
+  // RV-03 (fix-r2): ARCHIVE FIRST, then tidy.
+  //
+  // The r2 ticket's own finding is repeated here: even with the bearer archive
+  // caller added (36d5c697), the server log at qc-r2/run5 shows the workspace
+  // staying live — four cleanup cycles reached agents → archive-tasks →
+  // DELETE (400) and the archive POST STILL never reached the server (no log
+  // line, no "stayed live" warn). A /tmp probe rules out the transport:
+  // page.request.post with only { headers } sends the request and observes the
+  // response (probe: post ok true). What kills it is TIME: every call in this
+  // helper pays a dev-server compile (measured 7-12.5s per request in run5),
+  // and the caller's 60s test/beforeEach budget expires between the DELETE
+  // response and the awaited archive — Playwright cancels the request
+  // in-flight, the endpoint never logs it, and the outer best-effort catch
+  // swallows the cancellation silently. The workspace stays LIVE, auto-seed
+  // re-materializes agents into it ("Seeded ... across 5 workspaces", logged
+  // every repeat), and the leftovers route later creates.
+  //
+  // So the ORDER flips: the ONE request that carries the guarantee ("this
+  // department can never route a later create again") fires FIRST, before a
+  // second of the budget is spent — one bearer POST, no compiles after the
+  // first hit (routes are warm by then). archiving a workspace hides it from
+  // the board, from loadDepartments, from fetchAgentsWithLoad and from the
+  // trio auto-seed, so it can never route a later create again. Only THEN the
+  // tidy tail (agents, task archives, optional hard delete) runs, inside its
+  // own catch so its failures can never unravel the guarantee, and its errors
+  // are WARN-logged instead of silently swallowed so a stuck cleanup is
+  // visible in the run log, not invisible:
+  try {
+    const arch = await page.request.post(`/api/workspaces/${workspaceId}/archive`, {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+    if (!arch.ok()) {
+      console.warn(`[cleanup] workspace ${workspaceId} archive failed: POST ${arch.status()}`);
+    }
+  } catch (err) {
+    console.warn(`[cleanup] workspace ${workspaceId} archive request threw: ${err}`);
+  }
+
+  // Tidy tail — best-effort; the archive above already carries the guarantee.
+  try {
+    // Retire the agents first: DELETE /api/workspaces/[id] refuses when any
+    // agent still references the workspace, and leftover agents in a live
+    // workspace are routing candidates in their own right — irrelevant for
+    // an ARCHIVED one (never a candidate), but retiring them keeps the DB
+    // small across --repeat-each iterations.
+    const agents = await page.request.get('/api/agents', {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+    if (agents.ok()) {
+      const body = (await agents.json()) as { agents?: Array<{ id: string; workspace_id?: string | null }> };
+      for (const agent of body.agents ?? []) {
+        if (agent.workspace_id === workspaceId) await deleteAgent(page, agent.id);
+      }
+    }
+
+    // Archive the tasks (lossless; hard delete is refused by the
+    // task_request_keys FK — see the block comment above).
+    const tasks = await pageFetchJson<Array<{ id: string }>>(
+      page,
+      `/api/tasks?workspace_id=${encodeURIComponent(workspaceId)}&includeArchived=true`,
+    );
+    for (const task of tasks.body ?? []) {
+      await pageFetchJson(page, `/api/tasks/${task.id}/archive`, { method: 'POST' });
+    }
+
+    // Hard delete when nothing references the row anymore (bearer caller).
+    // /api/workspaces/[id] DELETE is the BEARER caller (in-page fetch 401s —
+    // see the block comment above). It usually still 400s here (the delete
+    // guard counts archived task rows), which is fine: the archive above
+    // already made this workspace routing-invisible.
+    const del = await page.request.delete(`/api/workspaces/${workspaceId}`, {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+    if (!del.ok) {
+      console.warn(`[cleanup] workspace ${workspaceId} hard delete refused (archived row stays): ${del.status()}`);
+    }
+  } catch (err) {
+    console.warn(`[cleanup] workspace ${workspaceId} tidy skipped after archive: ${err}`);
+  }
+}
+
+async function deleteAgent(page: Page, agentId: string): Promise<void> {
+  try {
+    await page.request.delete(`/api/agents/${agentId}`, {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+  } catch {
+    /* best-effort cleanup */
+  }
+}
+
+/**
+ * RV-03 — RESET THE WORKFORCE STATE BEFORE EACH TEST.
+ *
+ * The fixture DB is shared by every test (and every --repeat-each iteration /
+ * CI retry), and three of these tests assert ROUTING OUTCOMES:
+ *   • title-only create must persist assigned_agent_id NULL,
+ *   • untouched department picker must persist department NULL,
+ *   • the SSE create must produce a routing event.
+ * Those assertions are only deterministic on the state the product contract
+ * assumes: a fresh box with no workforce. Instead, boot migrations AUTO-SEED
+ * the trio (QC / Research / Devil's Advocate) agents into the default
+ * workspaces, and an earlier test seeds a worker agent and a department
+ * workspace — so a "minimal" create really is routed (`da-agent-<ws>`), is
+ * backfilled with a department slug, and the routing proof changes shape.
+ * Verified: 6/20 failed in the CI image with exactly those three causes, all
+ * of them on repeats, never on the first run of a test.
+ *
+ * So: before every test, retire the department workspaces (and the agents in
+ * them) the suite itself can leave behind, restoring the "fresh box" state.
+ * Uses the real
+ * APIs (bearer for agents and workspace deletes; ARCHIVE (not un-archive) as
+ * the workspace fallback — see deleteWorkspaceWithTasks for why an archived
+ * leftover is the only state that cannot route a later create). Best-effort —
+ * cleanup never turns a passing assertion into a red run.
+ */
+async function resetWorkforceState(page: Page): Promise<void> {
+  try {
+    // A same-origin document is required for pageFetchJson().
+    await unlockDashboard(page);
+
+    const workspaces = await pageFetchJson<Array<{ id: string; slug: string; name: string; archived_at?: string | null }>>(
+      page,
+      '/api/workspaces?includeArchived=true',
+    );
+    for (const workspace of workspaces.body ?? []) {
+      // Only rows this suite creates: the specialty fixture and "E2E Dept …".
+      // LIVE leftovers are the dangerous ones (they are routing candidates);
+      // deleteWorkspaceWithTasks archives the workspace FIRST (the one
+      // request that carries the guarantee) and then tidies best-effort, so
+      // a repeat-2+ run always starts from a routing-clean universe.
+      if (
+        (workspace.slug === 'graphics' || /^e2e-dept-/.test(workspace.slug) || /^E2E Dept /.test(workspace.name)) &&
+        !workspace.archived_at
+      ) {
+        await deleteWorkspaceWithTasks(page, workspace.id);
+      }
+    }
+  } catch (err) {
+    console.warn(`[cleanup] resetWorkforceState stopped early: ${err}`);
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  await resetWorkforceState(page);
+});
 
 /**
  * The first-visit product walkthrough ("Kanban walkthrough · 1 of 6") renders
@@ -89,7 +390,13 @@ test.describe('Create New Task — real UI, real API, real DB', () => {
     await unlockDashboard(page);
 
     await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
 
     await dismissWalkthroughIfPresent(page);
 
@@ -173,7 +480,13 @@ test.describe('Create New Task — Department picker', () => {
     await unlockDashboard(page);
 
     await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
     await dismissWalkthroughIfPresent(page);
 
     const title = `E2E dept-untouched ${Date.now()}`;
@@ -212,20 +525,49 @@ test.describe('Create New Task — Department picker', () => {
     await unlockDashboard(page);
 
     await page.goto('/tasks/all', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
     await dismissWalkthroughIfPresent(page);
 
     // F-18: the picker lists this box's REAL workspaces, so seed one whose slug
     // IS a specialty of the ten departments ("graphics" -> Creative & Media).
     // Created before the modal mounts, since the picker reads /api/workspaces
     // once on mount.
+    //
+    // RV-03: the previous iteration (--repeat-each / a CI retry) may have left
+    // its `graphics` workspace behind — reuse it instead of 400ing on the
+    // duplicate name, and archive whatever this test created below. resetWorkforceState
+    // archives the leftover between iterations (an archived leftover cannot
+    // route a later create), so the un-archive here is what makes it usable
+    // for THIS test's own specialty pick — the one legitimate un-archive.
     const specialty = 'graphics';
-    const wsRes = await pageFetchJson<{ slug: string }>(page, '/api/workspaces', {
-      method: 'POST',
-      body: { name: 'Graphics' },
-    });
-    expect(wsRes.ok, `POST /api/workspaces -> ${wsRes.status}`).toBeTruthy();
-    expect(wsRes.body.slug).toBe(specialty);
+    // ?includeArchived=true: a leftover archived `graphics` row still holds the
+    // slug (the duplicate check is a plain slug lookup), so it MUST be seen here.
+    const workspacesBefore = await pageFetchJson<Array<{ id: string; slug: string; archived_at?: string | null }>>(
+      page,
+      '/api/workspaces?includeArchived=true',
+    );
+    const existingGraphics = (workspacesBefore.body ?? []).find((w) => w.slug === specialty);
+    let createdWorkspaceId: string | null = null;
+    if (existingGraphics) {
+      // Reuse it, and un-archive if a previous iteration left it archived.
+      if (existingGraphics.archived_at) {
+        await pageFetchJson(page, `/api/workspaces/${existingGraphics.id}/archive`, { method: 'DELETE' });
+      }
+    } else {
+      const wsRes = await pageFetchJson<{ id: string; slug: string }>(page, '/api/workspaces', {
+        method: 'POST',
+        body: { name: 'Graphics' },
+      });
+      expect(wsRes.ok, `POST /api/workspaces -> ${wsRes.status}`).toBeTruthy();
+      expect(wsRes.body.slug).toBe(specialty);
+      createdWorkspaceId = wsRes.body.id;
+    }
 
     const title = `E2E dept-specialty ${Date.now()}`;
     await page.locator('[data-walkthrough="new-task"]').click();
@@ -258,6 +600,10 @@ test.describe('Create New Task — Department picker', () => {
       created?.department,
       'the chosen specialty must be stored verbatim on the task row',
     ).toBe(specialty);
+
+    // RV-03: leave the fixture as this test found it (see deleteWorkspaceWithTasks —
+    // hard delete when unreferenced, ARCHIVE as the fallback, never un-archive).
+    if (createdWorkspaceId) await deleteWorkspaceWithTasks(page, createdWorkspaceId);
   });
 });
 
@@ -330,6 +676,13 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
   test('department-workspace create stamps real workspace_id + department; a second, independent create is picked up live via SSE with routing + persona-pin kicked off', async ({
     page,
   }) => {
+    // RV-03 (fix): on a cold dev server the FIRST /workspace/<slug> render
+    // compiled in 35s (fresh-container proof), and this test's own assertions
+    // then carry the 45s board allowance — 35s + 45s overshoots the inherited
+    // 60s test budget before anything could assert. Same allowance class as
+    // the 45s column waits (no assertion, no retry, no suite-wide change):
+    // this test alone gets room to pay the compile it provokes.
+    test.setTimeout(120_000);
     // A same-origin page must be loaded before any pageFetchJson() call below
     // (relative fetch() needs a document to resolve against, and the gate
     // needs the real Origin header a loaded page sends).
@@ -347,25 +700,42 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
     expect(workspace.slug).toBeTruthy();
 
     // ---- Seed a routing fallback --------------------------------------------
-    // Step 4 of comDispatch() (src/lib/routing/department-router.ts) is the
-    // CEO/COM "no department match" last resort: ANY is_master, non-offline
-    // agent gets picked regardless of departments.json / keyword / semantic
-    // config — the one deterministic routing outcome this sandboxed fixture
-    // (no departments.json, no OPENAI/GOOGLE key) can guarantee. Pinned to the
-    // just-created REAL workspace (never the literal 'default' — no box seeds
-    // that row outside `npm run db:seed`, so it would 500 the agent create on
-    // the same FK the P2-03 task fix already had to solve for tasks.workspace_id).
+    // The create's INSTANT routing (createTaskCore -> routeTaskDecision ->
+    // commitIntakeAssignment) only commits when the picked agent is a
+    // NON-MASTER worker IN the chosen department: comDispatch's pickBestAgent
+    // filters `!a.is_master`, and commitIntakeAssignment refuses a master
+    // pick outside a catch-all workspace. So the deterministic guarantee this
+    // sandboxed fixture (no departments.json, no OPENAI/GOOGLE key) can make
+    // is a non-master worker IN the just-created REAL workspace: the SSE
+    // task's title keyword-matches this department (its name tokens), this is
+    // the ONLY live department carrying that token after resetWorkforceState
+    // archived every leftover, and the worker below is the eligible pick —
+    // the assignment commits and emits the task_assigned "Intake-advance
+    // routed:" event every run, first pass and repeats alike. (The trio
+    // auto-seed can also drop workers here on a cold run's route compiles,
+    // but it is NOT present on repeats — seeding the worker explicitly is
+    // what makes the event deterministic.) Pinned to the real workspace,
+    // never the literal 'default' — no box seeds that row outside
+    // `npm run db:seed`, so it would 500 the agent create on the same FK the
+    // P2-03 task fix already had to solve for tasks.workspace_id.
     // POST /api/agents is a bearer-required write route (middleware refuses the
     // browser same-origin passthrough for it), so seed it as the machine caller.
     const agentRes = await page.request.post('/api/agents', {
       headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
-      data: { name: `E2E QA Master ${Date.now()}`, role: 'CEO', is_master: true, workspace_id: workspace.id },
+      data: { name: `E2E QA Worker ${Date.now()}`, role: 'Specialist', is_master: false, workspace_id: workspace.id },
     });
     expect(agentRes.ok(), `POST /api/agents -> ${agentRes.status()}`).toBeTruthy();
+    const seededAgentId = ((await agentRes.json()) as { id?: string }).id ?? '';
 
     // ---- Open the department board, idle (no task of its own submitted) ----
     await page.goto(`/workspace/${workspace.slug}`, { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible();
+    // RV-03: the first board render in a run pays the dev server's cold compile
+    // (measured 12.4s server-side, plus the board's own data calls) — give it an
+    // explicit allowance instead of racing the suite-global 15s expect timeout.
+    // The assertion is unchanged; only the allowance for a cold route is.
+    await expect(page.locator('[data-walkthrough="column-backlog"]')).toBeVisible({
+      timeout: 45_000,
+    });
     await dismissWalkthroughIfPresent(page);
 
     // ==== PART (b): workspace-scoped board create ===========================
@@ -435,12 +805,11 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
     // TaskModal's own optimistic addTask()).
     await expect(backlogColumn.getByText(titleC, { exact: true })).toBeVisible({ timeout: 5_000 });
 
-    // Instant routing kicked off and completed: intake-advance routes the card
-    // to the department's role-fit agent and records a `task_assigned`
-    // "Intake-advance routed:" event (the old `task_dispatched` "Auto-routed:"
-    // row no longer exists; real dispatch now defers until the persona pin
-    // lands and needs a gateway this fixture deliberately lacks). It must exist for this exact task within a few
-    // seconds of creation (bounded poll, no fixed sleep).
+    // Instant routing kicked off and completed: createTaskCore's inline routing
+    // (src/lib/tasks.ts, "INSTANT ROUTING") calls the same commitIntakeAssignment
+    // that intake-advance uses, and it records a `task_assigned` "Intake-advance
+    // routed:" event. It must exist for this exact task within a few seconds of
+    // creation (bounded poll, no fixed sleep).
     await expect
       .poll(
         async () => {
@@ -461,5 +830,15 @@ test.describe('Create New Task — workspace-scoped board + SSE/routing proof (C
         },
       )
       .toBe(true);
+
+    // RV-03: remove the rows this test created. Left behind (live), the worker
+    // agent and the department workspace become routing candidates for EVERY
+    // later test in the same fixture DB (CI retries, --repeat-each), which is
+    // what made the title-only create persist an agent/department it asserts
+    // must be null, and made the SSE create's routing event land differently.
+    // deleteWorkspaceWithTasks archives whatever a hard delete cannot clear,
+    // so the leftover can never route again either way.
+    await deleteAgent(page, seededAgentId);
+    await deleteWorkspaceWithTasks(page, workspace.id);
   });
 });

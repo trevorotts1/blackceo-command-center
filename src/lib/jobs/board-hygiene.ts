@@ -269,6 +269,23 @@ function emptyResult(ranAt: string, skippedReason?: string): BoardHygieneResult 
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
+/**
+ * E4: is the question store already asking the client about this card?
+ * One answerable notice per item: while a coded question is open, the owner
+ * re-ping below stands down instead of writing a second, no-code reminder.
+ * Best-effort — an un-migrated box reports false and keeps the old reminder.
+ */
+function storeIsAskingFor(taskId: string): boolean {
+  try {
+    return !!queryOne<{ x: number }>(
+      'SELECT 1 AS x FROM owner_questions WHERE task_id = ? AND answered_at IS NULL LIMIT 1',
+      [taskId],
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** True when a task has had an event of `type` within the last `hours`. */
 function hasRecentEvent(taskId: string, type: string, hours: number): boolean {
   const row = queryOne<{ n: number }>(
@@ -372,9 +389,14 @@ async function processBlockedLane(result: BoardHygieneResult): Promise<void> {
       // CC-064: the message is written for the OWNER to read — plain English, no
       // internal tag, and `block_reason` is deliberately NOT used (this codebase's
       // own contract calls it machine wording: stop-card.ts:51-57).
+      // E4: ONE answerable notice per item. While the question store is already
+      // asking the client about this card, this job does not write its own
+      // no-code reminder — that second wording is the defect being fixed (report
+      // section 2.2 item 6). The store's own reminder keeps the 24-hour cadence.
       if (
         task.block_audience === 'OWNER' &&
         !isSeededStarterTask(task) &&
+        !storeIsAskingFor(task.id) &&
         ageHours >= ownerRepingHours &&
         !hasRecentEvent(task.id, EVT_OWNER_REPINGED, OWNER_REPING_COOLDOWN_HOURS) &&
         !hasRecentEvent(task.id, EVT_OWNER_REPING_FAILED, 6)

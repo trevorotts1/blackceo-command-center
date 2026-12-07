@@ -78,6 +78,13 @@ import { appendTrustMessage } from '@/lib/ceo-chat/store';
 import { broadcast } from '@/lib/events';
 import { requiresRegisteredCertificate, requiresRegisteredProof } from '@/lib/presentations-cert-gate';
 import { runOwnerQuestionBackstop } from '@/lib/owner-questions';
+import {
+  composeApprovalExpired,
+  composeApprovalReminder,
+  shortCodeOf,
+  MAX_APPROVAL_REMINDERS,
+  APPROVAL_REMINDER_AFTER_MS,
+} from '@/lib/approval-requests';
 
 // ── Tunables ──────────────────────────────────────────────────────────────
 /** After ingest, wait up to this long for the triad to advance a task past
@@ -611,6 +618,13 @@ export interface PlanContext {
   blockedChatIds?: Set<string>;
   /** Override night-hold detection (defaults to box-local clock on `now`). */
   isNight?: boolean;
+  /**
+   * E4: true when the question store is already asking the client about this
+   * card. The BLOCKED-on-OWNER sender stands down then — the store's coded
+   * message is the one notice for that item. Defaults to "nothing is asking",
+   * so every existing caller/test keeps its behaviour; the sweep wires the DB.
+   */
+  storeIsAsking?: (taskId: string) => boolean;
   /** Resolves a task's current phase for per-phase progress. Returns null when the task
    *  has no phase activity -- a non-pipeline task must produce NO phase messages. */
   phaseFor?: (taskId: string) => {
@@ -735,6 +749,26 @@ function ageMs(now: Date, iso: string): number {
   return Number.isNaN(t) ? Number.POSITIVE_INFINITY : now.getTime() - t;
 }
 
+/**
+ * E4: is the question store already asking the client about this card?
+ *
+ * `planSends` is the PURE planner (no IO), so the lookup is injected through
+ * `PlanContext.storeIsAsking` and defaults to "nothing is asking" — every
+ * existing test and caller keeps its exact behaviour, and the sweep wires the
+ * real DB lookup in. Best-effort on the real lookup: an un-migrated box reports
+ * false, which keeps the old notice rather than silencing it.
+ */
+function storeAskingFor(taskId: string): boolean {
+  try {
+    return !!queryOne<{ x: number }>(
+      'SELECT 1 AS x FROM owner_questions WHERE task_id = ? AND answered_at IS NULL LIMIT 1',
+      [taskId],
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Earlier-stage stamps a later message makes pointless. Claimed with the
  *  later message so the earlier one is never sent after it. */
 function covers(task: TrustTaskRow, cols: Array<'ack_sent_at' | 'progress_last_sent_at'>): StampOp[] {
@@ -850,6 +884,13 @@ export function planSends(tasks: TrustTaskRow[], ctx: PlanContext): PlannedSend[
 
     // ── Message 2 — BLOCKED on OWNER (the phantom-spec finding: the ask never reached anyone) ──
     if (task.status === 'blocked' && task.block_audience === 'OWNER') {
+      // E4: ONE answerable notice per item. When the question store is already
+      // asking the client about this card (the stop chokepoint or the QC stop
+      // opened a question), THIS sender stands down: its "paused waiting on you"
+      // carries no code, and a second wording for the same item is the defect
+      // (section 2.2 item 6, up to four messages). The store's own reminder is
+      // the client's reminder.
+      const storeIsAsking = (ctx.storeIsAsking ?? (() => false))(task.id);
       // U065: blocked-with-reason has its OWN stamp. Until 2026-07-26 it shared
       // progress_last_sent_at, which produced two wrong behaviours: a task that blocked
       // before its first progress message never received a progress message at all, and a
@@ -859,7 +900,7 @@ export function planSends(tasks: TrustTaskRow[], ctx: PlanContext): PlannedSend[
       const throttled =
         task.blocked_notice_sent_at !== null &&
         ageMs(ctx.now, task.blocked_notice_sent_at) < BLOCKED_RENOTIFY_INTERVAL_MS;
-      if (!throttled && !(night && task.blocked_notice_sent_at !== null)) {
+      if (!storeIsAsking && !throttled && !(night && task.blocked_notice_sent_at !== null)) {
         const message = blockedMessage(task);
         perTask.push({
           chatId,
@@ -1698,6 +1739,123 @@ export function loadOpenFanoutItems(): FanoutItem[] {
 
 
 /**
+ * E11 — approvals get the same reminder and the same goodbye.
+ *
+ * A pending approval older than 24 hours is reminded once a day, three times at
+ * most, through E3's fan-out transport (owner chat), built from the request's
+ * own title, summary and code. On expiry the client is told ONCE in plain words;
+ * the E7 list already drops it because `toRequest` reports a lapsed pending row
+ * as `expired`, so nothing here writes E7's data.
+ *
+ * A question closed after its three reminders gets one goodbye, sent here (the
+ * close itself lives in owner-questions.ts, which E11 may not touch). Dedup is
+ * the event row itself — claim-then-send, the same outbox rule as every other
+ * message in this engine, so a restart or a second sweep tick cannot repeat a
+ * notice. Reading the list never counts as a reminder (CORE-18 note).
+ */
+export const APPROVAL_NOTICE_EVENT = 'approval_notice';
+export const QUESTION_GOODBYE_EVENT = 'question_put_away';
+
+export interface ApprovalNoticeResult { reminded: number; expired: number; goodbyes: number }
+
+/** True when this exact notice has not been sent before (the insert won). */
+function claimNotice(type: string, itemId: string, message: string, extra: Record<string, unknown>, nowIso: string): boolean {
+  try {
+    const res = run(
+      `INSERT INTO events (id, type, agent_id, task_id, message, metadata, created_at)
+       SELECT ?, ?, NULL, NULL, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM events WHERE type = ? AND json_extract(metadata, '$.item_id') = ?)`,
+      [uuidv4(), type, message, JSON.stringify({ item_id: itemId, ...extra }), nowIso, type, itemId],
+    );
+    return (res.changes ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+function releaseNotice(type: string, itemId: string): void {
+  try {
+    run(`DELETE FROM events WHERE type = ? AND json_extract(metadata, '$.item_id') = ?`, [type, itemId]);
+  } catch { /* best-effort */ }
+}
+
+function sendToOwner(message: string, send?: (target: FanoutChannel, message: string) => boolean): boolean {
+  const targets = tenantFanoutTargets();
+  if (targets.length === 0) return false;
+  const dispatch = send ?? sendFanout;
+  let delivered = false;
+  for (const target of targets) {
+    try { if (dispatch(target, message)) delivered = true; } catch { /* keep trying the rest */ }
+  }
+  return delivered;
+}
+
+export function sweepApprovalNotices(opts: {
+  now?: Date;
+  send?: (target: FanoutChannel, message: string) => boolean;
+} = {}): ApprovalNoticeResult {
+  const out: ApprovalNoticeResult = { reminded: 0, expired: 0, goodbyes: 0 };
+  const now = opts.now ?? new Date();
+  const nowIso = now.toISOString();
+
+  // 1) Pending approvals: daily reminder after the first 24 hours, three at most.
+  try {
+    const rows = queryAll<{
+      request_id: string; title: string; summary: string; created_at: string; expires_at: string; status: string;
+    }>(
+      `SELECT request_id, title, summary, created_at, expires_at, status FROM approval_requests
+        WHERE status = 'pending' ORDER BY created_at ASC LIMIT 100`,
+    );
+    for (const r of rows) {
+      const shortCode = shortCodeOf(r.request_id);
+      const expired = Date.parse(r.expires_at) <= now.getTime();
+      if (expired) {
+        const message = composeApprovalExpired({ title: r.title, short_code: shortCode });
+        if (!claimNotice(APPROVAL_NOTICE_EVENT, `expired:${r.request_id}`, message, { kind: 'expired' }, nowIso)) continue;
+        if (sendToOwner(message, opts.send)) out.expired++;
+        else releaseNotice(APPROVAL_NOTICE_EVENT, `expired:${r.request_id}`);
+        continue;
+      }
+      if (now.getTime() - Date.parse(r.created_at) < APPROVAL_REMINDER_AFTER_MS) continue;
+      const sent = queryOne<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM events WHERE type = ? AND json_extract(metadata, '$.request_id') = ?
+          AND json_extract(metadata, '$.kind') = 'reminder'`,
+        [APPROVAL_NOTICE_EVENT, r.request_id],
+      )?.n ?? 0;
+      if (sent >= MAX_APPROVAL_REMINDERS) continue;
+      const last = queryOne<{ at: string | null }>(
+        `SELECT MAX(created_at) AS at FROM events WHERE type = ? AND json_extract(metadata, '$.request_id') = ?
+          AND json_extract(metadata, '$.kind') = 'reminder'`,
+        [APPROVAL_NOTICE_EVENT, r.request_id],
+      )?.at ?? null;
+      if (last && now.getTime() - Date.parse(last) < APPROVAL_REMINDER_AFTER_MS) continue;
+      const message = composeApprovalReminder({ title: r.title, summary: r.summary, short_code: shortCode });
+      const key = `reminder:${r.request_id}:${sent + 1}`;
+      if (!claimNotice(APPROVAL_NOTICE_EVENT, key, message, { request_id: r.request_id, kind: 'reminder', n: sent + 1 }, nowIso)) continue;
+      if (sendToOwner(message, opts.send)) out.reminded++;
+      else releaseNotice(APPROVAL_NOTICE_EVENT, key);
+    }
+  } catch { /* table absent on an un-migrated box */ }
+
+  // 2) Questions closed after their three reminders get one goodbye.
+  try {
+    const rows = queryAll<{ id: string; title: string | null }>(
+      `SELECT q.id, t.title FROM owner_questions q LEFT JOIN tasks t ON t.id = q.task_id
+        WHERE q.answered_at IS NOT NULL AND q.answer LIKE '(expired%' ORDER BY q.answered_at ASC LIMIT 100`,
+    );
+    for (const r of rows) {
+      const title = (r.title ?? '').trim() || 'that question';
+      const message = `I put this away. Say 'bring back ${title}' if you still want it.`;
+      if (!claimNotice(QUESTION_GOODBYE_EVENT, r.id, message, {}, nowIso)) continue;
+      if (sendToOwner(message, opts.send)) out.goodbyes++;
+      else releaseNotice(QUESTION_GOODBYE_EVENT, r.id);
+    }
+  } catch { /* table absent */ }
+
+  return out;
+}
+
+/**
  * The 2-minute sweep entry point (registered in scheduler.ts). Loads candidate
  * tasks, plans the due sends, and executes them CLAIM-then-dispatch. Optional
  * overrides exist purely for tests; production calls it with no arguments.
@@ -1721,6 +1879,9 @@ export function runTrustEngineSweep(opts?: {
     // client has, once per item per channel. Never waits on the client opening
     // the board. Best-effort: a fan-out failure never blocks report-backs.
     try { fanOutOpenItems(loadOpenFanoutItems(), { now }); } catch { /* never block */ }
+    // E11: approvals get the same reminder and the same goodbye. Reading E7's
+    // list never counts; only these notices write the approval notice events.
+    try { sweepApprovalNotices({ now }); } catch { /* never block */ }
   }
   const tasks = loadCandidateTasks(opts?.taskId);
   if (tasks.length === 0) {
@@ -1730,6 +1891,7 @@ export function runTrustEngineSweep(opts?: {
     now,
     deliverableFor: loadDeliverable,
     blockedChatIds: internalChatIds(),
+    storeIsAsking: storeAskingFor,
   });
   const result = executeSends(plans, { now, send: opts?.send, escalate: opts?.escalate });
   return { scanned: tasks.length, ...result };

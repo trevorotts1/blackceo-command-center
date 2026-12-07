@@ -107,3 +107,17 @@ export function groupedDepartments(): DepartmentListing[] {
   }));
 }
 
+
+/**
+ * CORE-20 — the runtime id a department's tasks resolve to (CORE-01's rule:
+ * `dept-<department_group>`; General keeps `dept-general-task` on every box).
+ * A custom identity has no group. Moved here from the departments API route
+ * so route/page files keep their handler-only export contract (Next.js
+ * TS2344 eject on any extra export).
+ */
+export function departmentHeadRuntimeId(departmentGroup: string | null | undefined): string | null {
+  const dept = (departmentGroup ?? '').trim().toLowerCase();
+  if (!dept) return null;
+  if (dept === 'general' || dept === 'general-task') return 'dept-general-task';
+  return `dept-${dept}`;
+}

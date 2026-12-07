@@ -502,14 +502,14 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // adds one mutating, bearer-gated route: 169 mutating, 162 non-webhook, 53 patterns,
   // 57 templates, 56 bearer-ONLY.
   //
-  // re-derived 2026-12-07 for the E5 "our side" stop notice:
-  // POST /api/tasks/{id}/tell-support adds one mutating route. It is
-  // interface-called (the task panel's Tell support action, session cookie +
-  // tenant resolution, never a bearer; the scanner evidences the call site),
-  // so the every-route classification test stays green and it must NOT join
-  // BEARER_REQUIRED_WRITE_ROUTES. It is never webhook-gated, so both censuses
-  // move by exactly one: 170 mutating, 163 non-webhook, bearer totals stand
-  // (53 patterns / 57 templates / 56 bearer-ONLY).
+  // re-derived 2026-12-07 for DEC6 E5 (this tree at ec428c85, independent of
+  // vitest): POST /api/tasks/[id]/tell-support (E5's own route) is one more
+  // mutating route: 170 mutating, 163 non-webhook. It is session-authed board
+  // UI (BlockedPanel.tsx calls it with the session cookie; the interface
+  // scanner evidences it), never webhook-gated, and deliberately NOT
+  // bearer-gated (its only caller is the owner's browser; bearer-listing it
+  // would 401 that caller), so the webhook (7) and bearer (53 patterns / 57
+  // templates / 56 bearer-ONLY) totals stand.
   it('API routes exporting a mutating method: 170 (literal assertion)', () => {
     expect(allMutatingRoutes.length).toBe(170);
   });
