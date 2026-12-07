@@ -120,3 +120,21 @@ test('a CEO answer with no usable line, or a gateway-down frame, sends the repor
     assert.ok(sent[0].length <= 1200);
   }
 });
+
+test('recommendations too long for the 1200 cap are dropped whole; the action line and code stay intact', async () => {
+  const long = (n: number) => `${n}. goal: win ten new clients | department: Sales | first step: ` +
+    'call every lead from the last three months and ask each one for a short meeting this week '.repeat(4).trim();
+  const { sent, send } = sender();
+  const res = await report.runOwnerMorningReport({
+    now: new Date('2026-12-11T12:50:00Z'),
+    send,
+    recommendationTransport: ceoSays([long(1), long(2), long(3)].join('\n')),
+  });
+  assert.equal(res.sent, 1);
+  const text = sent[0];
+  assert.equal(/IDEAS FROM YOUR CEO/.test(text), false, 'no recommendations block');
+  assert.ok(text.includes('Best next step:'), 'the action line is intact');
+  const lines = text.trimEnd().split('\n');
+  assert.equal(lines[lines.length - 1], 'Code: MORNING');
+  assert.ok(text.length <= 1200, `cap holds (${text.length})`);
+});

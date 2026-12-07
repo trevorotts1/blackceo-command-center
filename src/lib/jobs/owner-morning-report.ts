@@ -288,6 +288,12 @@ export function toRecommendationFacts(input: {
  * plain so E1's checker passes; a section with nothing in it is left out.
  */
 export function composeMorningReport(input: ComposeInput): string {
+  const text = composeMorningReportUntruncated(input);
+  return text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS - 22).trimEnd()}\n\nCode: ${MORNING_REPORT_CODE}\n` : text;
+}
+
+/** The same message before the 1200-character cut, so a caller can see whether it fits. */
+export function composeMorningReportUntruncated(input: ComposeInput): string {
   const { config, local } = input;
   const hello = config.ownerFirstName ? `Good morning, ${safe(config.ownerFirstName, 'there')}.` : 'Good morning.';
 
@@ -353,8 +359,7 @@ export function composeMorningReport(input: ComposeInput): string {
 
   blocks.push('Best next step: Reply here with the number you want first.');
   blocks.push(`Code: ${MORNING_REPORT_CODE}`);
-  const text = `${blocks.join('\n\n')}\n`;
-  return text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS - 22).trimEnd()}\n\nCode: ${MORNING_REPORT_CODE}\n` : text;
+  return `${blocks.join('\n\n')}\n`;
 }
 
 function alreadySentToday(localDate: string): boolean {
@@ -452,9 +457,16 @@ export async function runOwnerMorningReport(opts: {
     recommendationLines = recommendationLinesOf(recs);
   } catch { recommendationLines = []; }
 
+  // The cap is judged BEFORE truncation: composeMorningReport cuts anything
+  // over 1200 characters, which would lose the action line, so a block that
+  // does not fit whole is dropped instead.
+  if (recommendationLines.length > 0
+    && composeMorningReportUntruncated({ ...base, namingLine, recommendationLines }).length > MAX_CHARS) {
+    recommendationLines = [];
+  }
   let text = composeMorningReport({ ...base, namingLine, recommendationLines });
   let plainCheck = checkPlainMessage(text);
-  if (recommendationLines.length > 0 && (text.length > MAX_CHARS || !plainCheck.ok)) {
+  if (recommendationLines.length > 0 && !plainCheck.ok) {
     // The recommendations never push the report over the cap or past the
     // plain-words check: drop them and send the facts-only report.
     text = composeMorningReport({ ...base, namingLine });
