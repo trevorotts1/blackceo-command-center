@@ -64,12 +64,12 @@ const ANSWER = [
   '4. goal: win ten new clients | department: Finance | first step: this fourth line is dropped',
 ].join('\n');
 
-function seedDone(id: string): void {
+function seedWorking(id: string): void {
   const now = new Date().toISOString();
   db.run(
-    `INSERT INTO tasks (id, title, status, priority, department, created_at, updated_at, completed_at)
-     VALUES (?, ?, 'done', 'medium', 'marketing', ?, ?, ?)`,
-    [id, `Card ${id}`, now, now, now],
+    `INSERT INTO tasks (id, title, status, priority, department, created_at, updated_at)
+     VALUES (?, ?, 'in_progress', 'medium', 'marketing', ?, ?)`,
+    [id, `Card ${id}`, now, now],
   );
 }
 
@@ -79,6 +79,7 @@ test('setup', async () => {
 });
 
 test('up to three recommendations ride before the action line and the code, inside the cap and E1', async () => {
+  seedWorking('c19-work');
   const { sent, send } = sender();
   const res = await report.runOwnerMorningReport({ now: DAYS[0], send, recommendationTransport: ceoSays(ANSWER) });
   assert.equal(res.sent, 1);
@@ -96,7 +97,6 @@ test('up to three recommendations ride before the action line and the code, insi
 });
 
 test('a failing CEO step still sends the facts-only report', async () => {
-  seedDone('c19-fail');
   const { sent, send } = sender();
   const broken: Transport = {
     probe: async () => ({ up: true }),
