@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 F10: Skill 75 card carries the question and answer
+
+- F10 (#910): `src/app/api/ad-campaigns/[id]/route.ts`, `src/lib/ad-campaigns.ts`, `src/lib/validation.ts` — the Skill 75 ad card carries the client's question and answer; tests `tests/unit/f10-ad-card-question-answer.test.ts`, `tests/unit/studio-order-board.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 F1: chat approvals from any channel
 
 - F1 (#903): `src/lib/chat-approvals.ts`, `src/lib/owner-question-chat.ts` — chat approvals are accepted from any channel; tests `tests/unit/dec6-f1-any-channel.test.ts`.
