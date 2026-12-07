@@ -56,7 +56,14 @@ function buildLookup(): Record<string, string> {
 
 const LOOKUP = buildLookup();
 
-/** The ten departments in master-document order (section 2). */
+/**
+ * The ten departments in master-document order (section 2).
+ *
+ * General is NOT in this list on purpose: it is the eleventh department (DEC6
+ * plan section 11) and only the interview board shows it — the task screens,
+ * pickers and roll-ups keep the ten they were built for until CORE-20 gives
+ * them General. `INTERVIEW_DEPARTMENTS` below is the board's list.
+ */
 export const DEPARTMENT_ORDER = [
   'leadership-planning',
   'marketing-growth',
@@ -91,7 +98,20 @@ export function specialtiesOf(departmentId: string): string[] {
   return dept ? [...dept.specialties] : [];
 }
 
-/** One of the ten departments, with its standard specialties inside. */
+/**
+ * General — the eleventh department (DEC6 plan section 11). Its one specialty
+ * is General Task; its head is `dept-general-task` on every box, so nothing is
+ * added or moved. Every box has it, so it is never removable.
+ */
+export const GENERAL_DEPARTMENT = { id: 'general', label: 'General' } as const;
+
+/** The interview board's list: the ten departments, then General last. */
+export const INTERVIEW_DEPARTMENTS: { id: string; label: string }[] = [
+  ...DEPARTMENTS,
+  GENERAL_DEPARTMENT,
+];
+
+/** One of the departments, with its standard specialties inside. */
 export interface DepartmentListing {
   id: string;
   label: string;
