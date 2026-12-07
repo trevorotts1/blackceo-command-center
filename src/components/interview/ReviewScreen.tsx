@@ -83,7 +83,7 @@ import {
 } from './interview-theme';
 import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
 import { refreshInterviewGate } from '@/components/interview/gate-actions';
-import { fetchWithCsrfHeal } from '@/lib/interview/browser-recovery';
+import { fetchWithCsrfHeal, INTERVIEW_FINISH_LINES } from '@/lib/interview/browser-recovery';
 
 /* -------------------------------------------------------------------------- */
 /* public shapes                                                               */
@@ -1103,6 +1103,19 @@ function BuildGate({
         <ShieldCheck className="h-4 w-4" aria-hidden style={{ color: 'var(--iv-accent-strong)' }} />
         {standardReady ? 'Before we apply your customizations' : 'Before we can build'}
       </h2>
+      {/* UX-A: what pressing the trigger really does — three short lines, no
+          minute promise and no message that a blocked finalization may never
+          send. The live progress lives on the next page and the dashboard. */}
+      <ul
+        data-testid="interview-finish-lines"
+        style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '0.3rem' }}
+      >
+        {INTERVIEW_FINISH_LINES.map((line) => (
+          <li key={line} style={{ fontSize: '0.85rem', color: 'var(--iv-ink-soft)' }}>
+            {line}
+          </li>
+        ))}
+      </ul>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
         <GateRow done={flags.genuineTranscriptReady} label="Interview recorded" />
         <GateRow
