@@ -28,10 +28,9 @@ import { listAttention, plainTitle, type AttentionRow } from '@/lib/attention';
 import { parseCompletionReport } from '@/lib/completion-report';
 import {
   isQuietHour,
-  resolveFanoutChannels,
   type FanoutChannel,
 } from '@/lib/jobs/trust-engine';
-import { notifySession, notifyTelegram } from '@/lib/notify';
+import { notifySession, notifyTelegram, resolveOwnerChatId } from '@/lib/notify';
 import { tenantRegistryIdentities } from '@/lib/auth/tenant-context';
 import fs from 'fs';
 
@@ -408,7 +407,14 @@ export async function runOwnerMorningReport(opts: {
   const dispatch = opts.send ?? ((t: FanoutChannel, message: string) =>
     t.channel === 'task_session' ? notifySession({ sessionKey: t.address, message }) : notifyTelegram({ chatId: t.address, message }));
   let channels: FanoutChannel[] = [];
-  try { channels = resolveFanoutChannels({ requester_chat_id: null, requester_session_key: null }); } catch { channels = []; }
+  // The owner's report is an OWNER-LANE send (guard-report-back-invariant's
+  // negative control): the address is the box-level owner chat, resolved
+  // independently of any task row, never a task's requester. Empty when the
+  // box has no owner id — then nothing sends, as with any owner-lane sender.
+  try {
+    const owner = resolveOwnerChatId();
+    if (owner) channels = [{ channel: 'owner_chat', address: owner }];
+  } catch { channels = []; }
 
   let sent = 0;
   for (const channel of channels) {
