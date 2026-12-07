@@ -211,6 +211,7 @@ APP_LIST=$(cf_call GET "/apps?per_page=1000")
 # afterwards to get a clean object.
 APP_ID=""
 APP_AUD=""
+APP_CREATED_THIS_RUN=0
 
 # Use python (always present on macOS + Linux fleet) for reliable JSON parsing.
 APP_ID=$(echo "$APP_LIST" | SUBDOMAIN="$SUBDOMAIN" python3 -c "
@@ -247,6 +248,7 @@ EOF
     exit 1
   fi
   echo "    Access App created (id=${APP_ID}) with allowed_idps=${ALLOWED_IDPS_JSON}." >&2
+  APP_CREATED_THIS_RUN=1
 fi
 
 # Re-fetch the app to grab the AUD tag (stable, used by middleware verification)
@@ -480,6 +482,140 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Step 4: path-scoped bypass application for the self-authenticating routes.
+#
+# WHY. The whole-address app turns every unauthenticated request into an edge
+# login BEFORE the app runs; the interview/onboarding/owner-login surfaces
+# authenticate themselves (signed ticket / session cookie), so an unlisted
+# client is stopped at the edge and never presents one. This second app covers
+# ONLY those paths with one "bypass, everyone" policy.
+#
+# PATH MATCHING: a path rule covers only the path written; a wildcard covers
+# children but NOT the parent — so every route is written twice (path and
+# path/*). The more specific app wins, so the whole-address app still gates
+# everything else.
+#   https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/
+# Bypass traffic is not logged by Access; the routes' own gates are the control.
+#   https://developers.cloudflare.com/cloudflare-one/policies/access/
+#
+# INVARIANTS. The whole-address app is never touched here. The bypass app is
+# found by name and path and created only when missing; a re-run makes no call.
+# ACCESS_BYPASS_PATHS overrides the list (space-separated).
+# ---------------------------------------------------------------------------
+
+# A failed bypass call must not discard an otherwise-complete provisioning run
+# (the whole-address app and its policy are already correct at this point), but
+# it must never pass silently: the warning names the consequence and the fix.
+# ACCESS_BYPASS_REQUIRED=1 restores a hard stop for unattended fleets.
+bypass_unprotected() {
+  echo "WARNING: the path-scoped bypass application is NOT in place for ${SUBDOMAIN}." >&2
+  echo "         Until it exists, a client whose email is not on the whole-address" >&2
+  echo "         allow-list is stopped at the edge and never reaches /interview." >&2
+  echo "         Fix the API token (Access: Apps and Policies -> Edit) or the account" >&2
+  echo "         id, then re-run this script; it is idempotent." >&2
+  if [ "${ACCESS_BYPASS_REQUIRED:-}" = "1" ]; then
+    echo "ERROR: ACCESS_BYPASS_REQUIRED=1 -- failing the run instead of continuing." >&2
+    exit 1
+  fi
+}
+
+ACCESS_BYPASS_PATHS="${ACCESS_BYPASS_PATHS:-/interview /onboarding /owner-login /api/interview /api/auth /_next /api/logo /favicon.svg}"
+BYPASS_APP_NAME="${SUBDOMAIN} public interview paths"
+
+if [ -z "${BYPASS_APP_JSON:-}" ] && [ "$APP_CREATED_THIS_RUN" != "1" ] && [ "${ACCESS_BYPASS_APPLY:-0}" != "1" ]; then
+  # A host provisioned before this step existed already has its whole-address
+  # application. Adding the bypass application there is a real change to a live
+  # account, so it is opt-in on that path ONLY: re-run with
+  # ACCESS_BYPASS_APPLY=1 (documented in README + docs as the LINK-1
+  # remediation). A run that creates the whole-address app adds the bypass app
+  # in the same pass, and a run that finds the bypass app reconciles it.
+  echo "==> Bypass application absent and the whole-address app already existed; not adding it in this run." >&2
+  echo "    To add it to this (pre-existing) host, re-run with ACCESS_BYPASS_APPLY=1." >&2
+else
+echo "==> Checking the path-scoped bypass application for ${SUBDOMAIN}..." >&2
+
+# Find by domain + path list. Cloudflare returns the app's destinations on list;
+# fall back to the primary `domain` when destinations are absent (older API
+# shapes), so a match never depends on one payload version.
+BYPASS_APP_JSON=$(echo "$APP_LIST" | SUBDOMAIN="$SUBDOMAIN" BYPASS_APP_NAME="$BYPASS_APP_NAME" python3 -c "
+import json, os, sys
+sub, name = os.environ['SUBDOMAIN'], os.environ['BYPASS_APP_NAME']
+data = json.load(sys.stdin)
+for app in data.get('result', []) or []:
+    if app.get('name') != name:
+        continue
+    # The app's own primary domain carries one of our paths; that is our app.
+    if str(app.get('domain', '')).startswith(sub + '/'):
+        print(json.dumps(app))
+        break
+" || true)
+
+# Build the desired uri set: <sub><path> and <sub><path>/* for each path.
+BYPASS_URIS_JSON=$(SUBDOMAIN="$SUBDOMAIN" ACCESS_BYPASS_PATHS="$ACCESS_BYPASS_PATHS" python3 -c "
+import json, os
+sub = os.environ['SUBDOMAIN']
+uris = []
+for path in os.environ['ACCESS_BYPASS_PATHS'].split():
+    uris.append(sub + path)
+    uris.append(sub + path + '/*')
+print(json.dumps(uris))
+")
+
+if [ -n "$BYPASS_APP_JSON" ]; then
+  BYPASS_APP_ID=$(echo "$BYPASS_APP_JSON" | json_extract id)
+  BYPASS_APP_POLICIES=$(cf_call GET "/apps/${BYPASS_APP_ID}/policies")
+  HAS_BYPASS=$(echo "$BYPASS_APP_POLICIES" | python3 -c "
+import json, sys
+data = json.load(sys.stdin)
+for p in data.get('result', []) or []:
+    if p.get('decision') == 'bypass' and any(isinstance(r, dict) and 'everyone' in r for r in (p.get('include') or [])):
+        print('yes'); break
+else:
+    print('no')
+")
+  if [ "$HAS_BYPASS" = "yes" ]; then
+    echo "    Bypass application already exists (id=${BYPASS_APP_ID}) with a bypass/everyone policy. Skipping." >&2
+  else
+    echo "    Bypass application exists (id=${BYPASS_APP_ID}) without a bypass/everyone policy -- adding it." >&2
+    if ! cf_call POST "/apps/${BYPASS_APP_ID}/policies" \
+        '{"name":"Public interview paths","decision":"bypass","include":[{"everyone":{}}]}' >/dev/null 2>&1; then
+      bypass_unprotected
+    fi
+  fi
+else
+  echo "==> Creating the path-scoped bypass application..." >&2
+  BYPASS_BODY=$(BYPASS_APP_NAME="$BYPASS_APP_NAME" SUBDOMAIN="$SUBDOMAIN" BYPASS_URIS_JSON="$BYPASS_URIS_JSON" python3 -c "
+import json, os
+uris = json.loads(os.environ['BYPASS_URIS_JSON'])
+print(json.dumps({
+    'name': os.environ['BYPASS_APP_NAME'],
+    'domain': uris[0],
+    'type': 'self_hosted',
+    'session_duration': '24h',
+    'destinations': [{'type': 'public', 'uri': u} for u in uris],
+    'policies': [{
+        'name': 'Public interview paths',
+        'decision': 'bypass',
+        'include': [{'everyone': {}}],
+    }],
+}))
+")
+  if ! BYPASS_RESPONSE=$(cf_call POST "/apps" "$BYPASS_BODY" 2>&1); then
+    echo "$BYPASS_RESPONSE" >&2
+    bypass_unprotected
+  else
+    BYPASS_APP_ID=$(echo "$BYPASS_RESPONSE" | json_extract id)
+    if [ -z "$BYPASS_APP_ID" ]; then
+      echo "ERROR: Failed to parse bypass application id from response:" >&2
+      echo "$BYPASS_RESPONSE" >&2
+      bypass_unprotected
+    fi
+    echo "    Bypass application created (id=${BYPASS_APP_ID}) for: ${ACCESS_BYPASS_PATHS} (each path and path/*)." >&2
+  fi
+fi
+fi
+
+# ---------------------------------------------------------------------------
 # Done. Print the operator-facing summary on stdout.
 # ---------------------------------------------------------------------------
 
@@ -498,6 +634,7 @@ Cloudflare Access provisioned for ${SUBDOMAIN}
   Session length   : 720h (30 days)
   Login methods    : ${LOGIN_METHODS_SUMMARY}
   Allowed emails   : ${EMAILS[*]}
+  Bypass paths     : ${ACCESS_BYPASS_PATHS} (each path and path/*; bypass, everyone)
 
 Copy these into the deployment .env so the Next.js middleware can verify
 the Cloudflare Access JWT:

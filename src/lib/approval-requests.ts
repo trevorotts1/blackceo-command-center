@@ -29,14 +29,26 @@ import {
   registeredClientIdentity,
 } from '@/lib/launch-approvals';
 
-/** Kinds the owner can approve: the two the safety gate reads, plus a money cap. */
-export const REQUEST_KINDS = ['automation_write', 'publish', 'paid_asset_budget'] as const;
+/**
+ * Kinds the owner can approve: every kind the onboarding helper can ask about
+ * (shared-utils/owner_approval/owner_approval.py KINDS). Each travels the same
+ * request / deliver / decide / wait path; none implies another (F2, Skill 75
+ * cause 2 — the helper's six other kinds were refused 400 at this door).
+ */
+export const REQUEST_KINDS = [
+  'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
+  'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
+] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 
 export type RequestStatus = 'pending' | 'approved' | 'changes_requested' | 'expired';
 
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_TTL_MS = 30 * 24 * 3600 * 1000;
+/** E11: a pending approval older than this gets one reminder, once a day. */
+export const APPROVAL_REMINDER_AFTER_MS = 24 * 3600 * 1000;
+/** E11: three reminders at most, then the expiry notice is the last word. */
+export const MAX_APPROVAL_REMINDERS = 3;
 const ALLOWED_FIELDS = new Set([
   'kind', 'location_id', 'action', 'object_key', 'plan_sha256', 'title', 'summary',
   'preview', 'requested_by', 'expires_at', 'valid_until', 'cap_minor', 'currency',
@@ -95,6 +107,24 @@ export interface ApprovalRequest {
 export type ApproveChannel = 'command_center' | 'telegram' | 'chat_app';
 export const APPROVE_BY: ApproveChannel[] = ['command_center', 'telegram', 'chat_app'];
 export const shortCodeOf = (requestId: string): string => requestId.slice(0, 6);
+
+/**
+ * E11: the reminder and the expiry notice, built from the request's own title,
+ * summary and code — the same words the client already read, never new ones.
+ * Pure: one string in, no IO, so the notices cannot drift from the request.
+ */
+export function composeApprovalReminder(r: Pick<ApprovalRequest, 'title' | 'summary' | 'short_code'>): string {
+  const summary = r.summary.trim();
+  return [
+    `Still waiting on you: ${r.title.trim()}.`,
+    summary ? summary : null,
+    `Reply YES with code ${r.short_code} to approve, or reply with code ${r.short_code} and say what to change.`,
+  ].filter((x): x is string => !!x).join('\n\n');
+}
+
+export function composeApprovalExpired(r: Pick<ApprovalRequest, 'title' | 'short_code'>): string {
+  return `"${r.title.trim()}" (code ${r.short_code}) timed out after seven days, so I put it away. Nothing was sent or paid. Ask me to raise it again when you want it.`;
+}
 
 export interface Row {
   request_id: string; tenant_id: string; kind: RequestKind; location_id: string; action: string;

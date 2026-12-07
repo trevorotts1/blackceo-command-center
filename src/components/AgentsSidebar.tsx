@@ -66,6 +66,20 @@ interface Department {
   openTaskCount: number;
 }
 
+/**
+ * CORE-20 — the group header's head line: the department head's display name
+ * from /api/departments (the roster entry its tasks would resolve to), else
+ * "Head Of <label>". Pure so the header and the test agree on one rule.
+ */
+export function departmentHeadLabel(
+  rows: { department?: string | null; headTitle?: string | null }[],
+  departmentId: string,
+  label: string,
+): string {
+  const name = rows.find((r) => r.department === departmentId)?.headTitle?.trim();
+  return name || `Head Of ${label}`;
+}
+
 /** A canonical department and the sidebar entries whose identity it homes. */
 export interface DepartmentGroup<T extends { id: string } = { id: string }> {
   id: string;
@@ -293,6 +307,26 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     // Poll every 30 seconds
     const interval = setInterval(loadSubAgentCount, 30000);
     return () => clearInterval(interval);
+  }, []);
+
+  // CORE-20: the head each department's tasks resolve to, from /api/departments
+  // (roster name, else "Head Of <label>"). Rendered on the group header.
+  const [headRows, setHeadRows] = useState<{ department?: string | null; headTitle?: string | null }[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/departments', { cache: 'no-store' });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (!cancelled && Array.isArray(body?.departments)) setHeadRows(body.departments);
+      } catch {
+        // Non-fatal: the header falls back to "Head Of <label>".
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const filteredDepartments = departments.filter((dept) => {
@@ -541,6 +575,12 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
               <>
                 <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                   {group.label}
+                </div>
+                <div
+                  data-testid={`dept-head-${group.id}`}
+                  className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                >
+                  {departmentHeadLabel(headRows, group.id, group.label)}
                 </div>
                 {group.specialties && (
                   <div
