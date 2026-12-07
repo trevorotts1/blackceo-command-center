@@ -501,6 +501,18 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // re-derived 2026-11-17 for owner questions: POST /api/owner-questions/[id]/chat-answer
   // adds one mutating, bearer-gated route: 169 mutating, 162 non-webhook, 53 patterns,
   // 57 templates, 56 bearer-ONLY.
+  //
+  // re-derived 2026-12-07 for E5's POST /api/tasks/{id}/tell-support: E5's route
+  // file (PR 915 / 7199aa12) is NOT on this branch's own tree, so the census on
+  // the tree this check actually runs against is unchanged from the 2026-11-17
+  // derivation: 169 mutating, 162 non-webhook. Measured independently of vitest
+  // with the exact scanApiRoutes rule (POST|PATCH|PUT|DELETE export scan,
+  // pathToRouteTemplate [x]->{id}) plus the isWebhookSecretRouteTest mirror
+  // (5 static + 2 dynamic): mutating=169, webhook=7, non-webhook=162 — the same
+  // numbers at main 45d8cc33. The 170/163 figures apply only to trees that also
+  // carry E5's route (batch tree 37c754be); when a merge context includes E5,
+  // the literals rise again per that context's own measurement. Bearer totals
+  // stand (53 patterns / 57 templates / 56 bearer-ONLY).
   it('API routes exporting a mutating method: 169 (literal assertion)', () => {
     expect(allMutatingRoutes.length).toBe(169);
   });
