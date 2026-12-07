@@ -15,6 +15,7 @@ import { useMemo, useState, useTransition } from 'react';
 // are `import type`, so they are erased before bundling.
 import {
   cellStateOf,
+  plainRefusal,
   type CampaignApprovalView,
   type CalendarCellState,
   type PublicationState,
@@ -106,7 +107,8 @@ export function CampaignApprovalBoard({ view }: { view: CampaignApprovalView }) 
           }`}
           role="status"
         >
-          {result.ok ? 'Applied' : `Refused${result.code ? ` (${result.code})` : ''}`}: {result.reason}
+          {result.ok ? 'Applied' : plainRefusal(result.code)}
+          {result.ok ? `: ${result.reason}` : null}
         </div>
       ) : null}
 

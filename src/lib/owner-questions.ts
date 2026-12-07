@@ -40,13 +40,17 @@ import {
   type RequesterAudienceAskDelivery,
 } from '@/lib/jobs/trust-engine';
 
-export type OwnerQuestionKind = 'audience' | 'owner_block';
+export type OwnerQuestionKind = 'audience' | 'owner_block' | 'account_reconnect' | 'campaign_approval';
+/** E10 — kinds whose target is not a board card (account connection, campaign). */
+export const SOCIAL_QUESTION_KINDS: ReadonlySet<OwnerQuestionKind> = new Set(['account_reconnect', 'campaign_approval']);
 export type OwnerAnswerSource = 'board' | 'chat';
 
 export interface OwnerQuestionRow {
   id: string;
   task_id: string;
   kind: OwnerQuestionKind;
+  company_id?: string | null;
+  target_ref?: string | null;
   short_code: string;
   question: string;
   recommendation: string;
@@ -172,27 +176,36 @@ export function openOwnerQuestion(p: {
   question: string;
   recommendation: string;
   recommendedValue?: string | null;
+  /** E10 — company that owns the account/campaign the question is about. */
+  companyId?: string | null;
+  /** E10 — the account id or campaign id the question points at. */
+  targetRef?: string | null;
 }): OpenOwnerQuestionResult {
   if (!p.recommendation || !p.recommendation.trim()) return { ok: false, reason: 'blank_recommendation' };
   if (!p.question || !p.question.trim()) return { ok: false, reason: 'blank_question' };
+  // E10 — a social question names an account or a campaign, not a card, so it
+  // is not gated on a task row that may not exist for it.
+  const social = SOCIAL_QUESTION_KINDS.has(p.kind);
   try {
-    const task = queryOne<{ archived_at: string | null; blocked_on_human: string | null; block_audience: string | null }>(
-      'SELECT archived_at, blocked_on_human, block_audience FROM tasks WHERE id = ?',
-      [p.taskId],
-    );
-    if (!task) return { ok: false, reason: 'task_not_found' };
-    if (task.archived_at) return { ok: false, reason: 'task_archived' };
-    if (task.blocked_on_human === 'operator' || task.block_audience === 'SYSTEM') {
-      return { ok: false, reason: 'operator_fault' };
+    if (!social) {
+      const task = queryOne<{ archived_at: string | null; blocked_on_human: string | null; block_audience: string | null }>(
+        'SELECT archived_at, blocked_on_human, block_audience FROM tasks WHERE id = ?',
+        [p.taskId],
+      );
+      if (!task) return { ok: false, reason: 'task_not_found' };
+      if (task.archived_at) return { ok: false, reason: 'task_archived' };
+      if (task.blocked_on_human === 'operator' || task.block_audience === 'SYSTEM') {
+        return { ok: false, reason: 'operator_fault' };
+      }
     }
     const existing = openRow(p.taskId, p.kind);
     if (existing) return { ok: true, row: existing, created: false };
     const id = randomUUID();
     const now = new Date().toISOString();
     run(
-      `INSERT INTO owner_questions (id, task_id, kind, short_code, question, recommendation, recommended_value, asked_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, p.taskId, p.kind, newShortCode(), p.question.trim(), p.recommendation.trim(), p.recommendedValue?.trim() || null, now],
+      `INSERT INTO owner_questions (id, task_id, kind, company_id, target_ref, short_code, question, recommendation, recommended_value, asked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, p.taskId, p.kind, p.companyId ?? null, p.targetRef ?? null, newShortCode(), p.question.trim(), p.recommendation.trim(), p.recommendedValue?.trim() || null, now],
     );
     return { ok: true, row: queryOne<OwnerQuestionRow>('SELECT * FROM owner_questions WHERE id = ?', [id])!, created: true };
   } catch (err) {
@@ -385,6 +398,9 @@ const PRE_DISPATCH_STATES = new Set(['inbox', 'planning', 'backlog', 'pending_di
  * is no longer blocked on the owner.
  */
 export function isQuestionStale(q: Pick<OwnerQuestionRow, 'task_id' | 'kind'>): boolean {
+  // E10 — a social question points at an account or a campaign, not a card.
+  // There is no card lifecycle to run out, so it waits for its answer.
+  if (SOCIAL_QUESTION_KINDS.has(q.kind)) return false;
   const t = queryOne<{ status: string; archived_at: string | null; audience_source: string | null; blocked_on_human: string | null; block_audience: string | null }>(
     'SELECT status, archived_at, audience_source, blocked_on_human, block_audience FROM tasks WHERE id = ?',
     [q.task_id],
@@ -541,7 +557,41 @@ export async function answerOwnerQuestion(p: {
   }
 
   try {
-    if (q.kind === 'audience') {
+    if (q.kind === 'campaign_approval') {
+      // E10 (b) — YES approves the campaign through the existing approve
+      // command, at the CURRENT revision. It authorizes only; publishing keeps
+      // its own gate. Loaded lazily: approval-store reaches stop-card, which
+      // imports this module, so a static import would close a cycle.
+      if (!accepted) {
+        postOwnerAnswerActivity(q.task_id, `Your answer: ${typed}`, { question: q.short_code, source: p.source });
+      } else {
+        const campaignId = (q.target_ref ?? '').trim();
+        const companyId = (q.company_id ?? '').trim();
+        if (!campaignId || !companyId) throw new OwnerQuestionError('no_campaign', 'This question no longer points at a campaign.');
+        const store = await import('@/lib/campaigns/approval-store');
+        const snapshot = store.loadCampaignApprovalSnapshot(campaignId, companyId);
+        if (!snapshot) throw new OwnerQuestionError('no_campaign', 'That campaign no longer exists.');
+        const applied = await store.applyCampaignCommand(
+          {
+            schema_version: 1,
+            command_id: randomUUID(),
+            tenant_id: companyId,
+            actor_id: 'owner',
+            action: 'approve_campaign',
+            target_type: 'campaign',
+            target_id: campaignId,
+            expected_revision: snapshot.view.revision,
+            purpose: 'Owner approval in chat, from the planner question',
+            submitted_at: new Date().toISOString(),
+          },
+          companyId,
+        );
+        if (!applied.ok) throw new OwnerQuestionError('approve_refused', applied.reason);
+        postOwnerAnswerActivity(q.task_id, 'You said yes in chat: the campaign is approved.', { question: q.short_code, source: p.source });
+      }
+    } else if (q.kind === 'account_reconnect') {
+      postOwnerAnswerActivity(q.task_id, `Your answer: ${typed}`, { question: q.short_code, source: p.source });
+    } else if (q.kind === 'audience') {
       const label = (accepted ? q.recommended_value?.trim() || labelFromRecommendation(q.recommendation) : typed).slice(0, 200);
       if (!label) throw new OwnerQuestionError('no_audience', 'Could not work out who this is for.');
       const task = queryOne<{ title: string; description: string | null; department: string | null; workspace_id: string | null }>(
@@ -589,8 +639,14 @@ export function closeOpenOwnerBlockQuestion(taskId: string, note: string): void 
 export function listOpenOwnerQuestions(): Array<Pick<OwnerQuestionRow, 'id' | 'task_id' | 'kind' | 'short_code' | 'question' | 'recommendation' | 'asked_at' | 'pushed_at'> & { task_title: string }> {
   closeStaleOwnerQuestions();
   return queryAll(
-    `SELECT q.id, q.task_id, t.title AS task_title, q.kind, q.short_code, q.question, q.recommendation, q.asked_at, q.pushed_at
-       FROM owner_questions q JOIN tasks t ON t.id = q.task_id
+    // E10 — a social question names a connection or a campaign, not a card, so
+    // it must still be listed; LEFT JOIN brings it back with its target as the
+    // title instead of dropping it.
+    `SELECT q.id, q.task_id, COALESCE(t.title, c.name, q.target_ref, 'Your social planner') AS task_title,
+            q.kind, q.short_code, q.question, q.recommendation, q.asked_at, q.pushed_at
+       FROM owner_questions q
+       LEFT JOIN tasks t ON t.id = q.task_id
+       LEFT JOIN campaigns c ON q.kind = 'campaign_approval' AND c.id = q.target_ref
       WHERE q.answered_at IS NULL
       ORDER BY q.asked_at ASC`,
   );

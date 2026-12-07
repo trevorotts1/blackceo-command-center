@@ -21,6 +21,8 @@
 import { randomUUID } from 'crypto';
 import { getDb, queryAll, queryOne, run, timeNow } from '@/lib/db';
 import { notifySystem } from '@/lib/notify';
+import { getMissionControlUrl } from '@/lib/config';
+import { openOwnerQuestion, pushOwnerQuestion } from '@/lib/owner-questions';
 
 export const EXPIRY_KIND_ACCOUNT = 'account_authorization';
 export const EXPIRY_KIND_MEDIA = 'media_asset_url';
@@ -105,7 +107,68 @@ export function recordExpiry(input: RecordExpiryInput): RecordedExpiry {
     pauseProviderDelivery(input.affectedResourceId, input.companyId, input.errorType);
   }
 
+  // E10 (a) — the CLIENT hears about a dead connection in their words, with a
+  // link to fix it. Only a sign-in failure asks (transient errors retry on
+  // their own); one open question per connection, never a drip. The provider
+  // pause asks from inside pauseProviderDelivery, so both callers get it once.
+  if (
+    input.kind === EXPIRY_KIND_ACCOUNT &&
+    input.deliveryScope !== 'provider' &&
+    !TRANSIENT_TYPES.has(input.errorType)
+  ) {
+    askClientToReconnect({
+      companyId: input.companyId,
+      targetRef: input.affectedResourceId,
+      providerPause: false,
+    });
+  }
+
   return { id, status: 'open', retryAt: new Date(Date.now() + backoffSeconds(0) * 1000).toISOString() };
+}
+
+/** E10 (a) — one plain question per dead connection, with the reconnect link. */
+export function askClientToReconnect(input: {
+  companyId: string;
+  targetRef: string;
+  providerPause: boolean;
+}): void {
+  try {
+    const platform = input.providerPause
+      ? null
+      : queryOne<{ platform: string | null; account_name: string | null }>(
+          `SELECT platform, account_name FROM social_connected_accounts WHERE id = ? AND company_id = ?`,
+          [input.targetRef, input.companyId],
+        );
+    const label = input.providerPause
+      ? `${input.targetRef.toUpperCase()} connection`
+      : `${titleCase(platform?.platform || 'social')} connection`;
+    const account = platform?.account_name ? ` (${platform.account_name})` : '';
+    const link = `${getMissionControlUrl().replace(/\/+$/, '')}/social-theme`;
+    const opened = openOwnerQuestion({
+      // A connection is not a board card; the target id keeps one question per
+      // connection while every question still carries a stable task_id.
+      taskId: `social-${input.providerPause ? `provider:${input.targetRef}` : `account:${input.targetRef}`}`.slice(0, 200),
+      kind: 'account_reconnect',
+      companyId: input.companyId,
+      targetRef: input.targetRef,
+      question:
+        `Your ${label}${account} stopped working. Best next step: reconnect it here: ${link}. ` +
+        `Until it is reconnected, posts for that one connection wait; your other connections keep posting.`,
+      recommendation: `Reconnect the ${label} at ${link}.`,
+    });
+    if (opened.ok && opened.created) {
+      // The store's own owner push (quiet hours bypassed — the client acts on
+      // a broken connection).
+      pushOwnerQuestion(opened.row.id, { bypassQuietHours: true });
+    }
+  } catch {
+    // Best-effort: the expiry ledger row is still the record. Never let a
+    // question failure block the health bookkeeping.
+  }
+}
+
+function titleCase(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
 }
 
 /** Flip one connected account's health (discovered_account.json vocabulary). */
@@ -140,6 +203,9 @@ export function pauseProviderDelivery(provider: string, companyId: string, reaso
       `Non-${provider} production continues. Restore the credential to resume.`,
     { agent: 'social-account-health', action: 'provider_delivery_paused' },
   );
+  // E10 (a) — the CLIENT is told in plain words too, with the reconnect link.
+  // It is not an operator-only drop. One open question per provider.
+  askClientToReconnect({ companyId, targetRef: provider, providerPause: true });
 }
 
 export function isProviderPaused(provider: string, companyId: string): boolean {
