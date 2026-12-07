@@ -32,7 +32,9 @@ import { ANSWERED_AUDIENCE_SOURCES } from '@/lib/board/audience-chip';
 import { transition, TransitionError } from '@/lib/task-lifecycle';
 import { notifySystem, ownerSendsHeld, ownerSendsSuppressed } from '@/lib/notify';
 import {
+  fanOutOpenItems,
   isQuietHour,
+  loadOpenFanoutItems,
   sendProviderChoiceAsk,
   sendRequesterAudienceAsk,
   type RequesterAudienceAskDelivery,
@@ -203,6 +205,29 @@ export function openOwnerQuestion(p: {
   }
 }
 
+/**
+ * E3 — the same moment the question's first ask lands, fan it out to EVERY other
+ * channel the client has. Runs AFTER pushOwnerQuestion chose its one channel, so
+ * that channel is skipped (the item carries `already_sent_channels`) and nothing
+ * is ever sent twice. Best-effort: never fails the push.
+ */
+function fanOutQuestion(id: string): void {
+  try {
+    const mine = loadOpenFanoutItems().filter((item) => item.item_id === id);
+    if (mine.length > 0) fanOutOpenItems(mine);
+  } catch { /* best-effort */ }
+}
+
+/** E3 — drop an item's fan-out dedup rows once it is answered/closed. */
+export function clearFanoutForItem(itemId: string): void {
+  try {
+    run(
+      `DELETE FROM events WHERE type = 'fanout_sent' AND json_extract(metadata, '$.item_id') = ?`,
+      [itemId],
+    );
+  } catch { /* table absent / legacy row: nothing to clear */ }
+}
+
 export function getOwnerQuestion(idOrCode: string): OwnerQuestionRow | undefined {
   const key = idOrCode.trim();
   return queryOne<OwnerQuestionRow>(
@@ -290,6 +315,7 @@ export function pushOwnerQuestion(id: string, opts: PushOptions = {}): PushResul
 
   if (delivery === 'telegram' || delivery === 'session') {
     run('UPDATE owner_questions SET push_delivery = ? WHERE id = ?', [delivery, q.id]);
+    fanOutQuestion(q.id);
     return { status: 'pushed', delivery };
   }
   // Nothing was sent: release the claim so the sweep retries.
@@ -336,7 +362,10 @@ function closeQuestion(id: string, answer: string, source: OwnerAnswerSource, re
       WHERE id = ? AND answered_at IS NULL`,
     [new Date().toISOString(), answer, source, ref, id],
   );
-  return (res.changes ?? 0) > 0;
+  const closed = (res.changes ?? 0) > 0;
+  // E3: answering the item clears it from the fan-out record everywhere.
+  if (closed) clearFanoutForItem(id);
+  return closed;
 }
 
 /** Called by confirmTaskAudience: the board (or auto-answer) settled the audience. */
