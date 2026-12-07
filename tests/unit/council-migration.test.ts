@@ -643,11 +643,13 @@ test('registry: the council entry is registered once, under its allocated id', (
   // the composed array to 172, but the pin was not moved with it — it described literal
   // entries while asserting migrations.length. Unrelated to the 173 -> 174 renumber,
   // which by definition changes no count.
-  assert.equal(report.total, 182, '181 literal registry migrations + the council entry = 182 composed array entries (185 owner_questions_social_kinds added 2026-12-06)');
+  assert.equal(report.total, 182, '181 literal registry migrations + the council entry = 182 composed array entries (187 owner_questions_social_kinds added 2026-12-06, renumbered from 185 to avoid collision with F9 backfill_ad_campaign_source)');
   // The DA entry was renumbered 173 -> 174 to clear a duplicate id with main's
   // 'launch_run_storage_contract' (which keeps 173). Highest id follows every
-  // addition: E10's migration 185 'owner_questions_social_kinds' is the head.
-  assert.equal(report.maxNumeric, 185, 'highest numeric id is 185 (owner_questions_social_kinds, E10); 183 is workspace_department_group_restamp; 182 is workspace_department_group; 181 is approval_requests_paid_asset_budget; 180 is owner_questions; 179 is approval_requests_inbox; 178 is F23 launch_governed_domain; 177 is launch_approvals (PRD-32); 176 is council_capability_snapshot (CTR-165); da_challenge_review_fields sits at 174 after its 173 -> 174 renumber, mainline launch contract holds 173, council sits at its allocated id 172');
+  // addition/renumber: E10's migration 187 'owner_questions_social_kinds' is the
+  // head (renumbered 185 -> 187 2026-12-07 to clear a duplicate id with F9's
+  // 'backfill_ad_campaign_source', keeping F9 at 185).
+  assert.equal(report.maxNumeric, 187, 'highest numeric id is 187 (owner_questions_social_kinds, E10, renumbered from 185 to avoid collision with F9 backfill_ad_campaign_source); 183 is workspace_department_group_restamp; 182 is workspace_department_group; 181 is approval_requests_paid_asset_budget; 180 is owner_questions; 179 is approval_requests_inbox; 178 is F23 launch_governed_domain; 177 is launch_approvals (PRD-32); 176 is council_capability_snapshot (CTR-165); da_challenge_review_fields sits at 174 after its 173 -> 174 renumber, mainline launch contract holds 173, council sits at its allocated id 172');
   assert.equal(report.ledger, 1, 'the runner recorded the council migration exactly once');
   // The real chain also applies CTR-165's migration 176
   // (council_capability_snapshots), which is NOT part of the council schema

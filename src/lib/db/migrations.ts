@@ -8868,7 +8868,7 @@ export const migrations: Migration[] = [
     },
   },
   {
-    id: '185',
+    id: '187',
     name: 'owner_questions_social_kinds',
     up: (db) => {
       // E10: the social planner asks the client too. Two new question kinds —
@@ -8877,12 +8877,12 @@ export const migrations: Migration[] = [
       // or the campaign). SQLite cannot widen a CHECK in place, so the table is
       // rebuilt only when the kinds are not yet allowed; every row and column
       // already present is copied, so no question is ever lost.
-      console.log('[Migration 185] owner_questions social kinds...');
+      console.log('[Migration 187] owner_questions social kinds...');
       const table = db
         .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'")
         .get() as { sql: string } | undefined;
       if (!table) {
-        console.log('[Migration 185] owner_questions absent; 180 provisions it — nothing to widen');
+        console.log('[Migration 187] owner_questions absent; 180 provisions it — nothing to widen');
         return;
       }
       const cols = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
@@ -8895,21 +8895,21 @@ export const migrations: Migration[] = [
           /(kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*kind\s+IN\s*\(\s*'audience'\s*,\s*'owner_block')(\s*\))/i,
           "$1,'account_reconnect','campaign_approval'$2",
         );
-        if (!widened.includes("'account_reconnect'")) throw new Error('[Migration 185] could not locate the owner_questions kind CHECK');
+        if (!widened.includes("'account_reconnect'")) throw new Error('[Migration 187] could not locate the owner_questions kind CHECK');
         const extras = (db.prepare(
           "SELECT sql FROM sqlite_master WHERE tbl_name = 'owner_questions' AND type IN ('index','trigger') AND sql IS NOT NULL",
         ).all() as { sql: string }[]).map((r) => r.sql);
-        const SCRATCH = 'owner_questions_scratch185';
+        const SCRATCH = 'owner_questions_scratch187';
         const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
         const before = count('owner_questions');
         db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
         db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${list} FROM owner_questions`);
-        if (count(SCRATCH) !== before) throw new Error('[Migration 185] owner_questions copy lost rows; original kept');
+        if (count(SCRATCH) !== before) throw new Error('[Migration 187] owner_questions copy lost rows; original kept');
         db.pragma('defer_foreign_keys = ON');
         db.exec('DROP TABLE owner_questions');
         db.exec(widened);
         db.exec(`INSERT INTO owner_questions (${list}) SELECT ${list} FROM ${SCRATCH}`);
-        if (count('owner_questions') !== before) throw new Error('[Migration 185] owner_questions restore lost rows');
+        if (count('owner_questions') !== before) throw new Error('[Migration 187] owner_questions restore lost rows');
         db.exec(`DROP TABLE ${SCRATCH}`);
         for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
       }
@@ -8917,7 +8917,7 @@ export const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_owner_questions_company ON owner_questions(company_id);
         CREATE INDEX IF NOT EXISTS idx_owner_questions_target ON owner_questions(target_ref);
       `);
-      console.log('[Migration 185] owner_questions social kinds ready');
+      console.log('[Migration 187] owner_questions social kinds ready');
     },
   },
 ];
