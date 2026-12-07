@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 DONE-B: a receipt means finished
+
+- DONE-B (#906): `src/app/api/interview/gate-status/route.ts`, `src/components/interview/InterviewBypassBanner.tsx`, `src/lib/interview/enrollment-window.ts`, `src/lib/interview/interview-status.ts` — a submitted receipt closes the interview circle in the Command Center; fixture `tests/fixtures/interview-status-cases.json`; tests `tests/unit/interview-receipt-completion.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 CUST-B: a custom department saves and reloads
 
 - CUST-B (#911): `src/components/interview/DepartmentBoard.tsx`, `src/components/interview/QuestionCard.tsx`, `src/lib/interview-questions.v2.json` — a custom department chosen in the interview now saves through the answer route and reloads on return; tests `tests/unit/wfc-cust-b-custom-departments-saved.test.ts`.
