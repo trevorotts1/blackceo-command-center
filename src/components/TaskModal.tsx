@@ -30,7 +30,7 @@ import { writtenForLabel } from '@/lib/board/audience-chip';
 import { PersonaPickerPanel } from './PersonaPickerPanel';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import {
-  departmentOf,
+  screenDepartmentOf,
   groupedDepartments,
   type DepartmentListing,
 } from '@/lib/routing/department-groups';
@@ -135,7 +135,7 @@ export function workspaceDepartmentPicker(workspaces: PickerWorkspace[]): Depart
     // Growth" lane) is its own department; anything else resolves through the
     // shipped identity map, and unknown identities become custom.
     const bareDepartment = groupedDepartments().find((d) => d.id === identity);
-    const home = bareDepartment ? bareDepartment.id : departmentOf(identity);
+    const home = bareDepartment ? bareDepartment.id : screenDepartmentOf(identity);
     const intake = resolveDepartmentIntake(identity);
     const name = workspace.name?.trim();
     if (intake.ok && intake.department) {

@@ -1,4 +1,4 @@
-import { departmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
+import { screenDepartmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
 
 /* UI-08 logic lives here, not in page.tsx: Next 16 route files may only export
  * the page component and its route metadata. */
@@ -13,6 +13,6 @@ import { departmentOf, DEPARTMENTS } from '@/lib/routing/department-groups';
 export function homeDepartmentLabel(department: string | null | undefined): string {
   const identity = typeof department === 'string' ? department.trim() : '';
   if (identity.length === 0) return 'unassigned';
-  const id = departmentOf(identity);
+  const id = screenDepartmentOf(identity);
   return DEPARTMENTS.find((d) => d.id === id)?.label ?? 'Custom';
 }

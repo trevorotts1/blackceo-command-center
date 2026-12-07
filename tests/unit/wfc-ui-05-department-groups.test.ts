@@ -28,7 +28,7 @@ test('[UI-05] entries group under their canonical department in canonical order'
       'marketing-growth',
       'sales-partnerships',
       'creative-media',
-      'general',
+      'operations-delivery',
     ],
   );
   assert.deepEqual(

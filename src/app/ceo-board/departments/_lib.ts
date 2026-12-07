@@ -1,4 +1,4 @@
-import { departmentOf, groupedDepartments } from '@/lib/routing/department-groups';
+import { screenDepartmentOf, groupedDepartments } from '@/lib/routing/department-groups';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import groupsFile from '@/lib/routing/department-groups.json';
 
@@ -50,8 +50,8 @@ export function rollUpDepartments(active: readonly string[]): DepartmentRollUpRe
 
   const departments = groupedDepartments().map((department) => ({
     ...department,
-    active: resolved.filter((identity) => departmentOf(identity) === department.id),
+    active: resolved.filter((identity) => screenDepartmentOf(identity) === department.id),
   }));
-  const custom = resolved.filter((identity) => departmentOf(identity) === 'custom');
+  const custom = resolved.filter((identity) => screenDepartmentOf(identity) === 'custom');
   return { departments, custom };
 }

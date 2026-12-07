@@ -92,6 +92,19 @@ export function departmentOf(identity: string): string {
   return LOOKUP[groups.aliases[canonical] ?? canonical] ?? 'custom';
 }
 
+/**
+ * The home department the TEN-department task screens (sidebar, task picker,
+ * board cards, roll-ups, SOP pages) file an identity under. Identical to
+ * `departmentOf` except that General Task — which DEC6 CORE-03 homed in the
+ * eleventh department `general` — stays under Operations & Delivery there, as it
+ * did before, so no screen drops it. The interview board and the migration read
+ * `departmentOf` and see `general`.
+ */
+export function screenDepartmentOf(identity: string): string {
+  const home = departmentOf(identity);
+  return home === 'general' ? 'operations-delivery' : home;
+}
+
 /** Return the department's standard specialties (empty when unknown). */
 export function specialtiesOf(departmentId: string): string[] {
   const dept = groups.departments[departmentId];

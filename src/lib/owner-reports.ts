@@ -83,7 +83,7 @@ import { notifyOwner, notifyOrigin, type DeliveryTarget } from '@/lib/notify';
 import { resolveRequesterRoute, type RequesterRoute } from '@/lib/jobs/trust-engine';
 import { getMissionControlUrl } from '@/lib/config';
 import { buildPlainMessage, checkPlainMessage, type PlainMessageParts } from '@/lib/plain-message';
-import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, screenDepartmentOf } from '@/lib/routing/department-groups';
 import type { Task, Agent } from '@/lib/types';
 import type { SOP } from '@/lib/sops';
 
@@ -387,7 +387,7 @@ function deptLabel(department: string | null): string {
   if (!raw) return 'your team';
   const byLabel = DEPARTMENTS.find((d) => d.label.toLowerCase() === raw.toLowerCase());
   if (byLabel) return byLabel.label;
-  const byId = DEPARTMENTS.find((d) => d.id === departmentOf(raw));
+  const byId = DEPARTMENTS.find((d) => d.id === screenDepartmentOf(raw));
   return byId ? byId.label : raw;
 }
 
