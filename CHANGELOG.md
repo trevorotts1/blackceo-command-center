@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E3: fan out every open item to every client channel
+
+- E3 (#900): `src/lib/jobs/trust-engine.ts`, `src/lib/owner-questions.ts` — every open block, question and approval fans out to every client channel; tests `tests/unit/e3-fanout.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E2: stopped-card wording a client can read
 
 - E2 (#908): `src/components/TaskOverviewPanels.tsx`, `src/components/kanban/BlockedPanel.tsx`, `src/lib/block-explanations.ts` — the words on a stopped card are words a client can read; tests `tests/unit/block-explanations.test.ts`.
