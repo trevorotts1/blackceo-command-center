@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 LINK-A: path-scoped Cloudflare bypass for interview pages
+
+- LINK-A (#899): `docs/CLOUDFLARE_ACCESS_SETUP.md`, `scripts/cloudflare/README.md`, `scripts/cloudflare/setup-access-app.sh` — a path-scoped bypass Access app lets interview pages through; fixture `tests/fixtures/cloudflare/fake-cloudflare-api.py`; tests `tests/unit/link-a-cf-bypass-app.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 F9: ad-campaign cards are engine-owned, migration 185
 
 - F9 (#898): `src/lib/ad-campaigns.ts`, `src/lib/db/migrations.ts`, `src/lib/jobs/backlog-redispatch-sweep.ts`, `src/lib/jobs/ceo-delegation-sweep.ts`, `src/lib/jobs/intake-advance-sweep.ts`, `src/lib/task-dispatcher.ts` — ad-campaign stage cards are stamped `source = 'ad-campaign'` so the board sweeps stop dispatching them beside the live run; migration 185 `backfill_ad_campaign_source` backfills existing cards (additive, idempotent); tests `tests/unit/f9-ad-campaign-engine-owned.test.ts`.
