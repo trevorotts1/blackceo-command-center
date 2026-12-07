@@ -326,7 +326,7 @@ test('illegal epic backlog -> done throws ILLEGAL_TRANSITION', async () => {
 // 3. The epic card closes the order.
 // ---------------------------------------------------------------------------
 
-test('the epic walks in_progress -> review -> done; the campaign completes only with the Skill 75 evidence set (D14)', async () => {
+test('the epic walks in_progress -> review -> done; a Skill 75 run with proof missing from the board completes with a warning (F10 d, D14)', async () => {
   const res = createStudioOrder('Full order close');
   const jobId = res.campaign_id;
 
@@ -336,39 +336,44 @@ test('the epic walks in_progress -> review -> done; the campaign completes only 
   registerDeliveryUrl(jobId, 'epic', 'https://studio.example.com/clients/cl-1/orders/ord-2/final.mp4');
   await moveAdStage(jobId, { stage_slug: 'epic', status: 'review' });
 
-  // D14 REPAIR (Skill_75_Universal_Repair_Spec_v1.1 §13 / finding D14): the
-  // previous pin here — "epic done completes the run" with every child stage
-  // still in backlog and no approval/reviewer/delivery evidence — WAS the
-  // defect ("can mark a campaign complete when its epic is marked done without
-  // proving every required child"). The repaired contract: an epic marked done
-  // can never COMPLETE THE CAMPAIGN while the required evidence set is
-  // missing. The completing move is refused loudly (422, every missing item
-  // named) and the campaign row must not read complete. The full evidence path
-  // that DOES complete the campaign is pinned in
-  // tests/unit/w08-u2-skill75-completion-guards.test.ts.
-  await assert.rejects(
-    () => moveAdStage(jobId, { stage_slug: 'epic', status: 'done' }),
-    (err: unknown) => {
-      assert.ok(err instanceof AdCampaignError, `expected AdCampaignError, got ${String(err)}`);
-      assert.equal(err.code, 'SKILL75_COMPLETION_INCOMPLETE');
-      assert.equal(err.status, 422);
-      return true;
-    },
-  );
+  // D14 REPAIR, amended by F10 (d). The old pin here — "epic done completes the
+  // run" with every child stage still in backlog and no approval/reviewer/delivery
+  // evidence — was the defect. D14 turned it into a hard 422
+  // (SKILL75_COMPLETION_INCOMPLETE). F10 (d) corrects that correction: a Skill 75
+  // client approves in the chat the run lives in, so delivery already happened
+  // there, and demanding the Command Center's five-proof completion contract
+  // refused a finished order (Fable: "Do not make Skill 75 satisfy the five-proof
+  // completion contract"). The repaired contract now: the epic card walks to done,
+  // the campaign row reads complete, and EVERY missing proof item is recorded on
+  // the card as a WARNING anyone reading the board can see.
+  const done = await moveAdStage(jobId, { stage_slug: 'epic', status: 'done' });
+  assert.equal(done.status, 'done', 'the epic card reaches done');
 
   const { campaign } = getAdCampaign(jobId);
   assert.equal(
     (campaign as { status: string }).status,
-    'active',
-    'a refused completion never claims the run is complete',
+    'complete',
+    'the campaign completes — the client was already delivered in chat',
   );
 
-  // The refusal is durable on the card — the board shows WHY (the board is a
-  // view of the run, never the only copy of the decision).
+  // The warning is durable on the card — the board shows WHAT proof is missing
+  // (the board is a view of the run, never the only copy of the decision).
   const epic = cardRow(jobId, 'epic')!;
-  const refusal = queryOne<{ message: string }>(
-    `SELECT message FROM task_activities WHERE task_id = ? AND activity_type = 'error' ORDER BY created_at DESC LIMIT 1`,
+  const warning = queryOne<{ message: string; metadata: string | null }>(
+    `SELECT message, metadata FROM task_activities
+      WHERE task_id = ? AND activity_type = 'comment' AND metadata LIKE '%skill75_completion_warning%'
+      ORDER BY created_at DESC LIMIT 1`,
     [epic.id],
   );
-  assert.ok(refusal && refusal.message.includes('campaign completion refused'), 'refusal recorded on the epic card');
+  assert.ok(warning, 'the completion warning is recorded on the epic card');
+  assert.match(warning!.message, /warning/i, 'it reads as a warning, never a refusal');
+  const meta = JSON.parse(warning!.metadata!) as { missing: string[] };
+  assert.ok(
+    meta.missing.some((m) => m.includes('required stage(s) incomplete or failed')),
+    'the warning names the missing child stages',
+  );
+  assert.ok(
+    meta.missing.some((m) => m.includes('revision-bound approval missing')),
+    'the warning names the missing approvals',
+  );
 });
