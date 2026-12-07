@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 F1: chat approvals from any channel
+
+- F1 (#903): `src/lib/chat-approvals.ts`, `src/lib/owner-question-chat.ts` — chat approvals are accepted from any channel; tests `tests/unit/dec6-f1-any-channel.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E7: one waiting-on-you list
 
 - E7 (#909): `src/app/api/attention/route.ts`, `src/app/approvals/page.tsx`, `src/components/approvals/ApprovalsBadge.tsx`, `src/lib/attention.ts` — one waiting-on-you list over five existing stores; tests `tests/unit/attention-e7.test.ts`.
