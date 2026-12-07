@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E2: stopped-card wording a client can read
+
+- E2 (#908): `src/components/TaskOverviewPanels.tsx`, `src/components/kanban/BlockedPanel.tsx`, `src/lib/block-explanations.ts` — the words on a stopped card are words a client can read; tests `tests/unit/block-explanations.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 DONE-B: a receipt means finished
 
 - DONE-B (#906): `src/app/api/interview/gate-status/route.ts`, `src/components/interview/InterviewBypassBanner.tsx`, `src/lib/interview/enrollment-window.ts`, `src/lib/interview/interview-status.ts` — a submitted receipt closes the interview circle in the Command Center; fixture `tests/fixtures/interview-status-cases.json`; tests `tests/unit/interview-receipt-completion.test.ts`.
