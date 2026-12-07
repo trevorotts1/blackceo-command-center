@@ -72,6 +72,7 @@ import { queryOne } from '@/lib/db';
 import { notifyOwner, notifyOrigin, type DeliveryTarget } from '@/lib/notify';
 import { resolveRequesterRoute, type RequesterRoute } from '@/lib/jobs/trust-engine';
 import { getMissionControlUrl } from '@/lib/config';
+import { buildPlainMessage } from '@/lib/plain-message';
 import type { Task, Agent } from '@/lib/types';
 import type { SOP } from '@/lib/sops';
 
@@ -471,20 +472,27 @@ export function notifyOwnerDone(
 }
 
 /**
- * SCHEMA-ERROR ESCALATION: best-effort owner notification when an ingest write fails
- * because this box's schema is behind pending migrations. Tells the owner the box
- * needs `npm run db:seed` / a redeploy so work is not silently lost.
+ * SCHEMA-ERROR NOTICE (A17, moved to E5's lane): an ingest write failed because
+ * this box's schema is behind. The owner is told in plain words that nothing on
+ * their side is lost and what to do next — never the raw error, a command, a
+ * file path or a migration instruction. The machine detail is logged here for
+ * diagnosis and is deliberately absent from the message.
  *
- * Same gateway-routed, fail-soft contract as notifyOwnerAssigned — never throws into
- * the request path.
+ * Same gateway-routed, fail-soft contract as notifyOwnerAssigned — never throws
+ * into the request path.
  *
  * @returns true if a Telegram send was attempted+succeeded, false otherwise.
  */
 export function notifyOwnerSchemaError(detail: string): boolean {
   try {
-    const msg =
-      `⚠️ Command Center ingest failed on this box: schema out of date (${detail}). ` +
-      `A task was NOT captured. Restart the app / run migrations (npm run db:seed) and retry.`;
+    console.warn('[owner-reports] ingest schema error (operator detail): %s', detail);
+    const msg = buildPlainMessage({
+      happened: 'Your request could not be saved. The fault is on our side.',
+      why: 'Nothing is lost from your side. Our system here needs a small fix.',
+      best: { text: 'Send the same request again in a few minutes' },
+      others: [{ text: 'Ask support to fix it for you', button: 'Tell support' }],
+      code: 'B-SAVE',
+    });
     return notifyOwner(msg);
   } catch (err) {
     console.error(
