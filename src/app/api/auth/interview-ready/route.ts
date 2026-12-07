@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { resolveTenantContext, tenantSecretIsFallback, invitationPrerequisites } from '@/lib/auth/tenant-context';
+import { resolveTenantContext, tenantSecretIsFallback, invitationPrerequisites, configuredPublicOrigin } from '@/lib/auth/tenant-context';
 import { queryOne } from '@/lib/db';
 import { personaCompanyContext } from '@/lib/persona-company';
 import { readBuildState } from '@/lib/interview/seam';
@@ -35,14 +35,16 @@ export async function GET(req:NextRequest) {
     if(identity==='unstamped' && flagged && stampStateIdentity(context)) identity='scoped';
     let stateReady=flagged && identity==='scoped';
     if(!stateReady) missing.push(identity==='mismatched'?'interview_state_identity_mismatch':identity==='unstamped'?'interview_state_unstamped':'scoped_interview_state');
-    try {fs.accessSync(buildStatePath(),fs.constants.R_OK|fs.constants.W_OK);fs.accessSync(path.dirname(buildStatePath()),fs.constants.W_OK);} catch {stateReady=false;missing.push('interview_state_access');}
+    let stateWritable=true;
+    try {fs.accessSync(buildStatePath(),fs.constants.R_OK|fs.constants.W_OK);fs.accessSync(path.dirname(buildStatePath()),fs.constants.W_OK);} catch {stateReady=false;stateWritable=false;missing.push('interview_state_access');}
     try {
       const persona=personaCompanyContext(context.companyId);
       if(!hasCanonicalPersonaCatalog(JSON.parse(fs.readFileSync(persona.personaCatalog,'utf8')))) missing.push('canonical_persona_catalog');
     } catch {missing.push('persona_company_context_or_catalog');}
     const prerequisites:string[]=[];
+    let scriptsPresent=true;
     for(const file of [updateInterviewStateScript(),recordDeptDecisionScript(),listCanonicalDepartmentsScript()]) {
-      try {if(!fs.statSync(file).isFile() || fs.statSync(file).size===0) throw new Error();fs.accessSync(file,fs.constants.R_OK);} catch {prerequisites.push('local_interview_scripts');break;}
+      try {if(!fs.statSync(file).isFile() || fs.statSync(file).size===0) throw new Error();fs.accessSync(file,fs.constants.R_OK);} catch {scriptsPresent=false;prerequisites.push('local_interview_scripts');break;}
     }
     try {
       const root=resolveOpenClawRuntimeRoot(),configPath=path.join(root,'openclaw.json');
@@ -122,6 +124,21 @@ export async function GET(req:NextRequest) {
     // configured signing secret is not the ability to mint a link the box can
     // verify, so the two are reported separately — `signingSecretConfigured`
     // keeps the diagnostic, `enrollment` tells the truth about issuance.
-    return NextResponse.json({protocol,stage:'interview',ready:missing.length===0,tenantId:context.tenantId,companyId:context.companyId,installationId:context.installationId,host:context.host,interviewComplete:flagged&&identity!=='mismatched'?state!.interviewComplete:null,capabilities:{state:stateReady,localInterviewPrerequisites:prerequisites.length===0,enrollment:enrollment&&invitationGate.issuable,signingSecretConfigured:enrollment,providerLiveness:'unverified',runtimeReady,invitationIssuable:invitationGate.issuable},foundation,missing,warnings},{status:missing.length?503:200,headers});
+    // LINK-E: `formReady` is the FORM's own prerequisites — what minting a
+    // ticket needs and nothing more: an address registered to this
+    // installation, a signing secret present, a state file readable and
+    // writable, the three local interview scripts present, and a public
+    // address set. It never claims the persona catalog or the interviewer
+    // model (runtime setup), so the interview can be issued before the
+    // runtime is finished. `ready` and `missing` are unchanged for every
+    // older sender.
+    // The address clause mirrors the rule issuance applies one line later:
+    // production requires the configured public origin (unset there is
+    // `public_origin_unconfigured`), while non-production falls back to the
+    // request URL. Claiming otherwise would repeat the readiness/issuance
+    // disagreement items 07 + 13 removed.
+    const addressSet=configuredPublicOrigin()!==null||process.env.NODE_ENV!=='production';
+    const formReady=context.kind==='self'&&context.installationId===process.env.MC_INSTALLATION_ID&&enrollment&&stateWritable&&scriptsPresent&&addressSet;
+    return NextResponse.json({protocol,stage:'interview',formReady,ready:missing.length===0,tenantId:context.tenantId,companyId:context.companyId,installationId:context.installationId,host:context.host,interviewComplete:flagged&&identity!=='mismatched'?state!.interviewComplete:null,capabilities:{state:stateReady,localInterviewPrerequisites:prerequisites.length===0,enrollment:enrollment&&invitationGate.issuable,signingSecretConfigured:enrollment,providerLiveness:'unverified',runtimeReady,invitationIssuable:invitationGate.issuable},foundation,missing,warnings},{status:missing.length?503:200,headers});
   } catch {return NextResponse.json({ready:false,protocol,error:'tenant_registration_or_identity_unverified'},{status:403,headers});}
 }
