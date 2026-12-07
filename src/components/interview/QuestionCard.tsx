@@ -64,6 +64,16 @@ export interface NextQuestion {
   allowOther?: boolean;
   minChars?: number | null;
   minWords?: number | null;
+  /** Registry `maxItems`: this question takes a LIST (one per line), up to N. */
+  maxItems?: number | null;
+  /** Registry `titleRequired`: with two or more lines, each starts "Title: …". */
+  titleRequired?: boolean;
+  /**
+   * Questions asked INSIDE this one (registry `askedWith`), published by the
+   * step gate on its `next` payload. The board's add-a-department field IS this
+   * question's control, so the card shows its prompt, help and example.
+   */
+  inlineQuestions?: NextQuestion[] | null;
   knownValue?: string | null;
   knownSource?: string | null;
   attempt?: number;
@@ -972,6 +982,39 @@ function MultiControl({
 }
 
 /* -------------------------------------------------------------------------- */
+/* list questions asked inside a carrier (registry `askedWith`)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The list questions the step gate says are asked INSIDE this screen. They are
+ * optional, so they render as a plain note — never as a blocking step: the
+ * board's own Add control is where the owner answers them, and Continue stays
+ * governed by the board's completeness.
+ */
+function InlineQuestionNote({ questions }: { questions?: NextQuestion[] | null }) {
+  const list = (questions ?? []).filter((q) => q && q.id);
+  if (list.length === 0) return null;
+  return (
+    <div className="iv-field-block" data-inline-questions="true">
+      {list.map((q) => (
+        <div key={q.id} data-inline-question-id={q.id}>
+          <p className="iv-help" style={{ fontWeight: 600 }}>
+            {q.prompt}
+            {q.maxItems ? ` (up to ${q.maxItems})` : ''}
+          </p>
+          {q.help && <p className="iv-help">{q.help}</p>}
+          {q.example && (
+            <p className="iv-help" style={{ fontStyle: 'italic' }}>
+              For example: {q.example}
+            </p>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /* board control — the existing team screen, then one Continue                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1018,6 +1061,11 @@ function BoardControl({
 
   return (
     <div>
+      {/* DEC6 CUST-B: the list question(s) asked inside the team screen show
+          here, above the board's Add control — prompt, help and example, so the
+          owner sees "Is there a team you need that is not on this list?" in the
+          registry's own words instead of guessing what Add is for. */}
+      <InlineQuestionNote questions={question.inlineQuestions} />
       <DepartmentBoard
         sessionId={sessionId}
         onCoverageChange={setComplete}
