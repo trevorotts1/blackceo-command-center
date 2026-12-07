@@ -377,9 +377,9 @@ export async function runOwnerMorningReport(opts: {
   }
   const now = opts.now ?? new Date();
   const local = localParts(now);
-  const target = resolveReportMinute(process.env.OWNER_MORNING_REPORT_TIME);
-  if (local.hour * 60 + local.minute < target) {
-    return { skippedReason: `before report time (${String(Math.floor(target / 60)).padStart(2, '0')}:${String(target % 60).padStart(2, '0')})`, sent: 0 };
+  const reportMinute = resolveReportMinute(process.env.OWNER_MORNING_REPORT_TIME);
+  if (local.hour * 60 + local.minute < reportMinute) {
+    return { skippedReason: `before report time (${String(Math.floor(reportMinute / 60)).padStart(2, '0')}:${String(reportMinute % 60).padStart(2, '0')})`, sent: 0 };
   }
   if (isQuietHour(now)) return { skippedReason: 'quiet hours', sent: 0 };
   if (alreadySentToday(local.date)) return { skippedReason: 'already sent today', sent: 0 };
@@ -411,8 +411,8 @@ export async function runOwnerMorningReport(opts: {
   try { channels = resolveFanoutChannels({ requester_chat_id: null, requester_session_key: null }); } catch { channels = []; }
 
   let sent = 0;
-  for (const target of channels) {
-    try { if (dispatch(target, text)) sent++; } catch { /* one channel refusing never blocks another */ }
+  for (const channel of channels) {
+    try { if (dispatch(channel, text)) sent++; } catch { /* one channel refusing never blocks another */ }
   }
   if (sent === 0) {
     releaseDay(local.date);
