@@ -56,8 +56,9 @@ test('the board renders exactly ten department cards, in section 2 order', () =>
 test('every specialty sits under exactly one department card (30 total, unique)', () => {
   const cards = buildDepartmentBoard();
   const specialtyIds = cards.flatMap((card) => card.specialties.map((s) => s.id));
-  assert.equal(specialtyIds.length, 30);
-  assert.equal(new Set(specialtyIds).size, 30);
+  // DEC6 CORE-03: the ten-card view holds 29; General Task is the 30th, in `general`.
+  assert.equal(specialtyIds.length, 29);
+  assert.equal(new Set(specialtyIds).size, 29);
 
   const creative = cards.find((card) => card.id === 'creative-media');
   assert.ok(creative?.specialties.some((s) => s.id === 'graphics'));

@@ -77,7 +77,8 @@ test('specialtiesOf returns the department specialties and an empty list when un
   assert.deepEqual(specialtiesOf('not-a-department'), []);
 
   const total = DEPARTMENTS.reduce((n, d) => n + specialtiesOf(d.id).length, 0);
-  assert.equal(total, 30, 'standard specialty floor');
+  assert.equal(total, 29, 'standard specialty floor across the ten (30 with General Task in `general`)');
+  assert.deepEqual(specialtiesOf('general'), ['general-task']); // DEC6 CORE-03: General Task now homes in the eleventh department `general`, so the ten cards hold 29 specialties
 
   const copy = specialtiesOf('creative-media');
   copy.push('injected');
