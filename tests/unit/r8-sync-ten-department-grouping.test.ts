@@ -108,7 +108,8 @@ test('R8-SYNC: department identifiers read through the ten groups', () => {
   assert.equal(sopDepartmentGroup('presentations'), 'creative-media');
   assert.equal(sopDepartmentGroup('marketing'), 'marketing-growth');
   assert.equal(sopDepartmentGroup('creative-media'), 'creative-media', 'a group id resolves to itself');
-  assert.equal(sopDepartmentGroup('general-task'), 'operations-delivery');
+  assert.equal(sopDepartmentGroup('general-task'), 'general', 'DEC6 CORE-03: General Task homes in the eleventh department');
+  assert.equal(sopDepartmentGroup('scheduling-dispatch'), 'operations-delivery');
   assert.equal(sopDepartmentGroup('my-own-team'), null);
   assert.equal(sopDepartmentGroup(null), null);
   assert.equal(sopDepartmentGroup(''), null);

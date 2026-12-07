@@ -88,7 +88,7 @@ async function ingest(payload: Record<string, unknown>) {
 }
 
 test('[WF-09] every specialty identifier routes to its own workspace', async () => {
-  assert.equal(ALL_SPECIALTIES.length, 30, 'the standard floor is 30 specialties');
+  assert.equal(ALL_SPECIALTIES.length, 29, 'the ten-card floor is 29 specialties (General Task, the 30th, sits in general; DEC6 CORE-03)');
   for (const specialty of ALL_SPECIALTIES) {
     const res = await ingest({
       title: `wf09 specialty ${specialty}`,

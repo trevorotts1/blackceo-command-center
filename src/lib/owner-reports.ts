@@ -4,15 +4,22 @@
  * ════════════════════════════════════════════════════════════════════════════
  * WHAT THIS IS
  * ────────────────────────────────────────────────────────────────────────────
- * ONE thin funnel for the three owner messages the Zero-Human spec §5 requires,
- * so that no status-write code path can ship silent and every report carries
- * the full field set:
+ * ONE thin funnel for the owner messages the Zero-Human spec §5 requires, so
+ * that no status-write code path can ship silent. CORE-17 (decision C6): a task
+ * sends exactly TWO owner messages from start to finish, both plain:
  *
- *   1. notifyOwnerAssigned(taskId)  — "I'm sending this task to the [Dept] department."
- *   2. notifyOwnerStarted(taskId)   — persona + department + specialist + SOP + role
- *   3. notifyOwnerDone(taskId)      — who/role + where-to-find-it + SOP + persona
+ *   1. notifyOwnerAssigned(taskId)  — "Got it. <Department> is on it."
+ *   2. notifyOwnerStarted(taskId)   — NO send: the assignment line already
+ *                                     says the work has begun (one line, not two)
+ *   3. notifyOwnerDone(taskId)      — what was done and where, in plain words
+ *                                     (no SOP, persona or role names)
  *
- * (Bonus, for the held-task edge case in W5: notifyOwnerHeld(taskId, reason).)
+ * Both sends go through E1's plain-message builder and its checker. Nothing a
+ * client reads here may carry a SOP name, a persona name, a role, a file path
+ * or a web request (E1's hard limits).
+ *
+ * (Bonus, for the held-task edge case in W5: notifyOwnerHeld(taskId, reason) —
+ * unchanged by CORE-17, as is notifyOwnerSchemaError.)
  *
  * Every helper SELF-RESOLVES all of its fields from the live DB given only a
  * taskId, joining tasks → agents → sops and reading the latest deliverable. The
@@ -49,8 +56,10 @@
  *
  *   notifyOwnerStarted():
  *     • src/app/api/tasks/[id]/dispatch/route.ts:436
- *         (after the `status='in_progress'` UPDATE; persona/dept/specialist/
- *          SOP/role are all in local scope — pass them as overrides)
+ *         (after the `status='in_progress'` UPDATE — kept as a call site, but
+ *          CORE-17 makes it a NO-OP: the assignment line already says the work
+ *          has begun, so a second "started" message would be message three of
+ *          the two a task is allowed to send)
  *     • src/lib/task-dispatcher.ts  (autoDispatchTask, after its in_progress flip)
  *
  *   notifyOwnerDone():  [single funnel for ALL ~20+ raw done paths]
@@ -68,11 +77,13 @@
  */
 
 import path from 'path';
+import { createHash } from 'crypto';
 import { queryOne } from '@/lib/db';
 import { notifyOwner, notifyOrigin, type DeliveryTarget } from '@/lib/notify';
 import { resolveRequesterRoute, type RequesterRoute } from '@/lib/jobs/trust-engine';
 import { getMissionControlUrl } from '@/lib/config';
-import { buildPlainMessage } from '@/lib/plain-message';
+import { buildPlainMessage, checkPlainMessage, type PlainMessageParts } from '@/lib/plain-message';
+import { DEPARTMENTS, screenDepartmentOf } from '@/lib/routing/department-groups';
 import type { Task, Agent } from '@/lib/types';
 import type { SOP } from '@/lib/sops';
 
@@ -355,9 +366,61 @@ function boardUrl(taskId: string): string {
   }
 }
 
-/** Human-readable department label with a safe fallback. */
+/**
+ * E1's builder ends every message with a "Code: <code>" line the reply is
+ * matched on. The code is derived from the task id so it is stable across
+ * processes and restarts (a random one per send would never match a reply).
+ */
+function taskCode(taskId: string): string {
+  return `T-${createHash('sha1').update(taskId).digest('hex').slice(0, 6).toUpperCase()}`;
+}
+
+/**
+ * Human-readable department label with a safe fallback.
+ *
+ * CORE-17: the owner line must read "Marketing & Growth", never the raw slug
+ * the router stores (`marketing`, `dept-marketing`). One resolver, the same
+ * one the board uses, so the two can never disagree.
+ */
 function deptLabel(department: string | null): string {
-  return department && department.trim() ? department : 'your team';
+  const raw = (department ?? '').trim();
+  if (!raw) return 'your team';
+  const byLabel = DEPARTMENTS.find((d) => d.label.toLowerCase() === raw.toLowerCase());
+  if (byLabel) return byLabel.label;
+  const byId = DEPARTMENTS.find((d) => d.id === screenDepartmentOf(raw));
+  return byId ? byId.label : raw;
+}
+
+/**
+ * Keep the title inside one short plain sentence: E1's checker fails any
+ * sentence over 15 words, and a card title is owner-written free text.
+ * `ponytail:` first six words with an ellipsis; widen only if owners complain.
+ */
+function plainTitle(title: string): string {
+  const words = (title ?? '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'Your task';
+  const short = words.slice(0, 6).join(' ');
+  return words.length > 6 ? `${short}…` : short;
+}
+
+/**
+ * CORE-17 / decision C6 — the SOURCE OF TRUTH for "exactly one assigned line".
+ *
+ * The two notices below used to repeat the start of the work in a second
+ * message, so a single task sent THREE owner messages (assigned, started,
+ * done). The card requires exactly two, so START now sends nothing and this
+ * line carries the whole promise: the work was received AND is under way.
+ *
+ * Same destination rule (D14) and same best-effort contract as every other
+ * report in this file.
+ */
+function sendPlainOwnerMessage(
+  taskId: string,
+  parts: PlainMessageParts,
+  kind: 'assigned' | 'started' | 'done' | 'held',
+): boolean {
+  const message = buildPlainMessage(parts);
+  return deliverTaskReport(taskId, message, { kind }).delivered;
 }
 
 // ---------------------------------------------------------------------------
@@ -365,11 +428,17 @@ function deptLabel(department: string | null): string {
 // ---------------------------------------------------------------------------
 
 /**
- * ASSIGNMENT (spec §5): "I'm sending this task to the [Department] department."
- * Fire after the `assigned_agent_id` UPDATE. Resolves the department from the
- * task unless provided.
+ * ASSIGNMENT + START (CORE-17 / C6): ONE plain line for the pair.
  *
- * @returns true if a Telegram send was attempted+succeeded, false otherwise.
+ * "Got it. <Department> is on it." — the work was received AND is being worked
+ * on, said once. Fire after the `assigned_agent_id` UPDATE. Resolves the
+ * department from the task unless provided.
+ *
+ * E1's checker is the hard limit on what a client reads; if a client-created
+ * department name or a card title carries a word it refuses, the same line is
+ * rebuilt with the generic wording rather than shipping a failing message.
+ *
+ * @returns true if a send was attempted+dispatched, false otherwise.
  */
 export function notifyOwnerAssigned(
   taskId: string,
@@ -378,11 +447,24 @@ export function notifyOwnerAssigned(
   try {
     const f = resolveReportFields(taskId, overrides);
     if (!f) return false;
+    const code = taskCode(taskId);
     const dept = deptLabel(f.department);
-    const msg = `📥 I'm sending this task to the *${dept}* department.\n\n*Task:* ${f.title}`;
+    const parts: PlainMessageParts = {
+      happened: `Got it. ${dept} is on it.`,
+      why: 'Your work is saved. We will tell you when it is done.',
+      code,
+      nothingNeeded: true,
+    };
     // D14: to the recorded requester origin (owner fallback only when the task
     // carries no origin record).
-    return deliverTaskReport(taskId, msg, { kind: 'assigned' }).delivered;
+    if (checkPlainMessage(buildPlainMessage(parts)).ok) {
+      return sendPlainOwnerMessage(taskId, parts, 'assigned');
+    }
+    return sendPlainOwnerMessage(
+      taskId,
+      { ...parts, happened: 'Got it. Your team is on it.' },
+      'assigned',
+    );
   } catch (err) {
     console.error(
       '[owner-reports] notifyOwnerAssigned error (non-fatal): %s',
@@ -393,49 +475,33 @@ export function notifyOwnerAssigned(
 }
 
 /**
- * START (spec §5): "Your task has started" + persona + department + specialist
- * + SOP + role. Fire after the `status='in_progress'` UPDATE. At dispatch time
- * all five values are already in local scope — pass them via `overrides` to
- * avoid the extra reads (the funnel self-resolves any you omit).
+ * START (CORE-17 / C6): deliberately sends NOTHING.
  *
- * @returns true if a Telegram send was attempted+succeeded, false otherwise.
+ * The assignment line above already tells the owner the work is under way, so
+ * a second "your task has started" message would be the third message of the
+ * two a task is allowed to send from start to finish. The call sites stay (the
+ * surface is unchanged); the send is gone.
+ *
+ * @returns false — nothing was sent.
  */
 export function notifyOwnerStarted(
-  taskId: string,
-  overrides: OwnerReportOverrides = {},
+  _taskId: string,
+  _overrides: OwnerReportOverrides = {},
 ): boolean {
-  try {
-    const f = resolveReportFields(taskId, overrides);
-    if (!f) return false;
-    const lines = [
-      `🚀 *Your task has started.*`,
-      ``,
-      `*Task:* ${f.title}`,
-      `*Department:* ${deptLabel(f.department)}`,
-      `*Specialist:* ${f.specialist ?? 'assigning…'}`,
-      `*Role:* ${f.role ?? '—'}`,
-      `*Persona:* ${f.persona ?? 'auto-select'}`,
-      `*SOP:* ${f.sop ?? '—'}`,
-    ];
-    // D14: to the recorded requester origin (owner fallback only when the task
-    // carries no origin record).
-    return deliverTaskReport(taskId, lines.join('\n'), { kind: 'started' }).delivered;
-  } catch (err) {
-    console.error(
-      '[owner-reports] notifyOwnerStarted error (non-fatal): %s',
-      (err as Error).message,
-    );
-    return false;
-  }
+  return false;
 }
 
 /**
- * DONE (spec §5): "Your task is complete" + who completed it (role) + where to
- * find it + which SOP + which persona. This is the SINGLE funnel the ~20+ raw
- * done paths route through (via task-lifecycle.transition()'s done case), so a
- * new status-write path cannot ship a silent or bare-2-field done.
+ * DONE (spec §5, CORE-17 / C6): what was done and where, in plain words.
  *
- * @returns true if a Telegram send was attempted+succeeded, false otherwise.
+ * "\\"<title>\\" is done." + where to see it, then "Nothing for you to do."
+ * No SOP, persona or role name ever reaches the owner (C6), and no file path or
+ * web request (E1's hard limits) — "on your board under Done" IS the location.
+ * This is the SINGLE funnel the ~20+ raw done paths route through (via
+ * task-lifecycle.transition()'s done case), so a new status-write path cannot
+ * ship a silent or bare-2-field done.
+ *
+ * @returns true if a send was attempted+dispatched, false otherwise.
  */
 export function notifyOwnerDone(
   taskId: string,
@@ -444,24 +510,25 @@ export function notifyOwnerDone(
   try {
     const f = resolveReportFields(taskId, overrides);
     if (!f) return false;
-    const who = f.specialist
-      ? `${f.specialist}${f.role ? ` (${f.role})` : ''}`
-      : f.role ?? deptLabel(f.department);
-    const lines = [
-      `✅ *Your task is complete.*`,
-      ``,
-      `*Task:* ${f.title}`,
-      `*Completed by:* ${who}`,
-      `*Department:* ${deptLabel(f.department)}`,
-      `*Where to find it:* ${f.location}`,
-      `*SOP:* ${f.sop ?? '—'}`,
-      `*Persona:* ${f.persona ?? '—'}`,
-    ];
+    const code = taskCode(taskId);
+    const parts: PlainMessageParts = {
+      happened: `"${plainTitle(f.title)}" is done.`,
+      why: 'You can see it on your board under Done.',
+      code,
+      nothingNeeded: true,
+    };
     // D14: the completion report goes to the recorded requester conversation
     // (Telegram chat/thread or OpenClaw-app session) — the global owner
     // Telegram destination is NOT proof of media delivery to the requester.
     // Owner fallback only when the task carries no origin record at all.
-    return deliverTaskReport(taskId, lines.join('\n'), { kind: 'done' }).delivered;
+    if (checkPlainMessage(buildPlainMessage(parts)).ok) {
+      return sendPlainOwnerMessage(taskId, parts, 'done');
+    }
+    return sendPlainOwnerMessage(
+      taskId,
+      { ...parts, happened: 'Your task is done.' },
+      'done',
+    );
   } catch (err) {
     console.error(
       '[owner-reports] notifyOwnerDone error (non-fatal): %s',

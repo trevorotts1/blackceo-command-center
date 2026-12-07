@@ -510,6 +510,12 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // bearer-gated (its only caller is the owner's browser; bearer-listing it
   // would 401 that caller), so the webhook (7) and bearer (53 patterns / 57
   // templates / 56 bearer-ONLY) totals stand.
+  // CORE-17 (same route, same counts) re-measured 2026-12-07: POST /api/tasks/[id]/tell-support adds one
+  // mutating route (the owner's Stop-card "tell support" button calls it through the
+  // browser interface, session cookie + CSRF, so it is interface-classified and adds
+  // no bearer pattern). It is not webhook-gated, so both censuses move by exactly one:
+  // 170 mutating, 7 webhook-protected (unchanged), 163 non-webhook. Measured on this
+  // tree with this file's own scanner; merge-base 45d8cc33 measures 169/162.
   it('API routes exporting a mutating method: 170 (literal assertion)', () => {
     expect(allMutatingRoutes.length).toBe(170);
   });

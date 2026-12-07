@@ -44,8 +44,9 @@ test('the view has exactly ten departments, in section 2 order', () => {
 
 test('the standard floor is 30 specialties, all unique', () => {
   const standard = standardSpecialties();
-  assert.equal(standard.length, 30);
-  assert.equal(new Set(standard).size, 30);
+  // DEC6 CORE-03: 29 across the ten departments; General Task is the 30th, in `general`.
+  assert.equal(standard.length, 29);
+  assert.equal(new Set(standard).size, 29);
 });
 
 test('every active standard specialty rolls up under exactly one department', () => {
@@ -55,7 +56,7 @@ test('every active standard specialty rolls up under exactly one department', ()
   assert.deepEqual(result.custom, []);
 
   const rolled = result.departments.flatMap((d) => d.active);
-  assert.equal(rolled.length, 30, 'every specialty appears exactly once');
+  assert.equal(rolled.length, 29, 'every specialty appears exactly once');
   assert.deepEqual(new Set(rolled), new Set(standardSpecialties()));
 });
 

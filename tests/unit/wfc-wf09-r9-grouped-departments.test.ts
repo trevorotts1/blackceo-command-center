@@ -45,8 +45,8 @@ test('[R9-ROUTING] groupedDepartments lists the ten in master order with special
   }
 
   const all = groups.flatMap((group) => group.specialties);
-  assert.equal(all.length, 30, 'the standard floor is 30 specialties');
-  assert.equal(new Set(all).size, 30, 'no specialty sits in two departments');
+  assert.equal(all.length, 29, 'the ten-card floor is 29 specialties (General Task, the 30th, sits in `general`)');
+  assert.equal(new Set(all).size, 29, 'no specialty sits in two departments');
 });
 
 test('[R9-ROUTING] the helper returns a copy — mutating it never corrupts the listing', () => {
@@ -94,7 +94,7 @@ test('[R9-ROUTING] old identifiers keep landing in the same department', () => {
     ['support', 'customer-success'],
     ['customer-service', 'customer-success'],
     ['personal-assistant', 'personal-assistance'],
-    ['general', 'operations-delivery'],
+    ['general', 'general'], // DEC6 CORE-03: the catch-all now has its own department
     ['openclaw', 'quality-reliability'],
     // The vendored map carries security under Quality & Reliability (industry list).
     ['security', 'quality-reliability'],

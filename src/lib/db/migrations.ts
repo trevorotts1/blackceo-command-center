@@ -8934,6 +8934,144 @@ export const migrations: Migration[] = [
       console.log('[Migration 184] approval kinds helper nine ready');
     },
   },
+  {
+    id: '185',
+    name: 'backfill_ad_campaign_source',
+    up: (db) => {
+      // F9 (report 2.4 G): ad-campaign cards used to be inserted with no
+      // `tasks.source`, so the board advancers treated each stage card as
+      // ordinary queued work and dispatched it beside the live run. New cards
+      // are stamped 'ad-campaign' at create (ad-campaigns.ts); this backfill
+      // stamps the cards that already exist, identified by the provenance
+      // block every ad card carries as its first description line. Additive
+      // and idempotent: only NULL sources that match are touched, updated_at
+      // is left alone (a stamp must not wake a sweep), and a second run is a
+      // no-op.
+      console.log('[Migration 185] backfill tasks.source for ad-campaign cards...');
+      const cols = (db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('source')) {
+        console.log('[Migration 185] tasks.source absent (pre-089) — nothing to stamp');
+        return;
+      }
+      const res = db
+        .prepare(
+          `UPDATE tasks SET source = 'ad-campaign'
+            WHERE source IS NULL AND description LIKE '[fb-ad-run] stage=%'`,
+        )
+        .run();
+      console.log(`[Migration 185] stamped ${res.changes} ad-campaign card(s)`);
+    },
+  },
+  {
+    id: '186',
+    name: 'general_department_restamp',
+    up: (db) => {
+      // CORE-03 (DEC6 plan section 11): General is the eleventh department.
+      // Before it existed, a General Task workspace row was stamped
+      // department_group = 'operations-delivery' (migration 182/183). The
+      // vendored group map now homes `general-task` under `general`, so those
+      // stamped rows are stale — and 183 never re-runs (its applied-state is
+      // keyed on the id). This restamps ONLY rows the map now homes in
+      // `general`; every other value is left alone, and a second run is a
+      // true no-op. The row's id, slug, folder and head agent never move.
+      console.log('[Migration 186] General Task department_group re-stamp...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        console.log('[Migration 186] workspaces.department_group absent — nothing to restamp');
+        return;
+      }
+
+      // The one identity that moved. `departmentGroupOf` cannot be imported
+      // here (migrations run before routing is loaded, and the resolver reads
+      // the same vendored file this migration is about), so the move is
+      // stated once, narrowly: a General Task identity and its old home.
+      const rows = db
+        .prepare(
+          `SELECT id, slug, name FROM workspaces
+            WHERE department_group = 'operations-delivery'
+              AND (lower(id) IN ('general-task', 'dept-general-task', 'general')
+                OR lower(slug) IN ('general-task', 'dept-general-task', 'general')
+                OR lower(name) IN ('general task', 'general'))`,
+        )
+        .all() as { id: string; slug: string | null; name: string | null }[];
+      const restamp = db.prepare("UPDATE workspaces SET department_group = 'general' WHERE id = ?");
+      let stamped = 0;
+      for (const row of rows) stamped += restamp.run(row.id).changes;
+
+      // The housekeeping bucket seed.ts names "General" is not a department —
+      // it now sits beside a real one, so a client reading the board would see
+      // two "General" columns. Rename the display name only, and only while it
+      // is still the shipped default; the id and every other column stay.
+      const renamed = db
+        .prepare(
+          `UPDATE workspaces SET name = 'Unsorted'
+            WHERE id = 'default' AND lower(slug) = 'default' AND name = 'General'`,
+        )
+        .run().changes;
+
+      console.log(`[Migration 186] restamped ${stamped}/${rows.length} General Task row(s); renamed default bucket=${renamed}`);
+    },
+  },
+  {
+    id: '187',
+    name: 'owner_questions_social_kinds',
+    up: (db) => {
+      // E10: the social planner asks the client too. Two new question kinds —
+      // a failed connection (account_reconnect) and a parked campaign post
+      // (campaign_approval) — plus the target each one points at (the account
+      // or the campaign). SQLite cannot widen a CHECK in place, so the table is
+      // rebuilt only when the kinds are not yet allowed; every row and column
+      // already present is copied, so no question is ever lost.
+      console.log('[Migration 187] owner_questions social kinds...');
+      const table = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'")
+        .get() as { sql: string } | undefined;
+      if (!table) {
+        console.log('[Migration 187] owner_questions absent; 180 provisions it — nothing to widen');
+        return;
+      }
+      const cols = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('company_id')) db.exec('ALTER TABLE owner_questions ADD COLUMN company_id TEXT');
+      if (!cols.includes('target_ref')) db.exec('ALTER TABLE owner_questions ADD COLUMN target_ref TEXT');
+      if (!table.sql.includes("'account_reconnect'")) {
+        const all = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
+        const list = all.map((c) => `"${c}"`).join(', ');
+        // Re-read the DDL AFTER the ALTERs above: sqlite_master rewrites the
+        // stored CREATE statement when a column is added, and rebuilding from
+        // the pre-ALTER text would drop company_id/target_ref and fail the
+        // INSERT below ("no column named company_id").
+        const freshSql = (
+          db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'").get() as { sql: string }
+        ).sql;
+        const widened = freshSql.replace(
+          /(kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*kind\s+IN\s*\(\s*'audience'\s*,\s*'owner_block')(\s*\))/i,
+          "$1,'account_reconnect','campaign_approval'$2",
+        );
+        if (!widened.includes("'account_reconnect'")) throw new Error('[Migration 187] could not locate the owner_questions kind CHECK');
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = 'owner_questions' AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all() as { sql: string }[]).map((r) => r.sql);
+        const SCRATCH = 'owner_questions_scratch187';
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count('owner_questions');
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${list} FROM owner_questions`);
+        if (count(SCRATCH) !== before) throw new Error('[Migration 187] owner_questions copy lost rows; original kept');
+        db.pragma('defer_foreign_keys = ON');
+        db.exec('DROP TABLE owner_questions');
+        db.exec(widened);
+        db.exec(`INSERT INTO owner_questions (${list}) SELECT ${list} FROM ${SCRATCH}`);
+        if (count('owner_questions') !== before) throw new Error('[Migration 187] owner_questions restore lost rows');
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_company ON owner_questions(company_id);
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_target ON owner_questions(target_ref);
+      `);
+      console.log('[Migration 187] owner_questions social kinds ready');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner

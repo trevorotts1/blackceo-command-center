@@ -417,7 +417,8 @@ export async function applyCampaignCommand(raw: unknown, companyId: string): Pro
       return {
         ok: false,
         code: 'revision_conflict',
-        reason: `another command applied revision ${decision.applied_revision}; campaign is now at ${now}`,
+        // E10 (c) — plain words for the client, never the reason code.
+        reason: 'Someone changed this plan while you were looking. Tap Refresh, then approve.',
         status: 409,
         receipt: null,
       };

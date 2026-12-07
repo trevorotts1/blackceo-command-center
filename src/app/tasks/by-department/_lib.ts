@@ -1,4 +1,4 @@
-import { departmentOf, groupedDepartments } from '@/lib/routing/department-groups';
+import { screenDepartmentOf, groupedDepartments } from '@/lib/routing/department-groups';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
 /* UI-04 logic lives here, not in page.tsx: Next 16 route files may only export
@@ -38,7 +38,7 @@ function workspaceIdentity(workspace: Workspace): string {
 export function groupWorkspacesByDepartment(workspaces: Workspace[]): DepartmentGroup[] {
   const buckets = new Map<string, Workspace[]>();
   for (const workspace of workspaces) {
-    const id = departmentOf(workspaceIdentity(workspace));
+    const id = screenDepartmentOf(workspaceIdentity(workspace));
     const bucket = buckets.get(id);
     if (bucket) bucket.push(workspace);
     else buckets.set(id, [workspace]);

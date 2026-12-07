@@ -7,7 +7,7 @@ import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
 import {
   DEPARTMENTS,
-  departmentOf,
+  screenDepartmentOf,
   groupedDepartments,
   type DepartmentListing,
 } from '@/lib/routing/department-groups';
@@ -90,7 +90,7 @@ export interface DepartmentGroup<T extends { id: string } = { id: string }> {
 /**
  * UI-05 — group sidebar entries by canonical home department.
  *
- * `departmentOf()` resolves each entry's slug to one of the ten departments
+ * `screenDepartmentOf()` resolves each entry's slug to one of the ten departments
  * (CC-01); entries it cannot resolve are client-created identities and collect
  * under a final "Your custom teams" group. Groups follow the canonical
  * department order and only appear when they hold at least one entry.
@@ -98,7 +98,7 @@ export interface DepartmentGroup<T extends { id: string } = { id: string }> {
 export function groupByDepartment<T extends { id: string }>(items: T[]): DepartmentGroup<T>[] {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const department = departmentOf(canonicalDeptSlug(item.id));
+    const department = screenDepartmentOf(canonicalDeptSlug(item.id));
     const bucket = buckets.get(department);
     if (bucket) bucket.push(item);
     else buckets.set(department, [item]);
