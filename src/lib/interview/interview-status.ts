@@ -9,17 +9,19 @@
  * drift without a test going red on one side.
  *
  * PLAIN MODULE, ON PURPOSE: it imports nothing from Next.js, touches no request
- * object, reads no file and takes an already-parsed build-state. That is what
- * lets `gate-status/route.ts`, a server action and a job all ask the same
- * question, and what lets the Command Center's task routing
- * (`isWorkforceProvisioned`) import it without pulling the framework in.
+ * object and takes an already-parsed build-state. That is what lets
+ * `gate-status/route.ts`, a server action and a job all ask the same question,
+ * and what lets the Command Center's task routing (`isWorkforceProvisioned`)
+ * import it without pulling the framework in. The ONE file it reads is the
+ * completion receipt, and only when a caller does not hand one in (DEC6 DONE-B,
+ * mirroring DONE-A's `interview_receipt.py`).
  *
  * States, in decision order:
  *   BUILT        completionVerification.status === "verified"
  *   BUILDING     interviewComplete true and the build has started
  *                (confirmationsComplete true, or a departments[] entry is
  *                pending / building / done)
- *   COMPLETE     interviewComplete true
+ *   COMPLETE     an interview completion receipt exists, or interviewComplete true
  *   PLACEHOLDER  companyMode "standard-placeholder" with standardPlaceholder.status "active"
  *   DECLARED     the caller says its declarations table holds a row
  *   READY        the gate's complete-check passes (gate facts supplied by caller)
@@ -32,6 +34,15 @@
  * COMPLETE, BUILDING and BUILT behave identically for every consumer; the split
  * exists for reports only.
  */
+
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { resolveWorkspaceDir } from './paths';
+
+/** Filenames DONE-A's `scripts/interview_receipt.py` writes; keep the two in step. */
+const RECEIPT_NAME = 'interview-completion-receipt.json';
+const ROOT_RECEIPT_NAME = '.interview-completion-receipt.json';
 
 export type InterviewStatusName =
   | 'NOT_STARTED'
@@ -57,6 +68,46 @@ export interface InterviewStatusOptions {
   gate?: InterviewGateFacts | null;
   /** The caller could not read the build-state file. */
   unreadable?: boolean;
+  /**
+   * The completion receipt, parsed. Left undefined the receipt for this box is
+   * looked up on disk (DONE-A `scripts/interview_receipt.py` writes it); pass a
+   * parsed object to supply one, or `null` to say there is none. A receipt is
+   * the record that survives a lost, moved or rewritten state file, so it
+   * decides COMPLETE before the flag — but never invents BUILT or BUILDING,
+   * which need facts only the build-state holds.
+   */
+  receipt?: Record<string, unknown> | null;
+}
+
+/** Every place DONE-A's `interview_receipt.py` may have written. Most specific first. */
+function receiptCandidates(): string[] {
+  const root =
+    process.env.OPENCLAW_ROOT ||
+    process.env.OC_CONFIG ||
+    process.env.OC_ROOT ||
+    path.join(os.homedir(), '.openclaw');
+  const found = [path.join(resolveWorkspaceDir(), 'company-discovery', RECEIPT_NAME)];
+  if (process.env.OPENCLAW_WORKSPACE_PATH) {
+    found.unshift(path.join(process.env.OPENCLAW_WORKSPACE_PATH, 'company-discovery', RECEIPT_NAME));
+  }
+  found.push(path.join(root, ROOT_RECEIPT_NAME));
+  return found;
+}
+
+/** The first receipt found on disk, or null. Never throws. */
+export function readCompletionReceipt(): Record<string, unknown> | null {
+  for (const candidate of receiptCandidates()) {
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* absent or unreadable is "no receipt here", never an error state */
+    }
+  }
+  return null;
 }
 
 /**
@@ -92,10 +143,17 @@ export function interviewStatus(
   buildState: unknown,
   options: InterviewStatusOptions = {},
 ): InterviewStatusName {
-  if (options.unreadable === true) return 'UNDETERMINED';
   const build = record(buildState);
   if (record(build.completionVerification).status === 'verified') return 'BUILT';
-  const complete = build.interviewComplete === true || build.interview_complete === true;
+  // A receipt outlives the state file, so it is the FIRST rule after BUILT.
+  // `undefined` means "look for one"; `null` means the caller checked and there
+  // is none (which is how the shared fixture says "no receipt"). Same order as
+  // the onboarding reader's state_of().
+  const receipt = options.receipt === undefined
+    ? (options.unreadable === true ? null : readCompletionReceipt())
+    : options.receipt;
+  const complete =
+    build.interviewComplete === true || build.interview_complete === true || receipt !== null;
   if (complete) {
     const departments = Array.isArray(build.departments) ? build.departments : [];
     const started =
@@ -105,6 +163,7 @@ export function interviewStatus(
       );
     return started ? 'BUILDING' : 'COMPLETE';
   }
+  if (options.unreadable === true) return 'UNDETERMINED';
   if (
     build.companyMode === 'standard-placeholder' &&
     record(build.standardPlaceholder).status === 'active'
