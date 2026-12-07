@@ -187,19 +187,23 @@ async function unlockDashboard(page: Page): Promise<void> {
  * contract is "a fresh box, one create". These helpers make every iteration
  * start from that contract.
  *
- * WHY ARCHIVE IS THE FALLBACK (not un-archive): the routing universe
- * (loadDepartments) and the agent pool (fetchAgentsWithLoad) both filter
- * `workspaces.archived_at IS NULL`, and the trio auto-seed skips archived
- * workspaces — so an ARCHIVED leftover department is invisible to routing,
- * while an UN-ARCHIVED one silently becomes a routing candidate for every
- * later create in the shared DB (the observed da-agent-<ws> / e2e-dept-<ws>
- * leaks). The previous fallback called DELETE .../archive, which is the
- * UN-ARCHIVE endpoint — it resurrected the leftover instead of retiring it.
+ * WHY ARCHIVE IS THE GUARANTEE (not un-archive, not only a fallback): the
+ * routing universe (loadDepartments) and the agent pool (fetchAgentsWithLoad)
+ * both filter `workspaces.archived_at IS NULL`, and the trio auto-seed skips
+ * archived workspaces — so an ARCHIVED leftover department is invisible to
+ * routing, while an UN-ARCHIVED one silently becomes a routing candidate for
+ * every later create in the shared DB (the observed da-agent-<ws> /
+ * e2e-dept-<ws> leaks). The previous fallback called DELETE .../archive, which
+ * is the UN-ARCHIVE endpoint — it resurrected the leftover instead of retiring
+ * it. The helper therefore ARCHIVES FIRST (one fast bearer POST that carries
+ * the whole guarantee), then tidies best-effort — see the comments at the top
+ * of the function for why the archive must fire before the slow tail.
  *
  * WHY THE BEARER CALLER: /api/workspaces/[id] (DELETE) is in
  * BEARER_REQUIRED_WRITE_ROUTES, so an in-page fetch (no Authorization header)
  * is 401'd by the middleware before the handler runs. page.request with the
- * fixture's MACHINE_TOKEN reaches the handler.
+ * fixture's MACHINE_TOKEN reaches the handler (and the archive POST uses the
+ * same bearer caller so it never depends on a loaded same-origin page).
  *
  * WHY TASKS ARE ONLY ARCHIVED: DELETE /api/tasks/[id] hard-deletes, but
  * task_request_keys rows (task_id REFERENCES tasks(id), no ON DELETE action)
@@ -211,10 +215,51 @@ async function unlockDashboard(page: Page): Promise<void> {
  * Best-effort — cleanup must never turn a passing assertion into a red run.
  */
 async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promise<void> {
+  // RV-03 (fix-r2): ARCHIVE FIRST, then tidy.
+  //
+  // The r2 ticket's own finding is repeated here: even with the bearer archive
+  // caller added (36d5c697), the server log at qc-r2/run5 shows the workspace
+  // staying live — four cleanup cycles reached agents → archive-tasks →
+  // DELETE (400) and the archive POST STILL never reached the server (no log
+  // line, no "stayed live" warn). A /tmp probe rules out the transport:
+  // page.request.post with only { headers } sends the request and observes the
+  // response (probe: post ok true). What kills it is TIME: every call in this
+  // helper pays a dev-server compile (measured 7-12.5s per request in run5),
+  // and the caller's 60s test/beforeEach budget expires between the DELETE
+  // response and the awaited archive — Playwright cancels the request
+  // in-flight, the endpoint never logs it, and the outer best-effort catch
+  // swallows the cancellation silently. The workspace stays LIVE, auto-seed
+  // re-materializes agents into it ("Seeded ... across 5 workspaces", logged
+  // every repeat), and the leftovers route later creates.
+  //
+  // So the ORDER flips: the ONE request that carries the guarantee ("this
+  // department can never route a later create again") fires FIRST, before a
+  // second of the budget is spent — one bearer POST, no compiles after the
+  // first hit (routes are warm by then). archiving a workspace hides it from
+  // the board, from loadDepartments, from fetchAgentsWithLoad and from the
+  // trio auto-seed, so it can never route a later create again. Only THEN the
+  // tidy tail (agents, task archives, optional hard delete) runs, inside its
+  // own catch so its failures can never unravel the guarantee, and its errors
+  // are WARN-logged instead of silently swallowed so a stuck cleanup is
+  // visible in the run log, not invisible:
+  try {
+    const arch = await page.request.post(`/api/workspaces/${workspaceId}/archive`, {
+      headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
+    });
+    if (!arch.ok()) {
+      console.warn(`[cleanup] workspace ${workspaceId} archive failed: POST ${arch.status()}`);
+    }
+  } catch (err) {
+    console.warn(`[cleanup] workspace ${workspaceId} archive request threw: ${err}`);
+  }
+
+  // Tidy tail — best-effort; the archive above already carries the guarantee.
   try {
     // Retire the agents first: DELETE /api/workspaces/[id] refuses when any
     // agent still references the workspace, and leftover agents in a live
-    // workspace are routing candidates in their own right.
+    // workspace are routing candidates in their own right — irrelevant for
+    // an ARCHIVED one (never a candidate), but retiring them keeps the DB
+    // small across --repeat-each iterations.
     const agents = await page.request.get('/api/agents', {
       headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
     });
@@ -236,36 +281,18 @@ async function deleteWorkspaceWithTasks(page: Page, workspaceId: string): Promis
     }
 
     // Hard delete when nothing references the row anymore (bearer caller).
+    // /api/workspaces/[id] DELETE is the BEARER caller (in-page fetch 401s —
+    // see the block comment above). It usually still 400s here (the delete
+    // guard counts archived task rows), which is fine: the archive above
+    // already made this workspace routing-invisible.
     const del = await page.request.delete(`/api/workspaces/${workspaceId}`, {
       headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
     });
     if (!del.ok) {
-      // Some row still references it — RETIRE it instead of resurrecting it:
-      // POST .../archive stamps archived_at, which hides the department from
-      // the board, from loadDepartments, from fetchAgentsWithLoad and from the
-      // trio auto-seed, so it can never route a later create again.
-      //
-      // RV-03 (fix): call the archive as the BEARER caller (page.request, not
-      // pageFetchJson's in-page fetch). The in-page fetch needs a loaded
-      // same-origin document; in the qc-r2 runs the fallback never appeared in
-      // the server log after two DELETE 400s ("archived rows still count in the
-      // delete guard" + "NO POST .../archive fallback visible") — the evaluate
-      // raced the next iteration's navigation and the catch swallowed it, so
-      // the department workspace stayed LIVE and kept routing later creates.
-      // /api/workspaces/[id]/archive is not a bearer-required route, but the
-      // middleware admits an MC_API_TOKEN bearer call on any route (the agent
-      // DELETEs above already work this way), and page.request survives page
-      // navigation/closure — the archive now fires on every path, exactly when
-      // the hard delete was refused.
-      const arch = await page.request.post(`/api/workspaces/${workspaceId}/archive`, {
-        headers: { Authorization: `Bearer ${MACHINE_TOKEN}` },
-      });
-      if (!arch.ok()) {
-        console.warn(`[cleanup] workspace ${workspaceId} stayed live: archive POST ${arch.status()}`);
-      }
+      console.warn(`[cleanup] workspace ${workspaceId} hard delete refused (archived row stays): ${del.status()}`);
     }
-  } catch {
-    /* best-effort cleanup */
+  } catch (err) {
+    console.warn(`[cleanup] workspace ${workspaceId} tidy skipped after archive: ${err}`);
   }
 }
 
@@ -316,8 +343,9 @@ async function resetWorkforceState(page: Page): Promise<void> {
     for (const workspace of workspaces.body ?? []) {
       // Only rows this suite creates: the specialty fixture and "E2E Dept …".
       // LIVE leftovers are the dangerous ones (they are routing candidates);
-      // deleteWorkspaceWithTasks archives whatever a hard delete cannot clear,
-      // so a repeat-2+ run always starts from a routing-clean universe.
+      // deleteWorkspaceWithTasks archives the workspace FIRST (the one
+      // request that carries the guarantee) and then tidies best-effort, so
+      // a repeat-2+ run always starts from a routing-clean universe.
       if (
         (workspace.slug === 'graphics' || /^e2e-dept-/.test(workspace.slug) || /^E2E Dept /.test(workspace.name)) &&
         !workspace.archived_at
@@ -325,8 +353,8 @@ async function resetWorkforceState(page: Page): Promise<void> {
         await deleteWorkspaceWithTasks(page, workspace.id);
       }
     }
-  } catch {
-    /* best-effort cleanup */
+  } catch (err) {
+    console.warn(`[cleanup] resetWorkforceState stopped early: ${err}`);
   }
 }
 
