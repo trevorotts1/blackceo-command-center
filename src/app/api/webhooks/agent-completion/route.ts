@@ -8,6 +8,7 @@ import { broadcast } from '@/lib/events';
 import { runQCOnReview } from '@/lib/qc-scorer';
 import { transition, TransitionError } from '@/lib/task-lifecycle';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
+import { openNeedsOwnerQuestion, parseCompletionReport, renderCompletionReport } from '@/lib/completion-report';
 import { deterministicOpenclawSessionId } from '@/lib/task-dispatcher';
 import type { Task, Agent, OpenClawSession } from '@/lib/types';
 
@@ -142,6 +143,10 @@ export async function POST(request: NextRequest) {
 
     const body = JSON.parse(rawBody);
     const now = new Date().toISOString();
+    // CORE-16 — the four-line report (TASK_COMPLETE / WHERE / NEEDS OWNER /
+    // NEXT). A one-line reply parses to a summary alone and is still accepted,
+    // so an older agent or an older box never fails a task over the format.
+    const report = parseCompletionReport(body.message) ?? parseCompletionReport(body.summary);
     // Attempt sessions have immutable attribution, including after session-row purge.
     if (body.session_id && !body.task_id) {
       const execution=queryOne<Execution>('SELECT * FROM task_executions WHERE session_id=?',[body.session_id]);
@@ -230,6 +235,12 @@ export async function POST(request: NextRequest) {
       }
 
       if (['review','done'].includes(queryOne<{status:string}>('SELECT status FROM tasks WHERE id=?',[task.id])?.status ?? '')) completeExecution(task.id,execution?.id);
+      // CORE-16: the card is the one record — the whole report rides with the
+      // completion summary, and a NEEDS OWNER line that is not "none" opens the
+      // card's one question in the existing store. Before the fix the other
+      // three lines were dropped here and the ask never reached the owner.
+      const storedSummary = report ? renderCompletionReport(report) : (body.summary || 'Task finished');
+      if (report?.needsOwner) openNeedsOwnerQuestion(task.id, task.title, report.needsOwner);
       // Log completion
       run(
         `INSERT INTO events (id, type, agent_id, task_id, message, created_at)
@@ -239,7 +250,7 @@ export async function POST(request: NextRequest) {
           'task_completed',
           task.assigned_agent_id,
           task.id,
-          `${task.assigned_agent_name} completed: ${body.summary || 'Task finished'}`,
+          `${task.assigned_agent_name} completed: ${storedSummary}`,
           now
         ]
       );
@@ -280,6 +291,9 @@ export async function POST(request: NextRequest) {
       }
 
       const summary = completionMatch[1].trim();
+      // CORE-16: keep the other three lines with the summary (see the direct
+      // path above) and open the card's one question for a real NEEDS OWNER.
+      const storedSummary = report ? renderCompletionReport(report) : summary;
 
       // Find agent by session.
       // MR-05: filter deleted_at IS NULL so a soft-deleted row is never
@@ -415,6 +429,7 @@ export async function POST(request: NextRequest) {
       }
 
       completeExecution(task.id,sessionExecution?.id);
+      if (report?.needsOwner) openNeedsOwnerQuestion(task.id, task.title, report.needsOwner);
       // Log completion with summary
       run(
         `INSERT INTO events (id, type, agent_id, task_id, message, created_at)
@@ -424,7 +439,7 @@ export async function POST(request: NextRequest) {
           'task_completed',
           agentId,
           task.id,
-          `${task.assigned_agent_name} completed: ${summary}`,
+          `${task.assigned_agent_name} completed: ${storedSummary}`,
           now
         ]
       );
