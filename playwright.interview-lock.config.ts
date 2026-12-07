@@ -35,7 +35,9 @@ import { BASE_URL, PRODUCTION_MODE, serverEnv } from './tests/integration/interv
 export default defineConfig({
   testDir: './tests/integration',
   outputDir: './test-results/interview-lock-browser',
-  testMatch: /interview-lock\.spec\.ts$/,
+  // UX-A: the phone walk-through runs on the same self-contained fixture and the
+  // same two phone profiles (webkit-iphone, chromium-pixel7) as the lock proof.
+  testMatch: /interview-(?:lock|phone-walkthrough)\.spec\.ts$/,
   timeout: 60_000,
   expect: { timeout: 15_000 },
   // Flake control in CI: a first-request `next dev` compile or a fire-and-forget
