@@ -30,8 +30,11 @@ import { useRouter } from 'next/navigation';
 import {
   recoverInterviewAccess,
   interviewDraftScope,
-  INTERVIEW_SIGN_IN_HELP,
+  refusalCode,
+  signInHelpForSessionError,
+  accessErrorIsFinished,
   INTERVIEW_RETRY_HELP,
+  INTERVIEW_WELCOME_LINES,
 } from '@/lib/interview/browser-recovery';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { ArrowRight, Info, Sparkles } from 'lucide-react';
@@ -123,6 +126,9 @@ export default function InterviewClient() {
   const [skipError, setSkipError] = useState<string | null>(null);
 
   const routedRef = useRef(false);
+  /** UX-A: a finished interview is a receipt — send the owner to the dashboard
+   *  once, never advice to re-open a link that will keep refusing. */
+  const finishedRef = useRef(false);
 
   const draftScope = interviewDraftScope(identity);
   const sessionId = identity?.session?.interviewSessionId ?? null;
@@ -133,7 +139,9 @@ export default function InterviewClient() {
     try {
       const res = await fetch('/api/interview/next', { cache: 'no-store' });
       if (res.status === 401 || res.status === 403) {
-        setAccessError(INTERVIEW_SIGN_IN_HELP);
+        // UX-A: the refusal names its own cause — say that cause, not one
+        // generic "expired" line. Unknown codes keep the sign-in text.
+        setAccessError(signInHelpForSessionError(await refusalCode(res)));
         return null;
       }
       // BU-25: an unreachable client box is not a blip and not "answer more".
@@ -164,7 +172,9 @@ export default function InterviewClient() {
   const loadContext = useCallback(async () => {
     try {
       const res = await fetch('/api/interview/state', { cache: 'no-store' });
-      if (res.status === 401 || res.status === 403) setAccessError(INTERVIEW_SIGN_IN_HELP);
+      if (res.status === 401 || res.status === 403) {
+        setAccessError(signInHelpForSessionError(await refusalCode(res)));
+      }
       if (res.ok) {
         const data = (await res.json()) as IdentityResponse;
         setIdentity(data);
@@ -392,6 +402,23 @@ export default function InterviewClient() {
 
   /* ---- renders ----------------------------------------------------------- */
 
+  // UX-A / LINK-10: a finished client is sent to the dashboard, once — never
+  // left reading advice about a link that will keep refusing them. Only when a
+  // live session exists: without one the dashboard's own door would refuse, so
+  // the receipt screen below keeps the honest line and the button instead.
+  useEffect(() => {
+    if (finishedRef.current || !accessError || !accessErrorIsFinished(accessError)) return;
+    finishedRef.current = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/auth/interview-session', { cache: 'no-store' });
+        if (res.ok) router.replace('/');
+      } catch {
+        /* stay on the receipt screen; its button still opens the dashboard */
+      }
+    })();
+  }, [accessError, router]);
+
   const brandStyle = brand.primaryColor
     ? ({ ['--iv-accent-strong' as string]: brand.primaryColor } as React.CSSProperties)
     : undefined;
@@ -400,7 +427,26 @@ export default function InterviewClient() {
 
   let screen: React.ReactNode;
 
-  if (accessError) {
+  if (accessError && accessErrorIsFinished(accessError)) {
+    // UX-A / LINK-10: a finished interview is never told to re-open the link it
+    // will keep refusing. One short receipt line, then the dashboard.
+    screen = (
+      <div className={iv.root}>
+        <div className={iv.stage} role="status">
+          <h1 className={iv.question}>Your interview is already finished</h1>
+          <p className={iv.lede}>{accessError}</p>
+          <button
+            type="button"
+            className={ivcx(iv.btnPrimary, 'mt-4')}
+            style={{ width: '100%', justifyContent: 'center' }}
+            onClick={() => router.replace('/')}
+          >
+            Open my dashboard
+          </button>
+        </div>
+      </div>
+    );
+  } else if (accessError) {
     screen = (
       <div className={iv.root}>
         <div className={iv.stage} role="alert">
@@ -551,13 +597,11 @@ function WelcomeScreen({
             <BrandHeader logoUrl={logoUrl} />
           </div>
           <h1 className={iv.question}>Let&apos;s set up your company</h1>
-          <p className={ivcx(iv.lede, 'mt-2')}>
-            About 12 minutes. 15 short questions, most of them one tap. Your answers are saved as you
-            go, so you can stop and come back.
-          </p>
-          <p className={ivcx(iv.lede, 'mt-2')} style={{ fontSize: '0.82rem' }}>
-            Your dashboard opens as soon as you finish these questions.
-          </p>
+          {INTERVIEW_WELCOME_LINES.map((line) => (
+            <p key={line} className={ivcx(iv.lede, 'mt-2')}>
+              {line}
+            </p>
+          ))}
           {booting && (
             <p className={iv.lede} style={{ fontSize: '0.78rem', marginTop: '0.5rem' }} aria-live="polite">
               Checking for saved progress…
