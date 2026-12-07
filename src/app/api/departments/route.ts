@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { execFileSync } from 'child_process';
 import { randomBytes } from 'crypto';
-import { existsSync, statSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
+import path from 'path';
 import { getDb } from '@/lib/db';
 import { findCanonicalWorkspaceId } from '@/lib/db/task-dedup';
 import { getSession } from '@/lib/interview/store';
+import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
+import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
-import { departmentOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
 import { resolveActiveCompanyId } from '@/lib/company';
 import { boardWhereClause, assertBoardNotSilentlyEmpty, BoardScopeError } from '@/lib/workspaces/board-query';
 
@@ -18,11 +21,11 @@ interface DepartmentEntry {
   emoji: string;
   name: string;
   /**
-   * Head display title — the real per-client head agent name when one is
-   * registered (workspaces.head_agent_id → agents.name), else the generic
-   * "Head of <Dept>" fallback. Same derivation as resolveDepartment()
-   * (src/lib/routing/resolve-department.ts) so the list and detail surfaces
-   * agree.
+   * Head display title — the roster name of the head a department's tasks
+   * would resolve to (CORE-01: `dept-<department_group>`, General =
+   * `dept-general-task`), else "Head Of <label>". A workspace with no
+   * department group keeps the real per-client agent name registered on
+   * workspaces.head_agent_id → agents.name, else "Head of <name>".
    */
   headTitle: string;
   /**
@@ -32,6 +35,40 @@ interface DepartmentEntry {
   department: string;
   /** Skill 23 may POST `role` instead of `headTitle`. Accepted on write, never emitted. */
   role?: string;
+}
+
+/**
+ * CORE-20 — the runtime id a department's tasks resolve to (CORE-01's rule:
+ * `dept-<department_group>`; General keeps `dept-general-task` on every box).
+ * A custom workspace has no group and keeps its own head agent.
+ */
+export function departmentHeadRuntimeId(departmentGroup: string | null | undefined): string | null {
+  const dept = (departmentGroup ?? '').trim().toLowerCase();
+  if (!dept) return null;
+  if (dept === 'general' || dept === 'general-task') return 'dept-general-task';
+  return `dept-${dept}`;
+}
+
+/** The roster's runtime id → display name, read once per request. */
+function rosterNames(): Map<string, string> {
+  const names = new Map<string, string>();
+  try {
+    const configPath = path.join(resolveOpenClawRuntimeRoot(), 'openclaw.json');
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    for (const entry of runtimeRegistryEntries(config)) {
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      if (name) names.set(entry.id, name);
+    }
+  } catch {
+    /* no readable registry: every department falls back */
+  }
+  return names;
+}
+
+/** "Head Of <label>" — the fallback Trevor wrote (capital O, conflict 24). */
+function headOfFallback(ws: { name: string; department: string }): string {
+  const label = DEPARTMENTS.find((d) => d.id === ws.department)?.label;
+  return `Head Of ${label ?? ws.name}`;
 }
 
 /**
@@ -50,26 +87,37 @@ export async function GET() {
     // LEFT JOIN the head agent so headTitle carries the REAL per-client agent
     // name (PRD 2.9(e)) — same derivation as resolveDepartment(), never ''.
     const workspaces = db.prepare(`
-      SELECT w.id, w.name, w.icon, w.slug,
+      SELECT w.id, w.name, w.icon, w.slug, w.department_group,
              a.name AS head_agent_name
         FROM workspaces w
         LEFT JOIN agents a ON a.id = w.head_agent_id
         ${scope.sql}
         ORDER BY w.sort_order ASC, w.name ASC
-    `).all(...scope.params) as { id: string; name: string; icon: string; slug: string; head_agent_name: string | null }[];
+    `).all(...scope.params) as { id: string; name: string; icon: string; slug: string; department_group: string | null; head_agent_name: string | null }[];
 
     // Same refusal as /api/workspaces: the defect emptied the department list and
     // the board together, so the guard belongs on both reads, not just the one
     // that happened to get reported.
     assertBoardNotSilentlyEmpty(db, activeCompanyId, workspaces.length, { includeArchived: false });
 
-    const departments: DepartmentEntry[] = workspaces.map((ws) => ({
-      id: ws.id,
-      emoji: ws.icon || '📁',
-      name: ws.name,
-      headTitle: ws.head_agent_name || `Head of ${ws.name}`,
-      department: departmentOf(canonicalDeptSlug(ws.slug || ws.id)),
-    }));
+    // CORE-20: head title is the roster entry the department's tasks would
+    // resolve to, falling back to "Head Of <label>". A workspace with no
+    // department group (a client-created team) keeps today's exact line.
+    const names = rosterNames();
+    const departments: DepartmentEntry[] = workspaces.map((ws) => {
+      const department = departmentOf(canonicalDeptSlug(ws.slug || ws.id));
+      const headRuntimeId = departmentHeadRuntimeId(ws.department_group);
+      const headTitle = headRuntimeId
+        ? names.get(headRuntimeId) || headOfFallback({ name: ws.name, department })
+        : ws.head_agent_name || `Head of ${ws.name}`;
+      return {
+        id: ws.id,
+        emoji: ws.icon || '📁',
+        name: ws.name,
+        headTitle,
+        department,
+      };
+    });
 
     return NextResponse.json({ success: true, departments });
   } catch (err) {

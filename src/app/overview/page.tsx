@@ -102,6 +102,24 @@ function eventTone(type: string): string {
   return 'bg-gray-300';
 }
 
+/**
+ * CORE-20 — the latest morning report, or null when none has been recorded.
+ * CORE-18's daily job records one `events` row per send with type
+ * `owner_morning_report` and the report text as `message`; this card renders
+ * the newest and is absent when there is none.
+ */
+export const MORNING_REPORT_EVENT_TYPE = 'owner_morning_report';
+export function latestMorningReport<T extends { type: string; created_at: string }>(
+  rows: T[],
+): T | null {
+  let latest: T | null = null;
+  for (const row of rows) {
+    if (row.type !== MORNING_REPORT_EVENT_TYPE) continue;
+    if (!latest || row.created_at > latest.created_at) latest = row;
+  }
+  return latest;
+}
+
 export default function HomePage() {
   const logoUrl = useLogoUrl();
   const reduceMotion = useReducedMotion();
@@ -120,6 +138,7 @@ export default function HomePage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceRow[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
+  const [morningReport, setMorningReport] = useState<EventRow | null>(null);
   const [dataLoaded, setDataLoaded] = useState(false);
 
   /* clock — minute precision; no per-second re-render */
@@ -154,11 +173,16 @@ export default function HomePage() {
 
     async function load() {
       try {
-        const [tasksRes, agentsRes, wsRes, eventsRes] = await Promise.all([
+        const [tasksRes, agentsRes, wsRes, eventsRes, reportRes] = await Promise.all([
           fetch('/api/tasks', { cache: 'no-store' }),
           fetch('/api/agents', { cache: 'no-store' }),
           fetch('/api/workspaces', { cache: 'no-store' }),
           fetch('/api/events', { cache: 'no-store' }),
+          // CORE-20: the latest morning report CORE-18 records into `events`
+          // (type `owner_morning_report`). The feed endpoint has no type
+          // filter, so a recent window is read and `latestMorningReport` picks
+          // the newest send. The card is absent when the job has never sent.
+          fetch('/api/events?limit=200', { cache: 'no-store' }),
         ]);
         if (cancelled) return;
         if (tasksRes.ok) setTasks(await tasksRes.json());
@@ -166,6 +190,10 @@ export default function HomePage() {
         if (wsRes.ok) {
           const ws = await wsRes.json();
           setWorkspaces(Array.isArray(ws) ? ws : ws?.workspaces ?? []);
+        }
+        if (reportRes.ok) {
+          const rows = await reportRes.json();
+          if (Array.isArray(rows)) setMorningReport(latestMorningReport(rows as EventRow[]));
         }
         if (eventsRes.ok) {
           const ev = await eventsRes.json();
@@ -476,6 +504,23 @@ export default function HomePage() {
                   />
                 </Link>
               ))}
+            </div>
+          </section>
+        )}
+
+        {/* CORE-20: the latest morning report — absent when none has been sent */}
+        {dataLoaded && morningReport && (
+          <section aria-label="Morning report" className="mb-8">
+            <div className="bg-white border border-gray-200 rounded-xl p-4">
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="text-sm font-semibold text-gray-900">Morning report</h2>
+                <span className="text-xs text-gray-400 shrink-0 whitespace-nowrap">
+                  {formatDistanceToNow(new Date(morningReport.created_at), { addSuffix: true })}
+                </span>
+              </div>
+              <p className="text-sm text-gray-700 whitespace-pre-line">
+                {morningReport.message.replace(/^\[[A-Z0-9 _-]+\]\s*/, '')}
+              </p>
             </div>
           </section>
         )}
