@@ -21,8 +21,41 @@ import type {
   PlacementView,
   PublicationState,
 } from './approval-contract';
+import { createElement } from 'react';
 
 export type { CampaignApprovalView, CalendarCellState, PublicationState };
+
+/** E10 (c) — a refusal in the words the client reads, never a reason code. */
+export function plainRefusal(code: string | null): string {
+  switch (code) {
+    case 'revision_conflict':
+    case 'placement_state_changed':
+      return 'Someone changed this plan while you were looking. Tap Refresh, then approve.';
+    case 'manifest_incomplete':
+      return 'This plan is missing a date or a channel. Fill that in, then approve.';
+    case 'target_not_found':
+      return 'This campaign is no longer here. Go back and open it again.';
+    case 'tenant_mismatch':
+    case 'unauthenticated':
+      return 'This is not your campaign, so nothing was changed.';
+    case 'terminal_placement':
+      return 'This post is already finished or cancelled, so it cannot be changed.';
+    default:
+      return 'Nothing was changed. Tap Refresh and try again.';
+  }
+}
+
+/**
+ * E10 (c) — the refusal banner the campaign page renders. The reason code
+ * never reaches the browser; only plain words do.
+ */
+export function RefusalNotice(p: { code: string | null; reason?: string }) {
+  return createElement(
+    'div',
+    { role: 'status', 'data-testid': 'campaign-refusal' },
+    plainRefusal(p.code),
+  );
+}
 
 /** The calendar cell a placement lands in. Publication only with a receipt. */
 export function cellStateOf(placement: PlacementView): CalendarCellState {

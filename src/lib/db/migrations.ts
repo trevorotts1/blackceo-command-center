@@ -9012,6 +9012,66 @@ export const migrations: Migration[] = [
       console.log(`[Migration 186] restamped ${stamped}/${rows.length} General Task row(s); renamed default bucket=${renamed}`);
     },
   },
+  {
+    id: '187',
+    name: 'owner_questions_social_kinds',
+    up: (db) => {
+      // E10: the social planner asks the client too. Two new question kinds —
+      // a failed connection (account_reconnect) and a parked campaign post
+      // (campaign_approval) — plus the target each one points at (the account
+      // or the campaign). SQLite cannot widen a CHECK in place, so the table is
+      // rebuilt only when the kinds are not yet allowed; every row and column
+      // already present is copied, so no question is ever lost.
+      console.log('[Migration 187] owner_questions social kinds...');
+      const table = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'")
+        .get() as { sql: string } | undefined;
+      if (!table) {
+        console.log('[Migration 187] owner_questions absent; 180 provisions it — nothing to widen');
+        return;
+      }
+      const cols = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('company_id')) db.exec('ALTER TABLE owner_questions ADD COLUMN company_id TEXT');
+      if (!cols.includes('target_ref')) db.exec('ALTER TABLE owner_questions ADD COLUMN target_ref TEXT');
+      if (!table.sql.includes("'account_reconnect'")) {
+        const all = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
+        const list = all.map((c) => `"${c}"`).join(', ');
+        // Re-read the DDL AFTER the ALTERs above: sqlite_master rewrites the
+        // stored CREATE statement when a column is added, and rebuilding from
+        // the pre-ALTER text would drop company_id/target_ref and fail the
+        // INSERT below ("no column named company_id").
+        const freshSql = (
+          db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'").get() as { sql: string }
+        ).sql;
+        const widened = freshSql.replace(
+          /(kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*kind\s+IN\s*\(\s*'audience'\s*,\s*'owner_block')(\s*\))/i,
+          "$1,'account_reconnect','campaign_approval'$2",
+        );
+        if (!widened.includes("'account_reconnect'")) throw new Error('[Migration 187] could not locate the owner_questions kind CHECK');
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = 'owner_questions' AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all() as { sql: string }[]).map((r) => r.sql);
+        const SCRATCH = 'owner_questions_scratch187';
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count('owner_questions');
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${list} FROM owner_questions`);
+        if (count(SCRATCH) !== before) throw new Error('[Migration 187] owner_questions copy lost rows; original kept');
+        db.pragma('defer_foreign_keys = ON');
+        db.exec('DROP TABLE owner_questions');
+        db.exec(widened);
+        db.exec(`INSERT INTO owner_questions (${list}) SELECT ${list} FROM ${SCRATCH}`);
+        if (count('owner_questions') !== before) throw new Error('[Migration 187] owner_questions restore lost rows');
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_company ON owner_questions(company_id);
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_target ON owner_questions(target_ref);
+      `);
+      console.log('[Migration 187] owner_questions social kinds ready');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
