@@ -1,3 +1,7 @@
+## [Unreleased] - 2026-12-06 - DEC6 E4: chat YES completes the A13 review card
+
+- E4 (#912): `src/lib/owner-questions.ts`, `src/lib/qc-scorer.ts` — a chat YES to the A13 approval completes the review card; tests `tests/unit/dec6-e4-question-store.test.ts`.
+
 ## [Unreleased] - 2026-12-06 - DEC6 E3: fan out every open item to every client channel
 
 - E3 (#900): `src/lib/jobs/trust-engine.ts`, `src/lib/owner-questions.ts` — every open block, question and approval fans out to every client channel; tests `tests/unit/e3-fanout.test.ts`.
