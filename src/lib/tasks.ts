@@ -2044,6 +2044,92 @@ export async function blockForOwnerConfirm(
 }
 
 /**
+ * E6(a) — DECISION D2. Nobody answered "who will read this?" in time, so the
+ * card goes ahead with the audience the question already recommended, the
+ * client is told ONCE, and the answer stays correctable.
+ *
+ * The old behaviour at this instant was a red Blocked card on the client's own
+ * board for a decision the client was never asked to make quickly (and, in the
+ * hard-hold departments, a permanent OWNER block). Neither is the client's
+ * problem: the recommendation was already computed and shown when the question
+ * first went out, so the honest move is to use it and say so.
+ *
+ * What is written:
+ *   - the bundle/audience through the SAME confirm path the board's Answer
+ *     button uses, with source 'best_guess' — so the card keeps the
+ *     "(best guess)" chip and stays editable for a correction;
+ *   - one event for the operator audit trail;
+ *   - ONE client notice naming the audience and how to change it.
+ *
+ * Returns the label it went with, or null when nothing could be resolved (the
+ * caller then keeps its old hard-hold path — never a silent release).
+ */
+export async function applyRecommendedAudienceAtDeadline(
+  taskId: string,
+  decision: AudienceConfirmDecision,
+  rescore: typeof rescoreAudienceBlend = rescoreAudienceBlend,
+  sendAsk: RequesterAudienceAskSender = sendRequesterAudienceAsk,
+): Promise<{ label: string } | null> {
+  try {
+    const facts = queryOne<{ title: string; description: string | null }>(
+      'SELECT title, description FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    const rec = buildAudienceRecommendation(facts ?? { title: 'this task', description: null }, decision);
+    const label = (rec.label ?? '').trim();
+    if (!label) return null;
+
+    // Same confirm path the board's Answer button takes; 'best_guess' keeps the
+    // chip honest and leaves the audience editable for a correction. A card with
+    // no persona bundle has nothing to confirm against — it still gets the
+    // audience recorded below, which is what the correction path reads.
+    try {
+      confirmTaskAudience(taskId, { audienceLabel: label, source: 'best_guess' });
+    } catch (confirmErr) {
+      console.warn(`[audience-confirm] task ${taskId}: audience recorded without a persona bundle — ${(confirmErr as Error).message}`);
+    }
+    const row = queryOne<{ title: string; description: string | null; department: string | null; workspace_id: string | null }>(
+      'SELECT title, description, department, workspace_id FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    const dept = canonicalDeptSlug(row?.department || row?.workspace_id || '') || 'general';
+    await rescore(
+      taskId,
+      `${row?.title ?? ''}${row?.description ? `. ${row.description}` : ''}`.trim(),
+      dept,
+      label,
+    );
+    try {
+      run('UPDATE tasks SET audience_source = ?, audience_label = ? WHERE id = ?', ['best_guess', label, taskId]);
+    } catch { /* pre-090 tolerant */ }
+
+    try {
+      run(
+        `INSERT INTO events (id, type, task_id, message, created_at) VALUES (?, ?, ?, ?, ?)`,
+        [uuidv4(), 'audience_deadline_recommendation', taskId,
+          `Nobody answered "who will read this?" before the deadline, so the work went ahead for "${label}" — the audience the question recommended. The card keeps the (best guess) chip, so the answer can still be changed.`,
+          new Date().toISOString()],
+      );
+    } catch { /* audit best-effort */ }
+
+    // ONE client notice. Plain words, one clear correction path, no codes.
+    try {
+      sendAsk(
+        taskId,
+        `Nobody answered "who will read this?" in time, so we went ahead for ${label}. ` +
+          `If that is wrong, change it on the card and the work follows your answer.`,
+      );
+    } catch { /* requester notification best-effort — the work still proceeds */ }
+
+    console.log(`[audience-confirm] task ${taskId} deadline — went ahead with the recommended audience "${label}"`);
+    return { label };
+  } catch (err) {
+    console.warn(`[audience-confirm] applyRecommendedAudienceAtDeadline non-fatal for task ${taskId}:`, (err as Error).message);
+    return null;
+  }
+}
+
+/**
  * Apply a HOLD for audience confirmation: quietly defer the task (short poll window,
  * NOT counted toward the anti-furnace block cap) and surface the prompt to the
  * OPERATOR exactly once (never client spam — MOVE-IN-SILENCE). The dispatcher calls
