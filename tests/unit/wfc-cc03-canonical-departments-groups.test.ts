@@ -65,7 +65,7 @@ test('each group expands to that department\'s specialties, unchanged identifier
   assert.deepEqual(byId.get('finance-legal')!.specialties, ['billing-finance', 'legal']);
   assert.deepEqual(byId.get('personal-assistance')!.specialties, ['personal-assistant']);
   const floor = groups.flatMap((g) => g.specialties);
-  assert.equal(floor.length, 30, 'thirty standard specialties across the ten groups');
+  assert.equal(floor.length, 29, 'twenty-nine standard specialties across the ten groups (the thirtieth, General Task, sits in `general`)');
 });
 
 test('existing keys pass through unchanged and groups is added beside them', () => {

@@ -28,6 +28,7 @@ import {
   specialtiesOfDepartment,
 } from '../../src/lib/routing/departments.config';
 import { migrations } from '../../src/lib/db/migrations';
+import groupsFile from '../../src/lib/routing/department-groups.json';
 
 const TEN = [
   'leadership-planning',
@@ -54,13 +55,22 @@ test('WF-08: every existing team row (26 floor) carries a valid departmentGroup'
   assert.equal(DEFAULT_DEPARTMENTS.length, 26, 'the 26-department floor is unchanged');
   for (const row of DEFAULT_DEPARTMENTS) {
     assert.ok(row.departmentGroup, `${row.id} must carry departmentGroup`);
-    assert.ok(TEN.includes(row.departmentGroup!), `${row.id} -> ${row.departmentGroup} must be one of the ten`);
+    // DEC6 CORE-03: the General Task row homes in the eleventh department, `general`.
+    assert.ok(
+      [...TEN, 'general'].includes(row.departmentGroup!),
+      `${row.id} -> ${row.departmentGroup} must be one of the ten or general`,
+    );
   }
 });
 
 test('WF-08: every floor id is a registered specialty of the group it names', () => {
   for (const row of DEFAULT_DEPARTMENTS) {
-    const group = REAL_DEPARTMENTS.find((d) => d.slug === row.departmentGroup);
+    const group = row.departmentGroup === 'general'
+      ? (() => {
+          const g = (groupsFile as unknown as { departments: Record<string, { specialties: string[]; industry: string[]; library_only: string[]; compatibility: string[] }> }).departments.general;
+          return { slug: 'general', specialties: g.specialties, industry: g.industry, libraryOnly: g.library_only, compatibility: g.compatibility };
+        })()
+      : REAL_DEPARTMENTS.find((d) => d.slug === row.departmentGroup);
     assert.ok(group, `${row.id}: group ${row.departmentGroup} exists`);
     const known = [...group!.specialties, ...group!.industry, ...group!.libraryOnly, ...group!.compatibility];
     assert.ok(

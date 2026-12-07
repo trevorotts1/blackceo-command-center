@@ -673,7 +673,7 @@ const DECK_RUN_REASON = 'deck_run_identity_missing';
 // executor. (FIX 36's planned board-sources.ts module is not in the tree yet;
 // this set is self-contained here so W17 does not depend on W16's landing.
 // When board-sources.ts exists, re-point this helper at its export.)
-const ENGINE_OWNED_SOURCES = new Set(['build_deck', 'build_deck_phase', 'podcast-engine']);
+const ENGINE_OWNED_SOURCES = new Set(['build_deck', 'build_deck_phase', 'podcast-engine', 'ad-campaign']);
 
 /** True when a task's ingest `source` is owned by an engine (never board-dispatched). */
 function isEngineOwnedSource(source: string | null | undefined): boolean {
@@ -2114,8 +2114,11 @@ ${personaSection}
 ${renderOwnerMessagesSection(task.id)}${artifactFragment}${contextPack ? renderContextPackSection(contextPack) : ''}
 ${renderWriteBackInstructions(missionControlUrl, task.id, 'artifact', `${taskArtifactDir}/filename.png`, executionId)}
 
-When complete, reply with:
-\`TASK_COMPLETE: [brief summary of what you did]\`
+When complete, reply with these four lines (a one-line reply is still accepted):
+\`TASK_COMPLETE: <one sentence: what was done>\`
+\`WHERE: <the file, link or place the owner can find it>\`
+\`NEEDS OWNER: none | <one plain question, with the recommended answer>\`
+\`NEXT: none | <one suggested next step for the company>\`
 
 If you need help or clarification, ask the orchestrator.`;
 

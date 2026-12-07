@@ -9,7 +9,7 @@ import { getSession } from '@/lib/interview/store';
 import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
 import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
-import { DEPARTMENTS, departmentHeadRuntimeId, departmentOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, departmentHeadRuntimeId, screenDepartmentOf } from '@/lib/routing/department-groups';
 import { resolveActiveCompanyId } from '@/lib/company';
 import { boardWhereClause, assertBoardNotSilentlyEmpty, BoardScopeError } from '@/lib/workspaces/board-query';
 
@@ -100,7 +100,7 @@ export async function GET() {
     // department group (a client-created team) keeps today's exact line.
     const names = rosterNames();
     const departments: DepartmentEntry[] = workspaces.map((ws) => {
-      const department = departmentOf(canonicalDeptSlug(ws.slug || ws.id));
+      const department = screenDepartmentOf(canonicalDeptSlug(ws.slug || ws.id));
       const headRuntimeId = departmentHeadRuntimeId(ws.department_group);
       const headTitle = headRuntimeId
         ? names.get(headRuntimeId) || headOfFallback({ name: ws.name, department })

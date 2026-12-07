@@ -51,8 +51,8 @@ function assertTenCards(cards: Card[], screen: string): void {
     assert.ok(card.specialties.length > 0, `${screen}: ${card.id} lists specialties`);
   }
   const all = cards.flatMap((c) => c.specialties);
-  assert.equal(all.length, 30, `${screen}: 30 standard specialties`);
-  assert.equal(new Set(all).size, 30, `${screen}: no specialty appears twice`);
+  assert.equal(all.length, 29, `${screen}: 29 ten-card specialties (General Task sits in general)`);
+  assert.equal(new Set(all).size, 29, `${screen}: no specialty appears twice`);
 }
 
 function assertReadsSharedHelper(cards: Card[], screen: string): void {

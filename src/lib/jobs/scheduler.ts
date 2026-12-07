@@ -77,6 +77,11 @@ import {
   runHqChatReconcile,
   HQ_CHAT_RECONCILE_CRON,
 } from './hq-chat-reconcile';
+import {
+  runOwnerMorningReport,
+  OWNER_MORNING_REPORT_CRON_EXPR,
+  OWNER_MORNING_REPORT_CRON_TIMEZONE,
+} from './owner-morning-report';
 import { runEnvAudit } from '@/lib/env-auditor';
 import {
   resolveStaleTaskSweepKillFlag,
@@ -1160,6 +1165,26 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
             `to-reconciling ${result.expiredToReconciling.length}, ` +
             `replied ${result.provenReplied.length}, unresolved ${result.unresolved.length}`,
         );
+      }
+      return result;
+    },
+  },
+
+  // owner-morning-report: every 10 minutes, and the job itself decides. The
+  // plan's 07:30 local send (section 10) is checked against
+  // OWNER_MORNING_REPORT_TIME; a tick before it, inside quiet hours, or after
+  // the day's one send does nothing. The claim is an `events` row keyed on the
+  // client's local date, so a restart or a double tick never sends twice.
+  // Disable with DISABLE_OWNER_MORNING_REPORT=1.
+  {
+    name: 'owner-morning-report',
+    expr: OWNER_MORNING_REPORT_CRON_EXPR,
+    fn: async () => {
+      const result = await runOwnerMorningReport();
+      if (result.skippedReason) {
+        console.log(`[cron] owner-morning-report: skipped — ${result.skippedReason}`);
+      } else {
+        console.log(`[cron] owner-morning-report: sent to ${result.sent} channel(s)`);
       }
       return result;
     },
