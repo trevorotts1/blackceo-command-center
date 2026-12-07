@@ -1,4 +1,5 @@
 import { readBuildState, type BuildState } from '@/lib/interview/seam';
+import { readCompletionReceipt } from '@/lib/interview/interview-status';
 import { INTERVIEW_COMPLETION_GRACE_SECONDS } from './session-policy';
 
 /** Invitation access is unbounded before completion, then lasts exactly 24h.
@@ -30,11 +31,18 @@ function isRecorded(owner: unknown): boolean {
   return typeof owner === 'string' ? owner.trim() !== '' : owner !== undefined && owner !== null;
 }
 
-/** Completion fact only: enrollment grace never reopens a completed interview. */
+/** Completion fact only: enrollment grace never reopens a completed interview.
+ *  DONE-B (DEC6): a completion RECEIPT counts as finished too (DONE-A writes it;
+ *  the onboarding ticket exchange reads the same fact), and it survives a state
+ *  file that is missing or was rewritten with the flag false. A foreign
+ *  company's receipt is not consulted: `readCompletionReceipt()` resolves THIS
+ *  box's workspace, and the ownership check below still runs first. */
 export function interviewFinished(state: BuildState | null, companyId?: string): boolean {
-  if (!state) return false;
-  const owner = state.companyId;
-  if (companyId && isRecorded(owner) && owner !== companyId) return false;
-  if (state.interviewComplete === true) return true;
-  return typeof state.buildCompletedAt === 'string' && state.buildCompletedAt.trim() !== '';
+  if (state) {
+    const owner = state.companyId;
+    if (companyId && isRecorded(owner) && owner !== companyId) return false;
+  }
+  if (state?.interviewComplete === true) return true;
+  if (typeof state?.buildCompletedAt === 'string' && state.buildCompletedAt.trim() !== '') return true;
+  return readCompletionReceipt() !== null;
 }
