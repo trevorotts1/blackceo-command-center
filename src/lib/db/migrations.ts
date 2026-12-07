@@ -8891,7 +8891,14 @@ export const migrations: Migration[] = [
       if (!table.sql.includes("'account_reconnect'")) {
         const all = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
         const list = all.map((c) => `"${c}"`).join(', ');
-        const widened = table.sql.replace(
+        // Re-read the DDL AFTER the ALTERs above: sqlite_master rewrites the
+        // stored CREATE statement when a column is added, and rebuilding from
+        // the pre-ALTER text would drop company_id/target_ref and fail the
+        // INSERT below ("no column named company_id").
+        const freshSql = (
+          db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'").get() as { sql: string }
+        ).sql;
+        const widened = freshSql.replace(
           /(kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*kind\s+IN\s*\(\s*'audience'\s*,\s*'owner_block')(\s*\))/i,
           "$1,'account_reconnect','campaign_approval'$2",
         );
