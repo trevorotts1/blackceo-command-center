@@ -32,7 +32,9 @@ import { ANSWERED_AUDIENCE_SOURCES } from '@/lib/board/audience-chip';
 import { transition, TransitionError } from '@/lib/task-lifecycle';
 import { notifySystem, ownerSendsHeld, ownerSendsSuppressed } from '@/lib/notify';
 import {
+  fanOutOpenItems,
   isQuietHour,
+  loadOpenFanoutItems,
   sendProviderChoiceAsk,
   sendRequesterAudienceAsk,
   type RequesterAudienceAskDelivery,
@@ -203,6 +205,29 @@ export function openOwnerQuestion(p: {
   }
 }
 
+/**
+ * E3 — the same moment the question's first ask lands, fan it out to EVERY other
+ * channel the client has. Runs AFTER pushOwnerQuestion chose its one channel, so
+ * that channel is skipped (the item carries `already_sent_channels`) and nothing
+ * is ever sent twice. Best-effort: never fails the push.
+ */
+function fanOutQuestion(id: string): void {
+  try {
+    const mine = loadOpenFanoutItems().filter((item) => item.item_id === id);
+    if (mine.length > 0) fanOutOpenItems(mine);
+  } catch { /* best-effort */ }
+}
+
+/** E3 — drop an item's fan-out dedup rows once it is answered/closed. */
+export function clearFanoutForItem(itemId: string): void {
+  try {
+    run(
+      `DELETE FROM events WHERE type = 'fanout_sent' AND json_extract(metadata, '$.item_id') = ?`,
+      [itemId],
+    );
+  } catch { /* table absent / legacy row: nothing to clear */ }
+}
+
 export function getOwnerQuestion(idOrCode: string): OwnerQuestionRow | undefined {
   const key = idOrCode.trim();
   return queryOne<OwnerQuestionRow>(
@@ -290,6 +315,7 @@ export function pushOwnerQuestion(id: string, opts: PushOptions = {}): PushResul
 
   if (delivery === 'telegram' || delivery === 'session') {
     run('UPDATE owner_questions SET push_delivery = ? WHERE id = ?', [delivery, q.id]);
+    fanOutQuestion(q.id);
     return { status: 'pushed', delivery };
   }
   // Nothing was sent: release the claim so the sweep retries.
@@ -336,7 +362,10 @@ function closeQuestion(id: string, answer: string, source: OwnerAnswerSource, re
       WHERE id = ? AND answered_at IS NULL`,
     [new Date().toISOString(), answer, source, ref, id],
   );
-  return (res.changes ?? 0) > 0;
+  const closed = (res.changes ?? 0) > 0;
+  // E3: answering the item clears it from the fan-out record everywhere.
+  if (closed) clearFanoutForItem(id);
+  return closed;
 }
 
 /** Called by confirmTaskAudience: the board (or auto-answer) settled the audience. */
@@ -353,7 +382,9 @@ const PRE_DISPATCH_STATES = new Set(['inbox', 'planning', 'backlog', 'pending_di
  * True when the card no longer waits on the owner for THIS question: gone,
  * archived, an operator fault, or (audience) the persona bundle is no longer
  * pending / the card left the pre-dispatch states, or (owner_block) the card
- * is no longer blocked on the owner.
+ * is no longer blocked on the owner — EXCEPT a card sitting in `review` with
+ * the owner-approval ask (E4/A13): its question is exactly what the owner
+ * answers to finish the card, so it stays open and answerable there.
  */
 export function isQuestionStale(q: Pick<OwnerQuestionRow, 'task_id' | 'kind'>): boolean {
   const t = queryOne<{ status: string; archived_at: string | null; audience_source: string | null; blocked_on_human: string | null; block_audience: string | null }>(
@@ -362,7 +393,10 @@ export function isQuestionStale(q: Pick<OwnerQuestionRow, 'task_id' | 'kind'>): 
   );
   if (!t || t.archived_at || t.blocked_on_human === 'operator' || t.block_audience === 'SYSTEM') return true;
   const blockedOnOwner = t.status === 'blocked' && (t.block_audience === 'OWNER' || t.blocked_on_human === 'owner');
-  if (q.kind === 'owner_block') return !blockedOnOwner;
+  if (q.kind === 'owner_block') {
+    if (t.status === 'review') return false; // A13 owner-approval: the YES completes the card (answerOwnerQuestion)
+    return !blockedOnOwner;
+  }
   // audience
   if (!blockedOnOwner && !PRE_DISPATCH_STATES.has(t.status)) return true; // running / finished: nothing left to confirm
   if ((ANSWERED_AUDIENCE_SOURCES as readonly string[]).includes(t.audience_source ?? '') && t.status !== 'blocked') return true;
@@ -438,6 +472,15 @@ export interface AnswerResult {
   row: OwnerQuestionRow;
   applied: OwnerQuestionKind;
   replayed: boolean;
+}
+
+/** The card's current status, or null when the card is gone / the table is absent. */
+function taskStatus(taskId: string): string | null {
+  try {
+    return queryOne<{ status: string | null }>('SELECT status FROM tasks WHERE id = ?', [taskId])?.status ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** Resume a blocked card the same way POST /api/tasks/[id]/resume does. */
@@ -539,7 +582,22 @@ export async function answerOwnerQuestion(p: {
         accepted ? `You said yes to my recommendation: ${q.recommendation}` : `Your answer: ${typed}`,
         { question: q.short_code, source: p.source, accepted },
       );
-      await resumeBlockedTask(q.task_id, 'owner answered');
+      // E4/A13: an owner_block ask opened on a card in `review` (the QC
+      // owner-approval lane) IS the review decision — a YES is the owner's
+      // approve, and it completes the card through the ONE lifecycle path
+      // (review→done CAS; a concurrent writer that already moved the card is a
+      // no-op, not an error). A NO or a free-text answer changes nothing: the
+      // owner said what they want, and the card still leaves review by the
+      // board's own approve/redo door.
+      if (accepted && taskStatus(q.task_id) === 'review') {
+        await transition(q.task_id, 'done', {
+          actor: 'owner',
+          reason: `[owner-question] ${q.short_code}: owner approved in chat`,
+          expectedFrom: 'review',
+        });
+      } else {
+        await resumeBlockedTask(q.task_id, 'owner answered');
+      }
     }
   } catch (err) {
     // Roll the claim back so the client can answer again.

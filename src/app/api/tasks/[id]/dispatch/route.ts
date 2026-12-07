@@ -2,23 +2,20 @@ import { capturePersonaSnapshot } from '@/lib/persona-state';
 import { renderPersonaConformanceInstructions } from '@/lib/persona-conformance';
 import { captureExecutionLoadEvidence } from '@/lib/execution-load-evidence';
 import { NextRequest, NextResponse } from 'next/server';
-import * as fs from 'fs';
-import * as path from 'path';
-import os from 'os';
 import { v4 as uuidv4 } from 'uuid';
 import { beginExecutionSend, executionSessionId, reserveExecution, recordExecutionAcceptance, recordExecutionUnknown } from '@/lib/execution-attempts';
 import { queryOne, queryAll, run } from '@/lib/db';
 import { getOpenClawClient } from '@/lib/openclaw/client';
 import { broadcast } from '@/lib/events';
 import { getProjectsPath, getMissionControlUrl } from '@/lib/config';
-import { detectPlatform } from '@/lib/platform';
+import { resolveSpecialistSessionKey } from '@/lib/routing/executor-runtime';
 import { resolveAndLog, resolveSpecialistType } from '@/lib/intelligence-resolver';
 import { renderDispatchPersonaSection } from '@/lib/persona-dispatch';
 import { renderOwnerMessagesSection } from '@/lib/owner-messages';
 import { loadSubtaskPersonas } from '@/lib/persona-selector';
 import { checkModelSovereignty, detectModality } from '@/lib/model-selector';
 import { listModels } from '@/lib/model-registry';
-import { canonicalDeptSlug, expandDeptSlugAliases } from '@/lib/routing/canonical-slug';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import { recordDispatchFailure, recordDispatchRunBinding, gatewayRunIdFromResult, acceptedRunReplayForTask } from '@/lib/task-dispatcher';
 import { blockDispatchIfOwnerKilled } from '@/lib/owner-killed';
 import {
@@ -49,158 +46,27 @@ import {
 } from '@/lib/capability-manifest';
 
 /**
- * P1-5 FIX — no hardcoded operator home.
+ * CORE-01 — the resolver lives in ONE place now.
  *
- * Was `process.env.HOME ?? <hardcoded operator absolute path>`: when HOME is
- * unset (PM2/systemd/container contexts), a CLIENT box silently resolved the
- * OPERATOR's own home path — wrong runtime dir AND an operator-identifying
- * string baked into a fleet-wide repo.
+ * This route used to carry a private copy of `resolveSpecialistSessionKey`
+ * (formerly at :91-203). Two copies gave two answers: the copy here drifted
+ * behind the shared one twice (the alias probe, and the P1-5 home path), so a
+ * manual "Send to Agent" could refuse a department the auto path could reach.
+ * Both callers now import `src/lib/routing/executor-runtime.ts`, which is the
+ * same module `src/lib/task-dispatcher.ts` and `src/lib/hq/chat.ts` use.
  *
- * Mirrors the established platform convention (src/lib/platform.ts
- * detectPlatform() + src/lib/context-pack.ts agentsRoot()): VPS Docker
- * installs keep `/data/.openclaw` as the persistent-volume marker, and any
- * home-relative fallback resolves via `os.homedir()`, never a literal path.
+ * The deleted copy's only unique statement was a copy-divergence regression
+ * test that scanned this file for alias-probe evidence; it now skips a file
+ * that merely imports the resolver (see
+ * `tests/unit/dispatch-route-alias-lockstep.test.ts`).
+ *
+ * P1-5's path resolution moved with the code, not away from it: the shared
+ * resolver owns the runtime root (`resolveOpenClawRuntimeRoot()`, whose
+ * fallback is `os.homedir()` and whose VPS/Mac split is `detectPlatform()`),
+ * and `tests/unit/p1-5-no-hardcoded-operator-home.test.ts`'s second case still
+ * finds both calls here — pointing at the shared code rather than a local
+ * copy. There is no literal home path on this route.
  */
-function homeDir(): string {
-  return process.env.HOME || process.env.USERPROFILE || os.homedir();
-}
-
-const AGENTS_ROOT = detectPlatform() === 'vps-docker'
-  ? '/data/.openclaw/agents'
-  : path.join(homeDir(), '.openclaw', 'agents');
-
-/**
- * FIX 1 — resolveSpecialistSessionKey (route handler copy)
- *
- * Maps an assigned specialist agent to its actual OpenClaw runtime key.
- * Previously hardcoded to `agent:main:…`, which routes every dispatch to the
- * CEO orchestrator (Stefanie) whose prompt forbids building — she re-ingests
- * the task, causing an infinite loop.
- *
- * Resolution order:
- *   1. workspace slug → ~/.openclaw/agents/dept-<slug>/ THEN ~/.openclaw/agents/<slug>/
- *      (live box dirs are dept-funnels / dept-web-development; bare dirs do NOT exist)
- *   2. role-derived slug → ~/.openclaw/agents/dept-<role>/
- *   3. agent name slug → ~/.openclaw/agents/<name>/
- *   4. No runtime found → return null (HOLD; do NOT fall back to agent:main).
- *      The caller must NOT flip status to in_progress — log routed_but_not_dispatched instead.
- *
- * Kept byte-for-byte equivalent with the task-dispatcher.ts copy in Attempt 1
- * dept-prefix logic to satisfy the CC QC lockstep check.
- */
-function resolveSpecialistSessionKey(
-  agent: Agent,
-  openclawSessionId: string,
-  workspaceId: string | undefined,
-): string | null {
-  // Attempt 1: workspace slug — probe dept-prefixed dir FIRST, then bare.
-  // On live boxes the runtime dirs are dept-funnels / dept-web-development;
-  // bare workspace-slug dirs do NOT exist, so the dept- probe must come first.
-  if (workspaceId) {
-    try {
-      const ws = queryOne<{ slug: string }>(
-        'SELECT slug FROM workspaces WHERE id = ? LIMIT 1',
-        [workspaceId],
-      );
-      if (ws?.slug) {
-        const candidateSlug = ws.slug.toLowerCase();
-        // Check BOTH the bare slug dir AND the dept- prefixed dir.
-        const deptPrefixedSlug = `dept-${candidateSlug}`;
-        const deptPrefixedDir = path.join(AGENTS_ROOT, deptPrefixedSlug);
-        const bareDir = path.join(AGENTS_ROOT, candidateSlug);
-        if (fs.existsSync(deptPrefixedDir)) {
-          const key = `agent:${deptPrefixedSlug}:${openclawSessionId}`;
-          console.log(`[Dispatch] resolveSpecialistSessionKey: workspace slug "${candidateSlug}" → dept-prefixed runtime found → key ${key}`);
-          return key;
-        }
-        if (fs.existsSync(bareDir)) {
-          const key = `agent:${candidateSlug}:${openclawSessionId}`;
-          console.log(`[Dispatch] resolveSpecialistSessionKey: workspace slug "${candidateSlug}" → bare runtime found → key ${key}`);
-          return key;
-        }
-        // Attempt 1b — ALIAS-AWARE runtime resolution, BOTH directions.
-        //
-        // Kept in lockstep with lib/routing/executor-runtime.ts, which already
-        // probes every RAW spelling that canonicalizes to the same department
-        // (expandDeptSlugAliases — the documented inverse of canonicalDeptSlug):
-        //   (a) legacy/aliased slug → CANONICAL runtime (`ceo` → `master-
-        //       orchestrator`, `webdev` → `web-development`).
-        //   (b) an ALREADY-canonical slug → a LEGACY-ALIAS runtime still on
-        //       disk (`billing-finance` → `dept-billing`, `legal` →
-        //       `dept-legal-compliance`).
-        // BUG (fixed here 2026-09-11): this copy still carried the old
-        // `canonicalSlug !== candidateSlug` guard, which skipped the WHOLE
-        // block whenever the slug was already canonical — exactly sub-case (b).
-        // executor-runtime.ts was fixed for this; the route copy was not, so
-        // the two dispatch paths DRIFTED: auto-dispatch could reach a
-        // department that manual "Send to Agent" declared unreachable. On a
-        // live client box every Billing and Legal Compliance agent sat in
-        // canonical workspaces (`billing-finance`, `legal`) whose runtime dirs
-        // are provisioned under the legacy aliases (`dept-billing`,
-        // `dept-legal-compliance`), so this route refused them with
-        // no_specialist_runtime and their tasks were held as "routed but not
-        // dispatched" — reported by the owner's own agent as "we're not wired
-        // up". Probing every alias closes both directions with one code path.
-        const canonicalSlug = canonicalDeptSlug(candidateSlug);
-        if (canonicalSlug) {
-          const aliasSlugs = expandDeptSlugAliases(candidateSlug).filter(
-            (s) => !s.startsWith('dept-') && s !== candidateSlug,
-          );
-          for (const alias of aliasSlugs) {
-            const aliasDeptDir = path.join(AGENTS_ROOT, `dept-${alias}`);
-            const aliasBareDir = path.join(AGENTS_ROOT, alias);
-            if (fs.existsSync(aliasDeptDir)) {
-              const key = `agent:dept-${alias}:${openclawSessionId}`;
-              console.log(`[Dispatch] resolveSpecialistSessionKey: slug "${candidateSlug}" (canonical "${canonicalSlug}") → alias "${alias}" → dept-prefixed runtime → key ${key}`);
-              return key;
-            }
-            if (fs.existsSync(aliasBareDir)) {
-              const key = `agent:${alias}:${openclawSessionId}`;
-              console.log(`[Dispatch] resolveSpecialistSessionKey: slug "${candidateSlug}" (canonical "${canonicalSlug}") → alias "${alias}" → bare runtime → key ${key}`);
-              return key;
-            }
-          }
-        }
-        console.warn(`[Dispatch] resolveSpecialistSessionKey: workspace slug "${candidateSlug}" (canonical "${canonicalDeptSlug(candidateSlug)}") has no runtime dir at ${deptPrefixedDir} or ${bareDir} — trying role slug`);
-      }
-    } catch (err) {
-      console.warn(`[Dispatch] resolveSpecialistSessionKey: workspace lookup failed (non-fatal):`, (err as Error).message);
-    }
-  }
-
-  // Attempt 2: role-derived slug.
-  if (agent.role) {
-    const roleSlug = `dept-${agent.role.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')}`;
-    if (fs.existsSync(path.join(AGENTS_ROOT, roleSlug))) {
-      const key = `agent:${roleSlug}:${openclawSessionId}`;
-      console.log(`[Dispatch] resolveSpecialistSessionKey: role slug "${roleSlug}" → key ${key}`);
-      return key;
-    }
-  }
-
-  // Attempt 3: agent name slug.
-  const nameSlug = agent.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-  if (nameSlug && fs.existsSync(path.join(AGENTS_ROOT, nameSlug))) {
-    const key = `agent:${nameSlug}:${openclawSessionId}`;
-    console.log(`[Dispatch] resolveSpecialistSessionKey: name slug "${nameSlug}" → key ${key}`);
-    return key;
-  }
-
-  // RESOLVER-DISPATCH FIX: NO per-department runtime resolved.
-  //
-  // Refuse the agent:main fallback — the CEO/Stefanie orchestrator's prompt
-  // FORBIDS building; routing there re-ingests the task, burns turns, and
-  // produces ZERO artifacts. Return null so the caller can HOLD the task
-  // (visible as routed_but_not_dispatched) rather than feed the CEO loop.
-  // Matches the hardened null-return in task-dispatcher.ts:139-153.
-  console.error(
-    `[Dispatch] resolveSpecialistSessionKey: NO specialist runtime for agent "${agent.name}" ` +
-    `(workspace_id=${workspaceId ?? 'none'}, role=${agent.role ?? 'none'}). ` +
-    `REFUSING silent agent:main fallback — task will be held as 'routed_but_not_dispatched'. ` +
-    `Add ~/.openclaw/agents/<dept-slug>/ to wire this department.`,
-  );
-  return null;
-}
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -791,11 +657,12 @@ When complete, reply with:
 If you need help or clarification, ask the orchestrator.`;
 
     // FIX 1 (cont.): resolve the specialist's actual OpenClaw runtime key.
-    // Returns null when no dept runtime dir exists — see resolveSpecialistSessionKey above.
+    // Returns null when no dept runtime dir exists — see the shared
+    // resolveSpecialistSessionKey in src/lib/routing/executor-runtime.ts.
     // Previously hardcoded to agent:main which always hit the CEO orchestrator
     // (Stefanie), whose prompt forbids building — she re-ingested the task,
     // causing an infinite CEO→ingest→CEO loop with zero artifacts produced.
-    const sessionKey = resolveSpecialistSessionKey(agent, session.openclaw_session_id, task.workspace_id);
+    const sessionKey = resolveSpecialistSessionKey(agent, session.openclaw_session_id, task.workspace_id, 'Dispatch');
 
     // ── RESOLVER-DISPATCH gate (Gap E) — matches task-dispatcher.ts:518-553 ──
     // No per-department OpenClaw runtime → HOLD the task; do NOT flip to

@@ -71,6 +71,7 @@ import {
 } from '@/lib/notify';
 import { REQUESTER_SESSION_CHANNEL } from '@/lib/requester-session';
 import { v4 as uuidv4 } from 'uuid';
+import { createHash } from 'node:crypto';
 import { BACKLOG_COLUMN_SUBTITLE } from '@/lib/board-labels';
 import { CEO_CHAT_CHANNEL } from '@/lib/ceo-chat/config';
 import { appendTrustMessage } from '@/lib/ceo-chat/store';
@@ -610,6 +611,13 @@ export interface PlanContext {
   blockedChatIds?: Set<string>;
   /** Override night-hold detection (defaults to box-local clock on `now`). */
   isNight?: boolean;
+  /**
+   * E4: true when the question store is already asking the client about this
+   * card. The BLOCKED-on-OWNER sender stands down then — the store's coded
+   * message is the one notice for that item. Defaults to "nothing is asking",
+   * so every existing caller/test keeps its behaviour; the sweep wires the DB.
+   */
+  storeIsAsking?: (taskId: string) => boolean;
   /** Resolves a task's current phase for per-phase progress. Returns null when the task
    *  has no phase activity -- a non-pipeline task must produce NO phase messages. */
   phaseFor?: (taskId: string) => {
@@ -734,6 +742,26 @@ function ageMs(now: Date, iso: string): number {
   return Number.isNaN(t) ? Number.POSITIVE_INFINITY : now.getTime() - t;
 }
 
+/**
+ * E4: is the question store already asking the client about this card?
+ *
+ * `planSends` is the PURE planner (no IO), so the lookup is injected through
+ * `PlanContext.storeIsAsking` and defaults to "nothing is asking" — every
+ * existing test and caller keeps its exact behaviour, and the sweep wires the
+ * real DB lookup in. Best-effort on the real lookup: an un-migrated box reports
+ * false, which keeps the old notice rather than silencing it.
+ */
+function storeAskingFor(taskId: string): boolean {
+  try {
+    return !!queryOne<{ x: number }>(
+      'SELECT 1 AS x FROM owner_questions WHERE task_id = ? AND answered_at IS NULL LIMIT 1',
+      [taskId],
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Earlier-stage stamps a later message makes pointless. Claimed with the
  *  later message so the earlier one is never sent after it. */
 function covers(task: TrustTaskRow, cols: Array<'ack_sent_at' | 'progress_last_sent_at'>): StampOp[] {
@@ -849,6 +877,13 @@ export function planSends(tasks: TrustTaskRow[], ctx: PlanContext): PlannedSend[
 
     // ── Message 2 — BLOCKED on OWNER (the phantom-spec finding: the ask never reached anyone) ──
     if (task.status === 'blocked' && task.block_audience === 'OWNER') {
+      // E4: ONE answerable notice per item. When the question store is already
+      // asking the client about this card (the stop chokepoint or the QC stop
+      // opened a question), THIS sender stands down: its "paused waiting on you"
+      // carries no code, and a second wording for the same item is the defect
+      // (section 2.2 item 6, up to four messages). The store's own reminder is
+      // the client's reminder.
+      const storeIsAsking = (ctx.storeIsAsking ?? (() => false))(task.id);
       // U065: blocked-with-reason has its OWN stamp. Until 2026-07-26 it shared
       // progress_last_sent_at, which produced two wrong behaviours: a task that blocked
       // before its first progress message never received a progress message at all, and a
@@ -858,7 +893,7 @@ export function planSends(tasks: TrustTaskRow[], ctx: PlanContext): PlannedSend[
       const throttled =
         task.blocked_notice_sent_at !== null &&
         ageMs(ctx.now, task.blocked_notice_sent_at) < BLOCKED_RENOTIFY_INTERVAL_MS;
-      if (!throttled && !(night && task.blocked_notice_sent_at !== null)) {
+      if (!storeIsAsking && !throttled && !(night && task.blocked_notice_sent_at !== null)) {
         const message = blockedMessage(task);
         perTask.push({
           chatId,
@@ -1441,6 +1476,261 @@ export interface SweepResult extends ExecuteResult {
   skippedReason?: string;
 }
 
+// ── E3: the fan-out — one item reaches EVERY channel the client has ──────────
+//
+// Any block, error, hold or approval the Command Center shows must also go, at
+// the same moment, to every address the client has: the task's requester chat
+// (task chat), the registered owner chat, and the task's OpenClaw session. One
+// record per item; the item's code rides in every message so a reply anywhere
+// lands on the right record. Dedup is one send per item per channel, keyed on
+// the record: an `events` row `fanout_sent` whose metadata holds
+// `{ item_id, channel, address_hash }`, claimed by an insert-before-send so a
+// restart or a second sweep can never double-message. No new table.
+//
+// E11 owns reminders; this fires only when an item is created or becomes
+// pending (the trust sweep calls it once per sweep over the open items).
+
+export const FANOUT_SENT_EVENT_TYPE = 'fanout_sent';
+
+/** One delivery address the client has, and how to reach it. */
+export interface FanoutChannel {
+  /** Stable channel label; also the dedup key half. */
+  channel: 'task_chat' | 'owner_chat' | 'task_session';
+  address: string;
+}
+
+export interface FanoutItem {
+  /** The record's own id — the item code carries a readable short code. */
+  item_id: string;
+  code: string;
+  kind: 'blocked_task' | 'approval_request' | 'question';
+  title: string;
+  /** The four parts, already written in plain words. */
+  what_happened: string;
+  why_it_matters: string;
+  best_next_step: string;
+  other_choices: string;
+  task_id: string | null;
+  /** The exact address the first-ask lane already used (never re-sent here). */
+  already_sent_address?: string | null;
+}
+
+/** The four-part text, in order, ending with the code every channel carries. */
+export function composeFanoutMessage(item: FanoutItem): string {
+  return [
+    `What happened: ${item.what_happened}`,
+    `Why it matters: ${item.why_it_matters}`,
+    `Best next step: ${item.best_next_step}`,
+    `Other choices: ${item.other_choices}`,
+    `(ref ${item.code})`,
+  ].join('\n\n');
+}
+
+/** The addresses one task's client actually has. Never invents one. */
+export function resolveFanoutChannels(task: {
+  requester_chat_id: string | null;
+  requester_session_key: string | null;
+}): FanoutChannel[] {
+  const out: FanoutChannel[] = [];
+  const seen = new Set<string>();
+  const push = (channel: FanoutChannel['channel'], raw: string | null | undefined) => {
+    const address = (raw ?? '').trim();
+    if (!address) return;
+    // Dedup on the ADDRESS, not the label: a box whose task chat IS the owner
+    // chat has one address, and messaging it twice is the defect this prevents.
+    if (seen.has(address)) return;
+    seen.add(address);
+    out.push({ channel, address });
+  };
+  push('task_chat', task.requester_chat_id);
+  let owner: string | null = null;
+  try { owner = resolveOwnerChatId(); } catch { owner = null; }
+  // The owner chat is a SEPARATE address from the task chat only when they differ.
+  push('owner_chat', owner);
+  push('task_session', task.requester_session_key);
+  return out;
+}
+
+/** True when this item has already been sent to this address (the insert won). */
+function claimFanoutSend(item: FanoutItem, target: FanoutChannel, nowIso: string): boolean {
+  const addressHash = createHash('sha256').update(target.address).digest('hex').slice(0, 16);
+  try {
+    const res = run(
+      `INSERT INTO events (id, type, agent_id, task_id, message, metadata, created_at)
+       SELECT ?, ?, NULL, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM events
+           WHERE type = ? AND json_extract(metadata, '$.item_id') = ?
+             AND json_extract(metadata, '$.channel') = ? AND json_extract(metadata, '$.address_hash') = ?)`,
+      [uuidv4(), FANOUT_SENT_EVENT_TYPE, item.task_id, `${item.code} → ${target.channel}`,
+        JSON.stringify({ item_id: item.item_id, code: item.code, kind: item.kind, channel: target.channel, address_hash: addressHash }),
+        nowIso, FANOUT_SENT_EVENT_TYPE, item.item_id, target.channel, addressHash],
+    );
+    return (res.changes ?? 0) > 0;
+  } catch {
+    return false; // no claim: never send unkeyed
+  }
+}
+
+/** Release a claim whose transport refused, so the next sweep retries it. */
+function releaseFanoutClaim(item: FanoutItem, target: FanoutChannel): void {
+  const addressHash = createHash('sha256').update(target.address).digest('hex').slice(0, 16);
+  try {
+    run(
+      `DELETE FROM events WHERE type = ? AND json_extract(metadata, '$.item_id') = ?
+        AND json_extract(metadata, '$.channel') = ? AND json_extract(metadata, '$.address_hash') = ?`,
+      [FANOUT_SENT_EVENT_TYPE, item.item_id, target.channel, addressHash],
+    );
+  } catch { /* best-effort: the next sweep re-tries anyway */ }
+}
+
+function sendFanout(target: FanoutChannel, message: string): boolean {
+  if (target.channel === 'task_session') return notifySession({ sessionKey: target.address, message });
+  return notifyTelegram({ chatId: target.address, message });
+}
+
+/**
+ * The owner chat and the session key are per box, not per tenant: approval
+ * items carry no task, so their fan-out addresses are the owner chat (and the
+ * session the owner talks through) alone. Declared here so a later multi-tenant
+ * board has one seam to widen.
+ */
+function tenantFanoutTargets(): FanoutChannel[] {
+  const out: FanoutChannel[] = [];
+  let owner: string | null = null;
+  try { owner = resolveOwnerChatId(); } catch { owner = null; }
+  if (owner) out.push({ channel: 'owner_chat', address: owner });
+  return out;
+}
+
+export interface FanoutResult { items: number; sent: number; duplicate: number; failed: number }
+
+/**
+ * Send every open item's four-part message once to every channel its client has.
+ * Never throws; a channel whose send is refused keeps its claim released so the
+ * next run retries. Returns counts only.
+ */
+export function fanOutOpenItems(
+  items: FanoutItem[],
+  opts: { now?: Date; send?: (target: FanoutChannel, message: string) => boolean } = {},
+): FanoutResult {
+  const out: FanoutResult = { items: items.length, sent: 0, duplicate: 0, failed: 0 };
+  const nowIso = (opts.now ?? new Date()).toISOString();
+  const dispatch = opts.send ?? sendFanout;
+  for (const item of items) {
+    let channels: FanoutChannel[] = [];
+    if (!item.task_id) {
+      channels = tenantFanoutTargets();
+    } else {
+      try {
+        const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
+          'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [item.task_id],
+        );
+        if (task) channels = resolveFanoutChannels(task);
+      } catch { channels = []; }
+    }
+    if (channels.length === 0) continue;
+    const message = composeFanoutMessage(item);
+    for (const target of channels) {
+      if (item.already_sent_address && target.address === item.already_sent_address) { out.duplicate++; continue; }
+      if (!claimFanoutSend(item, target, nowIso)) { out.duplicate++; continue; }
+      let delivered = false;
+      try { delivered = dispatch(target, message); } catch { delivered = false; }
+      if (delivered) out.sent++;
+      else { out.failed++; releaseFanoutClaim(item, target); }
+    }
+  }
+  return out;
+}
+
+/** The two existing stores, read as fan-out items. Only items still open. */
+export function loadOpenFanoutItems(): FanoutItem[] {
+  const items: FanoutItem[] = [];
+  // 1) Command-Center-raised questions (owner_questions).
+  try {
+    const rows = queryAll<{
+      id: string; task_id: string; kind: string; short_code: string; question: string;
+      recommendation: string; title: string; pushed_at: string | null; push_delivery: string | null;
+      requester_chat_id: string | null; requester_session_key: string | null;
+    }>(
+      `SELECT q.id, q.task_id, q.kind, q.short_code, q.question, q.recommendation, t.title,
+              q.pushed_at, q.push_delivery, t.requester_chat_id, t.requester_session_key
+         FROM owner_questions q JOIN tasks t ON t.id = q.task_id
+        WHERE q.answered_at IS NULL AND t.archived_at IS NULL
+          AND COALESCE(t.blocked_on_human, '') != 'operator'
+          AND COALESCE(t.block_audience, '') != 'SYSTEM'
+        ORDER BY q.asked_at ASC LIMIT 50`,
+    );
+    for (const r of rows) {
+      // The first-ask lane (pushOwnerQuestion) already used exactly ONE address
+      // when it delivered: the requester chat, else the owner chat, else the
+      // session. That address is never re-sent; the fan-out fills the rest.
+      let already: string | null = null;
+      if (r.pushed_at && r.push_delivery === 'telegram') {
+        already = ((r.requester_chat_id ?? '').trim() || (resolveOwnerChatId() ?? '')) || null;
+      } else if (r.pushed_at && r.push_delivery === 'session') {
+        already = (r.requester_session_key ?? '').trim() || null;
+      }
+      items.push({
+        item_id: r.id, code: r.short_code, kind: 'question', title: r.title, task_id: r.task_id,
+        already_sent_address: already,
+        what_happened: r.question.trim(),
+        why_it_matters: r.kind === 'audience'
+          ? 'The work waits until someone says who it is for.'
+          : 'The work waits until you decide how to go on.',
+        best_next_step: r.recommendation.trim().replace(/^i recommend:\s*/i, 'Reply YES to go with this: '),
+        other_choices: 'Or reply in your own words with what you want instead.',
+      });
+    }
+  } catch { /* table absent on an un-migrated box */ }
+  // 2) Blocked cards that never raised a question of their own (block store).
+  try {
+    const rows = queryAll<{
+      id: string; title: string; block_needs: string | null; block_reason: string | null;
+    }>(
+      `SELECT t.id, t.title, t.block_needs, t.block_reason
+         FROM tasks t
+        WHERE t.status = 'blocked' AND t.archived_at IS NULL
+          AND t.block_audience = 'OWNER'
+          AND NOT EXISTS (SELECT 1 FROM owner_questions q WHERE q.task_id = t.id AND q.answered_at IS NULL)
+        ORDER BY t.updated_at ASC LIMIT 50`,
+    );
+    for (const r of rows) {
+      const needs = (r.block_needs ?? '').trim();
+      items.push({
+        item_id: `blocked:${r.id}`, code: `T-${r.id.slice(0, 6).toUpperCase()}`, kind: 'blocked_task', title: r.title, task_id: r.id,
+        what_happened: `"${r.title}" is paused waiting on you.`,
+        why_it_matters: 'The work stays paused until you answer.',
+        best_next_step: needs ? `Reply YES to go with this: ${needs}` : 'Reply YES and the work picks up with the best judgment available.',
+        other_choices: 'Or reply in your own words with what you want instead.',
+      });
+    }
+  } catch { /* tasks absent */ }
+  // 3) Agent-raised approval requests still pending (approval_requests).
+  try {
+    const rows = queryAll<{
+      request_id: string; title: string; summary: string; status: string; expires_at: string; tenant_id: string;
+    }>(
+      `SELECT request_id, title, summary, status, expires_at, tenant_id
+         FROM approval_requests WHERE status = 'pending' AND expires_at > ?
+        ORDER BY created_at ASC LIMIT 50`,
+      [new Date().toISOString()],
+    );
+    for (const r of rows) {
+      const code = r.request_id.slice(0, 6);
+      items.push({
+        item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
+        what_happened: r.summary.trim() || `An approval is waiting: ${r.title}.`,
+        why_it_matters: 'The agent will not act until you say yes or ask for changes.',
+        best_next_step: `Reply YES with code ${code} to approve.`,
+        other_choices: `Or reply with code ${code} and say what to change.`,
+      });
+    }
+  } catch { /* table absent */ }
+  return items;
+}
+
+
 /**
  * The 2-minute sweep entry point (registered in scheduler.ts). Loads candidate
  * tasks, plans the due sends, and executes them CLAIM-then-dispatch. Optional
@@ -1461,6 +1751,10 @@ export function runTrustEngineSweep(opts?: {
   // re-walks every open question.
   if (!opts?.taskId) {
     try { runOwnerQuestionBackstop({ now }); } catch { /* never block the report-back sweep */ }
+    // E3 fan-out: every open block/question/approval goes to EVERY channel the
+    // client has, once per item per channel. Never waits on the client opening
+    // the board. Best-effort: a fan-out failure never blocks report-backs.
+    try { fanOutOpenItems(loadOpenFanoutItems(), { now }); } catch { /* never block */ }
   }
   const tasks = loadCandidateTasks(opts?.taskId);
   if (tasks.length === 0) {
@@ -1470,6 +1764,7 @@ export function runTrustEngineSweep(opts?: {
     now,
     deliverableFor: loadDeliverable,
     blockedChatIds: internalChatIds(),
+    storeIsAsking: storeAskingFor,
   });
   const result = executeSends(plans, { now, send: opts?.send, escalate: opts?.escalate });
   return { scanned: tasks.length, ...result };

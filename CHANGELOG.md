@@ -1,3 +1,79 @@
+## [Unreleased] - 2026-12-06 - DEC6 UX-A: interview says what really happens
+
+- UX-A (#901): `src/app/interview/InterviewClient.tsx`, `src/components/interview/ReviewScreen.tsx`, `src/lib/interview/browser-recovery.ts`, `playwright.interview-lock.config.ts` — the interview says what really happens and access errors name their cause; tests `tests/unit/ux-a-honest-interview-messages.test.ts`, `tests/integration/interview-phone-walkthrough.spec.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 LINK-D: one friendly sign-in page, no dead ends
+
+- LINK-D (#897): `src/middleware.ts` — one friendly sign-in page, no dead ends; tests `tests/unit/link-d-friendly-refusal-page.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 LINK-A: path-scoped Cloudflare bypass for interview pages
+
+- LINK-A (#899): `docs/CLOUDFLARE_ACCESS_SETUP.md`, `scripts/cloudflare/README.md`, `scripts/cloudflare/setup-access-app.sh` — a path-scoped bypass Access app lets interview pages through; fixture `tests/fixtures/cloudflare/fake-cloudflare-api.py`; tests `tests/unit/link-a-cf-bypass-app.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 F9: ad-campaign cards are engine-owned, migration 185
+
+- F9 (#898): `src/lib/ad-campaigns.ts`, `src/lib/db/migrations.ts`, `src/lib/jobs/backlog-redispatch-sweep.ts`, `src/lib/jobs/ceo-delegation-sweep.ts`, `src/lib/jobs/intake-advance-sweep.ts`, `src/lib/task-dispatcher.ts` — ad-campaign stage cards are stamped `source = 'ad-campaign'` so the board sweeps stop dispatching them beside the live run; migration 185 `backfill_ad_campaign_source` backfills existing cards (additive, idempotent); tests `tests/unit/f9-ad-campaign-engine-owned.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 F10: Skill 75 card carries the question and answer
+
+- F10 (#910): `src/app/api/ad-campaigns/[id]/route.ts`, `src/lib/ad-campaigns.ts`, `src/lib/validation.ts` — the Skill 75 ad card carries the client's question and answer; tests `tests/unit/f10-ad-card-question-answer.test.ts`, `tests/unit/studio-order-board.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 F1: chat approvals from any channel
+
+- F1 (#903): `src/lib/chat-approvals.ts`, `src/lib/owner-question-chat.ts` — chat approvals are accepted from any channel; tests `tests/unit/dec6-f1-any-channel.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E7: one waiting-on-you list
+
+- E7 (#909): `src/app/api/attention/route.ts`, `src/app/approvals/page.tsx`, `src/components/approvals/ApprovalsBadge.tsx`, `src/lib/attention.ts` — one waiting-on-you list over five existing stores; tests `tests/unit/attention-e7.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E6: four blocks that were never the client problem removed
+
+- E6 (#907): `src/lib/task-dispatcher.ts`, `src/lib/tasks.ts` — four blocks that were never the client's problem are removed from the client surface; tests `tests/unit/e6-four-blocks-not-clients-problem.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E5: our-side stops become a notice with Try again and Tell support
+
+- E5 (#915): `src/app/api/tasks/[id]/tell-support/route.ts`, `src/components/kanban/BlockedPanel.tsx`, `src/lib/owner-reports.ts`, `src/lib/stop-card.ts` — our-side stops become a notice with Try again and Tell support; tests `tests/unit/dec6-e5-stop-support.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E4: chat YES completes the A13 review card
+
+- E4 (#912): `src/lib/owner-questions.ts`, `src/lib/qc-scorer.ts` — a chat YES to the A13 approval completes the review card; tests `tests/unit/dec6-e4-question-store.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E3: fan out every open item to every client channel
+
+- E3 (#900): `src/lib/jobs/trust-engine.ts`, `src/lib/owner-questions.ts` — every open block, question and approval fans out to every client channel; tests `tests/unit/e3-fanout.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E2: stopped-card wording a client can read
+
+- E2 (#908): `src/components/TaskOverviewPanels.tsx`, `src/components/kanban/BlockedPanel.tsx`, `src/lib/block-explanations.ts` — the words on a stopped card are words a client can read; tests `tests/unit/block-explanations.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 DONE-B: a receipt means finished
+
+- DONE-B (#906): `src/app/api/interview/gate-status/route.ts`, `src/components/interview/InterviewBypassBanner.tsx`, `src/lib/interview/enrollment-window.ts`, `src/lib/interview/interview-status.ts` — a submitted receipt closes the interview circle in the Command Center; fixture `tests/fixtures/interview-status-cases.json`; tests `tests/unit/interview-receipt-completion.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 CUST-B: a custom department saves and reloads
+
+- CUST-B (#911): `src/components/interview/DepartmentBoard.tsx`, `src/components/interview/QuestionCard.tsx`, `src/lib/interview-questions.v2.json` — a custom department chosen in the interview now saves through the answer route and reloads on return; tests `tests/unit/wfc-cust-b-custom-departments-saved.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 CORE-01: roster-gated lookups with department-head fallback
+
+- CORE-01 (#913): `src/app/api/tasks/[id]/dispatch/route.ts`, `src/lib/routing/executor-runtime.ts` — department and assignee lookups now read the box roster first and fall back to the department head instead of dispatching to an unknown owner; tests `tests/unit/core-01-department-head-fallback.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 F2: nine approval kinds, migration 184
+
+- F2 (#896): `src/lib/approval-requests.ts`, `src/lib/launch-approvals.ts`, `src/lib/db/migrations.ts` — approval kind CHECK widened to the nine helper kinds the onboarding helper mints (migration 184 `approval_kinds_helper_nine`); tests `tests/unit/approval-kinds-nine.test.ts` plus updates to the `approval-requests` and `council-migration` tests. QC.md migration-count pin re-derived to `182 184` (181 literal entries through 001-184) per `scripts/check-doc-number-drift.sh`.
+
+## [Unreleased] - 2026-12-06 - DEC6 LINK-E: interview-ready form wiring
+
+- LINK-E (#895): `src/app/api/auth/interview-ready/route.ts` + `src/lib/interview/invitation.ts` — interview-ready form wiring; unit tests in `tests/unit/link-e-form-ready.test.ts`.
+
+## [Unreleased] - 2026-12-06 - DEC6 E1: plain-message library
+
+- E1 (#893): `src/lib/plain-message.ts` (+ tests in `tests/unit/plain-message.test.ts`).
+
+## [Unreleased] - 2026-12-06 - DEC6 LINK-C: unified identity in tenant-context
+
+- LINK-C (#894): `src/lib/auth/tenant-context.ts` — one tenant resolution path shared by the API surface; unit tests in `tests/unit/link-c-unified-identity.test.ts`.
+
 ## [v8.0.4] - 2026-12-06 - Auto-tagged: shipped changes merged since v8.0.3
 
 - Merge pull request #892 from trevorotts1/batch/blackceo-command-center/20261206-134511-n1

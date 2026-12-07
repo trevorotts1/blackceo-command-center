@@ -66,7 +66,7 @@ import { sendProviderChoiceAsk } from '@/lib/jobs/trust-engine';
 import { renderDispatchPersonaSection } from '@/lib/persona-dispatch';
 import { renderOwnerMessagesSection } from '@/lib/owner-messages';
 import { loadSubtaskPersonas } from '@/lib/persona-selector';
-import { checkModelSovereignty, detectModality, type ModelSovereigntyViolation } from '@/lib/model-selector';
+import { checkModelSovereignty, detectModality, resolveSovereignDefault, type ModelSovereigntyViolation } from '@/lib/model-selector';
 import { listModels } from '@/lib/model-registry';
 import { getBestSOPForTask, checkTriad, isLiveSopId } from '@/lib/sops';
 import { triadMissingPillText, type TriadMissingKey } from '@/lib/board-labels';
@@ -192,6 +192,32 @@ const TRIAD_HOLD_LOG_INTERVAL_SECONDS = Math.max(
   parseInt(process.env.TRIAD_HOLD_LOG_INTERVAL_SECONDS || '3600', 10),
 );
 
+/**
+ * E6(c)/(d) — is the cure for this card already RUNNING?
+ *
+ * A card with no procedure has an "Author SOP: <title>" card minted for it
+ * (`tasks.sop_authoring_for_task_id`) still open; while that card is open the
+ * procedure is genuinely being written and the card must read "Getting ready",
+ * never a red Blocked. Same for a card whose own advance is mid-flight.
+ *
+ * Cheap, best-effort, and deliberately fails SAFE for the old behaviour: any read
+ * error means "not in flight", so the ordinary cap and block still apply.
+ */
+function isAuthoringInFlight(taskId: string): boolean {
+  try {
+    const row = queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM tasks
+        WHERE sop_authoring_for_task_id = ?
+          AND status NOT IN ('done', 'blocked')
+          AND (archived_at IS NULL OR archived_at = '')`,
+      [taskId],
+    );
+    return (row?.n ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 type DispatchBlockAudience = 'OWNER' | 'SYSTEM';
 
 // ── STRANDED-01: a tick that loses its scheduler lease must not strand the card ─
@@ -258,6 +284,16 @@ export function recordDispatchFailure(
      * after far fewer attempts than a transient one (a gateway that is down).
      */
     maxAttempts?: number;
+    /**
+     * E6(c)/(d): at the cap, HOLD as "Getting ready" and keep retrying instead
+     * of turning the card into a red Blocked. This is for the two classes where
+     * the machine is still working — a procedure being written and a card being
+     * groomed — because a block is a permanent stop on the client's own board
+     * for something that was never the client's problem. Callers pass this only
+     * while the fix is genuinely in flight; once it stops, the ordinary cap and
+     * block apply.
+     */
+    holdNotBlock?: boolean;
   },
 ): void {
   try {
@@ -274,7 +310,7 @@ export function recordDispatchFailure(
     );
     const nextEligible = new Date(Date.now() + backoffSeconds * 1000).toISOString();
 
-    if (opts.hardBlock || attempts >= attemptCap) {
+    if (opts.hardBlock || (!opts.holdNotBlock && attempts >= attemptCap)) {
       // Cap reached OR a non-transient hard-block class → BLOCK (visible on the
       // board + reported) immediately. No re-loop, no silent retry ladder.
       const blockNote = opts.hardBlock
@@ -637,7 +673,7 @@ const DECK_RUN_REASON = 'deck_run_identity_missing';
 // executor. (FIX 36's planned board-sources.ts module is not in the tree yet;
 // this set is self-contained here so W17 does not depend on W16's landing.
 // When board-sources.ts exists, re-point this helper at its export.)
-const ENGINE_OWNED_SOURCES = new Set(['build_deck', 'build_deck_phase', 'podcast-engine']);
+const ENGINE_OWNED_SOURCES = new Set(['build_deck', 'build_deck_phase', 'podcast-engine', 'ad-campaign']);
 
 /** True when a task's ingest `source` is owned by an engine (never board-dispatched). */
 function isEngineOwnedSource(source: string | null | undefined): boolean {
@@ -915,13 +951,18 @@ async function resolveSopForTask(
     // retry was harmless only while this code sat below the gate and was
     // unreachable for Triad-incomplete cards; making it reachable exposes it.
     if (opts.recordAuthoringAttempt !== false) {
+      // E6(c): the procedure really is still being written — that is the machine
+      // working, not a fault on the client's board. Hold as "Getting ready" and
+      // keep retrying; the authoring loop resumes the card the moment the SOP
+      // files. A red Blocked here was a permanent stop for work in progress.
       recordDispatchFailure(task.id, agent.id, {
         reason: 'sop_authoring_pending',
         audience: 'SYSTEM',
         needs:
-          `Custom dept "${deptSlug}" has no SOP yet; the authoring fast loop is running. ` +
-          'It resumes automatically once the SOP is filed.',
+          `We are still writing the step-by-step procedure for "${deptSlug}". ` +
+          'It starts on its own as soon as the procedure is filed — nothing is needed from you.',
         context,
+        holdNotBlock: true,
       });
     }
     return { outcome: 'authoring', sopId: null };
@@ -1482,10 +1523,15 @@ export async function autoDispatchTask(
           reason: 'triad_incomplete',
           audience: 'SYSTEM',
           needs:
-            `Card cannot leave backlog until it is groomed — ${missingLabel}. ` +
-            `Add the missing piece(s) on the card, then it re-enters the advance lane automatically.`,
+            `This card is still getting ready — ${missingLabel}. ` +
+            `It starts on its own once that is in place, and it retries until then.`,
           context,
           maxAttempts: TRIAD_HOLD_MAX_ATTEMPTS,
+          // E6(d): a card being groomed is "Getting ready", never a red Blocked.
+          // The procedure may be mid-authoring, in which case the fix is already
+          // running and a permanent stop would sit on the client's board for
+          // work that was about to start by itself.
+          holdNotBlock: isAuthoringInFlight(task.id),
         });
         return { status: 'held', reason: 'dispatch_precondition' }; // NOT claimable — held, loudly, never silently skipped
       }
@@ -1603,32 +1649,48 @@ export async function autoDispatchTask(
       }
       if (gate.state === 'deadline_fallback') {
         const dept = canonicalDeptSlug(task.department || task.workspace_id || '') || 'general';
-        if (isHardHoldConfirmDepartment(dept)) {
-          // A-U4 / D23 — kill the silent timeout for build departments: HARD-HOLD
-          // to 'blocked' (block_audience='OWNER'), NEVER a house-voice release.
+        // E6(a) / D2 — the deadline answer is the RECOMMENDATION, not a block.
+        // Nobody answered "who will read this?", the question already carried a
+        // plain recommendation, so the work goes ahead for that audience, the
+        // client hears it ONCE, and the answer stays correctable. This runs
+        // BEFORE the hard-hold branch: a red Blocked card for an unanswered
+        // question was never the client's problem, in any department.
+        const { applyRecommendedAudienceAtDeadline } = await import('@/lib/tasks');
+        const applied = await applyRecommendedAudienceAtDeadline(task.id, gate);
+        if (applied && evaluateAudienceConfirmGate(task.id).hold) {
+          // The confirm landed but the voice refresh is still running: retry
+          // next sweep. Never fall through to the hard-hold below on a race.
+          return { status: 'held', reason: 'dispatch_precondition' };
+        }
+        if (!applied && isHardHoldConfirmDepartment(dept)) {
+          // Nothing could be recommended at all (no named reader, no gate
+          // label, no fallback). A card we cannot even guess for is a genuine
+          // owner decision, so the documented hard-hold still applies.
           blockForOwnerConfirm(task.id, dept, gate);
           console.warn(
             `[${context}] autoDispatchTask: task ${taskId} audience unconfirmed past deadline in ` +
-              `hard-hold department "${dept}" — BLOCKED for owner (no house-voice release)`,
+              `hard-hold department "${dept}" with no recommendation available — BLOCKED for owner`,
           );
           return { status: 'held', reason: 'dispatch_precondition' }; // write step gated — never dispatched under house voice
         }
-        // NEVER-NAKED: unconfirmed past the deadline → dispatch under house-voice
-        // governance only (buildPersonaBlock's fallback governs; the blend
-        // directive's guardrail still renders). Audience is NOT fabricated.
-        // Fail-safe: best-guess the audience from client knowledge first; only
-        // when both tiers fail do we release on the neutral house voice.
-        const { bestGuessAudienceForTask } = await import('@/lib/audience-best-guess');
-        const guess = await bestGuessAudienceForTask(task.id, agent.id).catch(() => null);
-        if (guess) {
-          console.log(`[${context}] autoDispatchTask: task ${taskId} audience best-guessed "${guess.label}" (${guess.tier})`);
-          if (evaluateAudienceConfirmGate(task.id).hold) return { status: 'held', reason: 'dispatch_precondition' };
-        } else {
-        markAudienceDeadlineFallback(task.id);
-        console.warn(
-          `[${context}] autoDispatchTask: task ${taskId} audience unconfirmed past deadline — ` +
-            `dispatching under house-voice governance only`,
-        );
+        if (!applied) {
+          // NEVER-NAKED: unconfirmed past the deadline → dispatch under house-voice
+          // governance only (buildPersonaBlock's fallback governs; the blend
+          // directive's guardrail still renders). Audience is NOT fabricated.
+          // Fail-safe: best-guess the audience from client knowledge first; only
+          // when both tiers fail do we release on the neutral house voice.
+          const { bestGuessAudienceForTask } = await import('@/lib/audience-best-guess');
+          const guess = await bestGuessAudienceForTask(task.id, agent.id).catch(() => null);
+          if (guess) {
+            console.log(`[${context}] autoDispatchTask: task ${taskId} audience best-guessed "${guess.label}" (${guess.tier})`);
+            if (evaluateAudienceConfirmGate(task.id).hold) return { status: 'held', reason: 'dispatch_precondition' };
+          } else {
+            markAudienceDeadlineFallback(task.id);
+            console.warn(
+              `[${context}] autoDispatchTask: task ${taskId} audience unconfirmed past deadline — ` +
+                `dispatching under house-voice governance only`,
+            );
+          }
         }
       }
     } catch (gateErr) {
@@ -1669,11 +1731,33 @@ export async function autoDispatchTask(
       inventory,
       required_modality,
     );
+    // E6(b) / D2 — no model fits: use the box's OWN configured fallback for this
+    // kind of work when one exists, and only ask the owner when none does.
+    // resolveSovereignDefault IS that configuration (SOVEREIGN_DEFAULT_MODEL env,
+    // else the best sovereign model of the right modality already in the box's
+    // inventory). The resolver above applies it only when every express source
+    // declined; this covers the case where an express source named a model the
+    // box cannot actually run. Never a free/forbidden model: the helper runs the
+    // same sovereignty check before returning.
     if (sovereigntyViolation) {
+      const configured = resolveSovereignDefault(inventory, required_modality);
+      if (configured && !checkModelSovereignty(configured, inventory, required_modality)) {
+        console.warn(
+          `[${context}] autoDispatchTask: task ${task.id} model ${settings.model ?? 'null'} ` +
+            `(${sovereigntyViolation.reason}) — using the box's configured fallback ${configured}`,
+        );
+        settings.model = configured;
+        settings.modelSource = 'sovereign_default';
+      }
+    }
+    const finalSovereigntyViolation: ModelSovereigntyViolation | null = sovereigntyViolation
+      ? checkModelSovereignty(settings.model, inventory, required_modality)
+      : null;
+    if (finalSovereigntyViolation) {
       const blockMsg =
         `[af_model_sovereignty] Task "${task.title}" (${task.id}) BLOCKED — ` +
-        `reason=${sovereigntyViolation.reason} model=${sovereigntyViolation.model_id ?? 'null'} ` +
-        `modality=${sovereigntyViolation.required_modality ?? 'unknown'} ` +
+        `reason=${finalSovereigntyViolation.reason} model=${finalSovereigntyViolation.model_id ?? 'null'} ` +
+        `modality=${finalSovereigntyViolation.required_modality ?? 'unknown'} ` +
         `agent=${agent.name}. Owner input required.`;
       console.warn(`[${context}] ${blockMsg}`);
       const now2 = new Date().toISOString();
@@ -1682,7 +1766,7 @@ export async function autoDispatchTask(
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
           uuidv4(), task.id, agent.id, 'af_model_sovereignty_block', blockMsg,
-          JSON.stringify(sovereigntyViolation), now2,
+          JSON.stringify(finalSovereigntyViolation), now2,
         ],
       );
       run(
@@ -1697,12 +1781,17 @@ export async function autoDispatchTask(
       // sovereign-default (W8.5) + the P1-01 vision→text downgrade, this gate now
       // only trips on a genuine, un-downgradable modality gap (e.g. an
       // image/video/audio-generation task with no matching model).
+      //
+      // E6(b): this path is now reached ONLY when the box has no configured
+      // fallback for this kind of work — the one case where a question is the
+      // right answer. It is ONE question, opened in the question store, in the
+      // same plain words the every-channel rule requires.
       recordDispatchFailure(task.id, agent.id, {
-        reason: `model_sovereignty_${sovereigntyViolation.reason}`,
+        reason: `model_sovereignty_${finalSovereigntyViolation.reason}`,
         audience: 'OWNER',
         needs:
-          'No sovereign model resolved for this task. Assign/approve a model ' +
-          '(Settings → Models) to release it.',
+          'No model on this box can run this kind of work, and no fallback is set for it. ' +
+          'Pick a model in Settings → Models to release it.',
         context,
         hardBlock: true,
       });
