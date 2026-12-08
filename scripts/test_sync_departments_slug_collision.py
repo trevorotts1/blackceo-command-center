@@ -60,11 +60,13 @@ def _db(tmp_path, workspaces=()):
     conn.execute("""CREATE TABLE agents (id TEXT PRIMARY KEY, workspace_id TEXT)""")
     for w in workspaces:
         conn.execute(
-            "INSERT INTO workspaces (id, name, slug, company_id, archived_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO workspaces (id, name, slug, company_id, archived_at, description) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (w["id"], w.get("name", w["id"].title()), w.get("slug", w["id"]),
-             w.get("company_id", "acme"), w.get("archived_at")))
+             w.get("company_id", "acme"), w.get("archived_at"), w.get("description")))
         if w.get("archived_at"):
-            conn.execute("UPDATE workspaces SET archived_reason='operator' WHERE id=?", (w["id"],))
+            conn.execute("UPDATE workspaces SET archived_reason=? WHERE id=?",
+                         (w.get("reason", "operator"), w["id"]))
     conn.commit()
     conn.close()
     return path
@@ -104,7 +106,7 @@ def test_archived_row_matching_by_id_and_slug_is_kept_archived(tmp_path, capsys)
     rows = _run_twice_is_stable(db, [_dept("marketing"), _dept("bugs")])
     assert set(rows) == set(before), "no new rows"
     assert rows["bugs"] == before["bugs"], "archived row untouched, still archived"
-    assert "kept archived: bugs - archived by operator, still in the build list" in capsys.readouterr().out
+    assert "kept archived: bugs - workspace 'bugs' archived (reason: operator), still in the build list" in capsys.readouterr().out
 
 
 def test_archived_row_holding_only_the_slug_is_kept_archived(tmp_path):
@@ -170,3 +172,48 @@ def test_fresh_departments_still_insert_and_total_in_build_counts_departments(tm
     out = capsys.readouterr().out
     assert set(_rows(db)) == {"bugs", "sales", "hr"}
     assert "inserted=2" in out and "total_in_build=3" in out
+
+
+HAND_WRITTEN = "Money in, money out and money forecasted for the whole company."
+
+
+def test_existing_hand_written_description_is_never_replaced(tmp_path):
+    db = _db(tmp_path, workspaces=[
+        {"id": "billing-finance", "slug": "billing-finance", "description": HAND_WRITTEN},
+        {"id": "marketing", "description": "Our own marketing words."},
+        {"id": "ops", "description": ""},
+        {"id": "sales", "description": "   "},
+        {"id": "hr"}])
+    depts = [_dept("billing"), _dept("marketing"), _dept("ops"), _dept("sales"), _dept("hr")]
+    rows = _run_twice_is_stable(db, depts)
+    assert rows["billing-finance"]["description"] == HAND_WRITTEN
+    assert rows["marketing"]["description"] == "Our own marketing words."
+    assert rows["ops"]["description"] == "Ops department workspace", "empty gets the default"
+    assert rows["sales"]["description"] == "Sales department workspace", "blank-only gets the default"
+    assert rows["hr"]["description"] == "Hr department workspace", "NULL gets the default"
+
+
+def test_department_listed_twice_does_not_raise_unique_slug(tmp_path):
+    db = _db(tmp_path, workspaces=[{"id": "marketing"}])
+    rows = _run_twice_is_stable(db, [_dept("dept-sales"), _dept("sales"), _dept("marketing")])
+    assert [i for i in rows if i.startswith("sales")] == ["sales"], "one sales row, no -2"
+    assert len(rows) == 2
+
+
+def test_archived_row_of_another_company_is_not_reported_as_kept_archived(tmp_path, capsys):
+    db = _db(tmp_path, workspaces=[
+        {"id": "bugs", "slug": "bugs", "company_id": "other", "archived_at": ARCHIVED,
+         "reason": "pruned: absent from build-state"}])
+    before = _rows(db)
+    rows = _run_twice_is_stable(db, [_dept("bugs")])
+    assert rows == before
+    out = capsys.readouterr().out
+    assert "kept archived" not in out and "kept as is: bugs" in out
+
+
+def test_kept_archived_line_prints_the_real_reason(tmp_path, capsys):
+    db = _db(tmp_path, workspaces=[
+        {"id": "bugs", "slug": "bugs", "archived_at": ARCHIVED, "reason": "declined"}])
+    _sync.reseed_workspaces(db, [_dept("bugs")], COMPANY)
+    out = capsys.readouterr().out
+    assert "(reason: declined)" in out
