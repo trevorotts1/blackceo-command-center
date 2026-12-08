@@ -1,3 +1,7 @@
+## [v8.0.12] - 2026-12-08 - Auto-tagged: shipped changes merged since v8.0.11
+
+- Merge pull request #956 from trevorotts1/batch/blackceo-command-center/20261208-020201-n1
+
 ## [v8.0.11] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.10
 
 - Merge pull request #952 from trevorotts1/batch/blackceo-command-center/20261207-214502-n1
