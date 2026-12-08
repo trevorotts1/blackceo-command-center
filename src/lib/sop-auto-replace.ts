@@ -80,7 +80,9 @@ export function readSoulAndUser(): { soul: string; user: string } {
 
 export function buildResearchQueryForSOP(sop: SOP): string {
   const year = new Date().getFullYear();
-  const dept = sop.department || '';
+  // WS6: research the CRAFT ("presentations"), not the home ("creative-media") —
+  // `department` is the home after migration 188, `specialty` is the craft.
+  const dept = sop.specialty || sop.department || '';
   return `${dept} ${sop.name} best practices ${year}`.trim();
 }
 
