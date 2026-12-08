@@ -858,6 +858,49 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
         for r in live_rows if not r[1] or r[1] in ("default", slug)
     ]
 
+    # EVERY row on the board, archived ones included. UNIQUE(slug) and the primary
+    # key span the whole table, so an archived row still blocks an INSERT of the
+    # same id/slug (2026-12-08 phase 6c crash: IntegrityError UNIQUE constraint
+    # failed: workspaces.slug, on an operator-archived 'bugs' row).
+    all_rows = [
+        {"id": r[0], "company_id": r[1], "slug": r[2] or "", "name": r[3] or "",
+         "archived": bool(r[4]), "reason": r[5] or ""}
+        for r in cur.execute(
+            "SELECT id, company_id, slug, name, archived_at, archived_reason "
+            "FROM workspaces").fetchall()
+    ]
+    archived_rows = [r for r in all_rows if r["archived"]]
+
+    def _archived_match(dept_id):
+        """An ARCHIVED row this department already is, by id, slug or alias."""
+        want_canon = _canonical_dept_slug(dept_id)
+        want_alias = _aliased_dept_slug(dept_id)
+        for row in archived_rows:
+            # Only this company's own (or unattributed) archived rows count; a row
+            # archived under another company is reported by _held_by instead.
+            if row["company_id"] and row["company_id"] not in ("default", slug):
+                continue
+            if row["id"] == dept_id or row["slug"].lower() == dept_id.lower():
+                return row
+        for row in archived_rows:
+            if row["company_id"] and row["company_id"] not in ("default", slug):
+                continue
+            if (_canonical_dept_slug(row["id"]) == want_canon
+                    or _canonical_dept_slug(row["slug"]) == want_canon
+                    or _aliased_dept_slug(row["slug"]) == want_alias):
+                return row
+        return None
+
+    def _held_by(dept_id):
+        """Any row (any company, archived or live) already holding this id or slug."""
+        for row in all_rows:
+            if row["id"] == dept_id or row["slug"].lower() == dept_id.lower():
+                return row["id"]
+        return None
+
+    def _slug_held_by_other(wid, want):
+        return any(r["id"] != wid and r["slug"].lower() == want.lower() for r in all_rows)
+
     def _match_existing(dept_id, name):
         """The row this department already IS, or None to insert a new one.
 
@@ -867,8 +910,9 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
         one client's department onto another's (the 2026-08-04 incident).
 
         ARCHIVED rows are not candidates. An archived workspace is an operator's
-        decision; a later sync must not silently bring it back to life, so a
-        build entry for an archived department inserts a fresh row instead.
+        decision; a later sync must not silently bring it back to life, and must
+        not insert a colliding row either: the caller leaves it archived and
+        prints a "kept archived" line (see _archived_match).
         """
         if dept_id in live_by_id:
             return dept_id
@@ -906,8 +950,8 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             print(f"  [sync] matched build department {dept_id!r} to existing "
                   f"workspace {matched!r} -- updating it instead of inserting a duplicate")
             dept_id = matched
-        build_ids.add(dept_id)
         if matched:
+            build_ids.add(dept_id)
             # R-39: fleet-shared engine workspaces (podcast/anthology)
             # must ALWAYS stay company_id='default' -- never re-home
             # them to the client slug. The TS reseedWorkspacesFromConfig
@@ -917,32 +961,57 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             if dept_id.lower() in ENGINE_WORKSPACE_IDS:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=?, icon=?,
+                    SET name=?, description=COALESCE(NULLIF(TRIM(description), ''), ?), icon=?,
                         department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, group, dept_id))
-                if normalize_slug:
+                if normalize_slug and not _slug_held_by_other(dept_id, dept_id):
                     cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
             else:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=?, icon=?, company_id=?,
+                    SET name=?, description=COALESCE(NULLIF(TRIM(description), ''), ?), icon=?, company_id=?,
                         department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, slug, group, dept_id))
-                if normalize_slug:
+                if normalize_slug and not _slug_held_by_other(dept_id, dept_id):
                     cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
                 if existing[dept_id] != slug:
                     print(f"  [sync] re-homed workspace {dept_id}: company_id "
                           f"{existing[dept_id]!r} -> {slug!r}")
         else:
+            kept = _archived_match(dept_id)
+            if kept is not None:
+                # The operator archived this department. Leave the row exactly as
+                # left: no insert (would collide), no un-archive.
+                build_ids.add(kept["id"])
+                print(f"  [sync] kept archived: {dept_id} - workspace {kept['id']!r} "
+                      f"archived (reason: {kept['reason'] or 'none recorded'}), "
+                      f"still in the build list")
+                continue
+            holder = _held_by(dept_id)
+            if holder is not None:
+                build_ids.add(holder)
+                print(f"  [sync] kept as is: {dept_id} - workspace {holder!r} "
+                      f"already holds that id or slug")
+                continue
             cur.execute("""
                 INSERT INTO workspaces (id, name, slug, description, icon, company_id, department_group)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (dept_id, name, dept_id, description, icon, slug, group))
+            build_ids.add(dept_id)
             inserted += 1
+            # Track the new row so a second build entry for the same department
+            # (e.g. "dept-sales" then "sales") matches it instead of inserting a
+            # duplicate that raises UNIQUE workspaces.slug.
+            new_row = {"id": dept_id, "company_id": slug, "slug": dept_id,
+                       "name": name, "archived": False, "reason": ""}
+            all_rows.append(new_row)
+            live_by_id[dept_id] = (dept_id, slug, dept_id, name)
+            live_rows_scoped.append(new_row)
+            existing[dept_id] = slug
             print(f"  [sync] inserted workspace: {dept_id} ({name})")
 
     # DEFECT 2 fix (2026-08-04, "Client A" incident). Heal any PRE-EXISTING
