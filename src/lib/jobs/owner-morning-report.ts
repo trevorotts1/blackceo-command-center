@@ -289,11 +289,34 @@ export function toRecommendationFacts(input: {
  */
 export function composeMorningReport(input: ComposeInput): string {
   const text = composeMorningReportUntruncated(input);
-  return text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS - 22).trimEnd()}\n\nCode: ${MORNING_REPORT_CODE}\n` : text;
+  if (text.length <= MAX_CHARS) return text;
+  // Too long: show fewer items (the lists already say "and N more"), so the
+  // action line and the code at the end always survive.
+  for (const limits of SHRINK_STEPS) {
+    const shorter = composeMorningReportUntruncated(input, limits);
+    if (shorter.length <= MAX_CHARS) return shorter;
+  }
+  // Last resort (very long names or recommendations): cut the head, never the tail.
+  const tail = `\n\n${ACTION_LINE}\n\nCode: ${MORNING_REPORT_CODE}\n`;
+  const head = composeMorningReportUntruncated(input, SHRINK_STEPS[SHRINK_STEPS.length - 1]);
+  const cut = head.slice(0, Math.max(0, MAX_CHARS - tail.length)).trimEnd();
+  const lastBreak = cut.lastIndexOf('\n');
+  return `${lastBreak > 0 ? cut.slice(0, lastBreak).trimEnd() : cut}${tail}`;
 }
 
+const ACTION_LINE = 'Best next step: Reply here with the number you want first.';
+
+interface ItemLimits { done: number; working: number; waiting: number; ideas: number }
+const FULL_LIMITS: ItemLimits = { done: MAX_DONE, working: MAX_WORKING, waiting: MAX_WAITING, ideas: MAX_IDEAS };
+const SHRINK_STEPS: ItemLimits[] = [
+  { done: 3, working: 2, waiting: 2, ideas: 2 },
+  { done: 2, working: 1, waiting: 1, ideas: 1 },
+  { done: 1, working: 1, waiting: 1, ideas: 0 },
+  { done: 0, working: 0, waiting: 1, ideas: 0 },
+];
+
 /** The same message before the 1200-character cut, so a caller can see whether it fits. */
-export function composeMorningReportUntruncated(input: ComposeInput): string {
+export function composeMorningReportUntruncated(input: ComposeInput, limits: ItemLimits = FULL_LIMITS): string {
   const { config, local } = input;
   const hello = config.ownerFirstName ? `Good morning, ${safe(config.ownerFirstName, 'there')}.` : 'Good morning.';
 
@@ -315,25 +338,29 @@ export function composeMorningReportUntruncated(input: ComposeInput): string {
   const blocks: string[] = [`${hello} Here is ${safe(config.companyName, 'your company')} for ${local.weekday}, ${local.monthDay}.`];
 
   if (input.done.length > 0) {
-    const lines = input.done.slice(0, MAX_DONE).map((d) => {
+    const lines = input.done.slice(0, limits.done).map((d) => {
       const find = d.where ? ` Find it: ${d.where.replace(/[.\s]+$/, '')}.` : '';
       return `- ${d.department}: ${d.summary.replace(/[.\s]+$/, '')}.${find}`;
     });
-    const more = input.done.length - MAX_DONE;
+    const more = input.done.length - limits.done;
     if (more > 0) lines.push(`- And ${more} more on your dashboard.`);
     blocks.push([`DONE YESTERDAY (${input.done.length})`, ...lines].join('\n'));
   }
 
   if (input.working.length > 0) {
-    const lines = input.working.map((w) => `- ${w.department}: ${w.title.replace(/[.\s]+$/, '')}.`);
+    const lines = input.working.slice(0, limits.working).map((w) => `- ${w.department}: ${w.title.replace(/[.\s]+$/, '')}.`);
+    const moreWorking = input.working.length - limits.working;
+    if (moreWorking > 0) lines.push(`- And ${moreWorking} more on your dashboard.`);
     blocks.push([`WORKING ON NOW (${input.working.length})`, ...lines].join('\n'));
   }
 
   if (input.waiting.length > 0) {
-    const lines = input.waiting.slice(0, MAX_WAITING).map((item) => {
+    const lines = input.waiting.slice(0, limits.waiting).map((item) => {
       const asked = safe(item.title, 'One item').replace(/[.?\s]+$/, '');
       return `- ${asked}? Reply ${item.code} YES.`;
     });
+    const moreWaiting = input.waiting.length - limits.waiting;
+    if (moreWaiting > 0) lines.push(`- And ${moreWaiting} more on your dashboard.`);
     blocks.push([`WAITING ON YOU (${input.waiting.length})`, ...lines].join('\n'));
   }
 
@@ -341,10 +368,10 @@ export function composeMorningReportUntruncated(input: ComposeInput): string {
     blocks.push(`STUCK ON OUR SIDE (${input.stuck})\nWe are on it. Nothing for you to do here.`);
   }
 
-  const ideas = input.done.map((d) => d.next).filter((n): n is string => Boolean(n)).slice(0, MAX_IDEAS);
-  if (ideas.length > 0 || config.ownerGoals.length > 0) {
+  const ideas = input.done.map((d) => d.next).filter((n): n is string => Boolean(n)).slice(0, limits.ideas);
+  if (ideas.length > 0 || (config.ownerGoals.length > 0 && limits.ideas > 0)) {
     const lines = ideas.map((idea, i) => `${i + 1}. ${idea.replace(/[.\s]+$/, '')}.`);
-    if (config.ownerGoals.length > 0) lines.push(`Your goal: ${safe(config.ownerGoals[0], '').replace(/[.\s]+$/, '')}.`);
+    if (config.ownerGoals.length > 0 && limits.ideas > 0) lines.push(`Your goal: ${safe(config.ownerGoals[0], '').replace(/[.\s]+$/, '')}.`);
     blocks.push(['IDEAS FOR TODAY', ...lines].join('\n'));
   }
 
@@ -357,7 +384,7 @@ export function composeMorningReportUntruncated(input: ComposeInput): string {
     );
   }
 
-  blocks.push('Best next step: Reply here with the number you want first.');
+  blocks.push(ACTION_LINE);
   blocks.push(`Code: ${MORNING_REPORT_CODE}`);
   return `${blocks.join('\n\n')}\n`;
 }
