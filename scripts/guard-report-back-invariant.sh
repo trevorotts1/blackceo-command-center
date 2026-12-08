@@ -113,16 +113,20 @@ _is_allowed() {
 # ─── Enumerate every file under src/ that references requester_chat_id ────
 # (node_modules / .next pruned — belt-and-braces; a real repo root has no
 # such tree under src/, but a hostile/odd fixture might).
-mapfile -t REQUESTER_FILES < <(
+# Path-safe: NUL-delimited end to end (find -exec grep -l --null ... {} +), so folders
+# with spaces/newlines in their names are scanned instead of silently skipped.
+REQUESTER_FILES=()
+while IFS= read -r -d '' _f; do
+  REQUESTER_FILES+=("$_f")
+done < <(
   find "$SRC_DIR" \
     \( -path "*/node_modules/*" -o -path "*/.next/*" \) -prune \
-    -o -type f \( -name "*.ts" -o -name "*.tsx" \) -print \
-  | sort \
-  | xargs grep -l "requester_chat_id" 2>/dev/null || true
+    -o -type f \( -name "*.ts" -o -name "*.tsx" \) \
+    -exec grep -l --null "requester_chat_id" {} + 2>/dev/null || true
 )
 
 VIOLATIONS=()
-for f in "${REQUESTER_FILES[@]:-}"; do
+for f in ${REQUESTER_FILES[@]+"${REQUESTER_FILES[@]}"}; do
   [ -z "$f" ] && continue
   # Same-file co-occurrence: does this file ALSO call the send primitive?
   if grep -q "notifyTelegram(" "$f" 2>/dev/null; then

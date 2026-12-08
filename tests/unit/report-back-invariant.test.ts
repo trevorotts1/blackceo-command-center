@@ -147,6 +147,22 @@ test('[STATIC][MUTATION PROOF] the guard FAILS when a rogue requester-send call 
   }
 });
 
+test('[STATIC][MUTATION PROOF] a rogue sender planted under a folder name with spaces is still caught', () => {
+  const { root } = makeScratchTree();
+  try {
+    const spaced = path.join(root, 'src', 'some folder', 'with spaces');
+    fs.mkdirSync(spaced, { recursive: true });
+    fs.writeFileSync(path.join(spaced, 'rogue-sender.ts'), SENDER_STUB, 'utf8');
+    const mutated = runGuard(['--root', root]);
+    assert.equal(mutated.status, 1, `spaced-path rogue must FAIL the guard:\n${mutated.stdout}${mutated.stderr}`);
+    assert.match(mutated.stdout, /some folder\/with spaces\/rogue-sender\.ts/);
+    fs.rmSync(path.join(spaced, 'rogue-sender.ts'));
+    assert.equal(runGuard(['--root', root]).status, 0, 'passes once the spaced-path rogue is removed');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('[STATIC] negative controls — mentioning requester_chat_id alone, or calling notifyTelegram() alone (an owner-lane sender), is NOT a violation', () => {
   const { root, jobsDir } = makeScratchTree();
   try {
