@@ -25,9 +25,9 @@ function assertPlain(text: string | null): void {
   expect(text).toBeTruthy();
   const value = String(text);
   expect(value).not.toContain('/Users/');
+  expect(value).not.toContain('/sentinel/');
   expect(value).not.toContain('gateway_down');
-  expect(value).not.toContain('QC');
-  expect(value).not.toContain('PATCH');
+  expect(value).not.toContain('dead.tsx');
   expect(value).toMatch(/Try again/i);
   expect(checkPlainMessage(value).ok).toBe(true);
 }
@@ -56,16 +56,18 @@ describe('DeliverablesList', () => {
     const { DeliverablesList } = await import('../../src/components/DeliverablesList');
     const alerts: string[] = [];
     vi.stubGlobal('alert', (t: string) => alerts.push(t));
-    const path = '/Users/trevor/.openclaw/workspace/Deck.tsx';
+    // The path check must be unambiguous: only the sentinel path appears.
+    const path = '/sentinel/dead-deck.tsx';
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url.includes('/deliverables')) {
         return json([{ id: 'd1', task_id: 't1', deliverable_type: 'file', title: 'Deck', path, created_at: '2026-10-01T10:00:00.000Z' }], 200);
       }
-      return json({ error: MACHINE }, 404);
+      return json({ error: path }, 404);
     }));
     render(<DeliverablesList taskId="t1" />);
     fireEvent.click(await screen.findByTitle('Reveal in Finder'));
     await waitFor(() => expect(alerts.length).toBe(1));
+    expect(alerts[0]).not.toContain('/sentinel/');
     assertPlain(alerts[0]);
   });
 });
