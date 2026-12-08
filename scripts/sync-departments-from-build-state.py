@@ -961,7 +961,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             if dept_id.lower() in ENGINE_WORKSPACE_IDS:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=COALESCE(NULLIF(TRIM(description), ''), ?), icon=?,
+                    SET name=?, description=CASE WHEN description IS NULL OR TRIM(description, ' '||char(9)||char(10)||char(13)) = '' THEN ? ELSE description END, icon=?,
                         department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, group, dept_id))
@@ -971,7 +971,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             else:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=COALESCE(NULLIF(TRIM(description), ''), ?), icon=?, company_id=?,
+                    SET name=?, description=CASE WHEN description IS NULL OR TRIM(description, ' '||char(9)||char(10)||char(13)) = '' THEN ? ELSE description END, icon=?, company_id=?,
                         department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, slug, group, dept_id))
