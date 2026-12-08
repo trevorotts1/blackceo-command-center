@@ -2,12 +2,14 @@
  * E7 — one "waiting on you" list.
  *
  * A READ-ONLY union of everything that needs the owner, drawn from stores that
- * already exist. No new table, no writer, no sender. Five sources:
+ * already exist. No new table, no writer, no sender. Six sources:
  *   1. pending approvals        approval_requests (pending, unexpired)
  *   2. open questions           owner_questions (unanswered, not stale)
  *   3. campaigns awaiting yes   campaigns (status 'review')
  *   4. social posts parked/failed   publish_queue ('awaiting_approval','failed')
  *   5. launch stages blocked    launch_runs (blocked_stage set)
+ *   6. owner-blocked cards      tasks ('blocked', block_audience 'OWNER', no
+ *                               open question — source 2 already lists those)
  *
  * Every row: code, title, E1's four-part text, actions, link. Reading writes
  * nothing and never counts as a reminder.
@@ -17,7 +19,7 @@ import { listApprovalRequests } from '@/lib/approval-requests';
 import { listOpenOwnerQuestions } from '@/lib/owner-questions';
 import { buildPlainMessage, checkPlainMessage, type PlainChoice } from '@/lib/plain-message';
 
-export type AttentionSource = 'approval' | 'question' | 'campaign' | 'social' | 'launch';
+export type AttentionSource = 'approval' | 'question' | 'campaign' | 'social' | 'launch' | 'blocked';
 
 export interface AttentionAction { label: string; href: string }
 
@@ -162,6 +164,33 @@ function launchRows(sharedHost: boolean): AttentionRow[] {
 }
 
 /**
+ * 6. owner-blocked cards with no open question. Source 2 lists cards that ask
+ * a question; this lists the ones that wait on the owner with nothing to
+ * answer — the fan-out's own population (trust-engine.ts), same `T-<id>` code
+ * so a reply matches the message the owner already received. Clears when the
+ * card is unblocked: the query reads status, never a copy.
+ */
+function blockedCardRows(): AttentionRow[] {
+  let items: Array<{ id: string; title: string; block_needs: string | null; updated_at: string | null }>;
+  try {
+    items = queryAll(`SELECT t.id, t.title, t.block_needs, t.updated_at
+      FROM tasks t
+      WHERE t.status = 'blocked' AND t.archived_at IS NULL
+        AND t.block_audience = 'OWNER'
+        AND NOT EXISTS (SELECT 1 FROM owner_questions q WHERE q.task_id = t.id AND q.answered_at IS NULL)
+      ORDER BY t.updated_at ASC LIMIT 50`);
+  } catch { return []; }
+  return items.map((t) => {
+    const link = `/tasks/all?task=${encodeURIComponent(t.id)}`;
+    return rowOf('blocked', `blocked:${t.id}`, `T-${t.id.slice(0, 6).toUpperCase()}`,
+      plainTitle(t.title, 'A paused card'),
+      { happened: 'One card is paused waiting on you.', why: 'The work stays paused until you answer.',
+        best: { text: 'Open the card and resume it', button: 'Open' } },
+      [{ label: 'Open the card', href: link }], link, t.updated_at);
+  });
+}
+
+/**
  * The one list. Pure read; never writes. A source whose table is missing on an
  * older box contributes nothing rather than failing the whole list.
  */
@@ -172,6 +201,7 @@ export function listAttention(scope: AttentionScope): AttentionList {
     ...campaignRows(scope.companyId),
     ...socialRows(scope.companyId),
     ...launchRows(scope.sharedHost),
+    ...blockedCardRows(),
   ];
   return { count: items.length, items };
 }

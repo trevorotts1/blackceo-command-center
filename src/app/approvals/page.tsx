@@ -13,6 +13,7 @@ const SOURCE_LABEL: Record<AttentionRow['source'], string> = {
   campaign: 'Campaign',
   social: 'Social post',
   launch: 'Launch step',
+  blocked: 'Paused card',
 };
 
 /** The four-part text as the page shows it: paragraphs, never markup. */
