@@ -9123,6 +9123,18 @@ export const migrations: Migration[] = [
       const cols = (): string[] =>
         (db.prepare('PRAGMA table_info(sops)').all() as { name: string }[]).map((c) => c.name);
 
+      // A FOREIGN/LEGACY sops shape (a `department_id` column, no `department`)
+      // is not the table this migration moves. There is no old spelling to
+      // preserve, and touching it would crash the boot path — the exact
+      // warn-mode contract `departments-manifest-empty-guard` pins. Skip, and
+      // say so; a box with the real shape always has `department` (schema.ts).
+      if (!new Set(cols()).has('department')) {
+        console.log(
+          '[Migration 188] sops has no `department` column (foreign/legacy shape) — nothing to move',
+        );
+        return;
+      }
+
       // The manifest is computed over the CONTENT columns only — the department
       // family is deliberately excluded, because moving it is this migration's
       // whole job. Equality before/after therefore proves no row lost or changed
@@ -9151,7 +9163,9 @@ export const migrations: Migration[] = [
 
       const selectRows = (extra: string[]): Row[] => {
         const have = new Set(cols());
-        const wanted = ['department_original', ...extra].filter((c) => have.has(c));
+        // Every base column is optional: a legacy/foreign sops table may carry
+        // only some of them, and a missing content column reads as NULL (the
+        // manifest then proves nothing about it changed, which is true).
         const select = [
           'id',
           'department',
@@ -9163,9 +9177,26 @@ export const migrations: Migration[] = [
           'task_keywords',
           'persona_hints',
           'deleted_at',
-          ...wanted,
-        ].join(', ');
-        return db.prepare(`SELECT ${select} FROM sops`).all() as Row[];
+          ...['department_original', ...extra].filter((c) => have.has(c)),
+        ]
+          .filter((c) => c === 'id' || have.has(c))
+          .map((c) => (c === 'id' ? 'id' : c))
+          .join(', ');
+        const rows = db.prepare(`SELECT ${select} FROM sops`).all() as Partial<Row>[];
+        // Fill every absent column with null so downstream code sees one shape.
+        return rows.map((r) => ({
+          id: r.id as string,
+          department: r.department ?? null,
+          name: r.name ?? null,
+          slug: r.slug ?? null,
+          description: r.description ?? null,
+          steps: r.steps ?? null,
+          success_criteria: r.success_criteria ?? null,
+          task_keywords: r.task_keywords ?? null,
+          persona_hints: r.persona_hints ?? null,
+          deleted_at: r.deleted_at ?? null,
+          department_original: r.department_original ?? null,
+        }));
       };
 
       const haveBefore = new Set(cols());
