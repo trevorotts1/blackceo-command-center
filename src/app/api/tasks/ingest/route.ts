@@ -3,7 +3,7 @@ import { TaskContextError, TaskRequestConflict, taskRequestFingerprint, taskRequ
 import { queryOne, queryAll, getDb, run } from '@/lib/db';
 import { v4 as uuidv4 } from 'uuid';
 import { runMigrations } from '@/lib/db/migrations';
-import { createTaskCore, validateProducerPersonaBundle } from '@/lib/tasks';
+import { createTaskCore, resolveTaskDepartmentName, validateProducerPersonaBundle } from '@/lib/tasks';
 import { parseOperatorPresentationContract, ensureOperatorPresentationContract } from '@/lib/presentation-operator-contract';
 import type { PersonaBundle } from '@/lib/types';
 import { routeTask } from '@/lib/routing/department-router';
@@ -167,6 +167,13 @@ interface IngestPayload {
   source?: unknown;
   source_ref?: unknown;
   department_slug?: unknown;
+  /**
+   * WFC D-09 — the assistant's own department guess (`mc-route.sh task --hint`).
+   * Only the model pick of the automatic department pick ever sees it, as one more
+   * "may be wrong" guess; it never decides and never skips a step. Ignored when
+   * `department_slug` is given. `ROUTING_AGENT_LEAN=0` switches it off.
+   */
+  routing_hint?: unknown;
   persona?: unknown;
   external_session_id?: unknown;
   idempotency_key?: unknown;
@@ -589,6 +596,30 @@ export async function POST(request: NextRequest) {
     const departmentSlug =
       typeof body.department_slug === 'string' ? body.department_slug.trim() : undefined;
 
+    // WFC CC-04 — parent-identifier refusal (master section 7). A department id
+    // is NOT a specialty: the persona maps key on specialty identifiers, so a
+    // department id reaching them silently falls back to the generic pool and
+    // SOP eligibility goes unfiltered. A department with exactly one specialty
+    // resolves to it; any other department is refused 422. Old specialty
+    // payloads pass through untouched.
+    //
+    // WFC P-02 — the rule itself now lives in ONE shared helper
+    // (resolveTaskDepartmentName in src/lib/tasks.ts) that task create and
+    // task edit call too, so a ten-department name can never be stored by any
+    // door. Intake keeps its stricter `refuse` policy: a 422 with the teams.
+    const departmentName = resolveTaskDepartmentName(departmentSlug, ingestCompanyId, 'refuse');
+    if (!departmentName.ok) {
+      return NextResponse.json(
+        {
+          error: `department_slug '${departmentSlug}' is a department, not a specialty. Send one of: ${departmentName.valid.join(', ')}.`,
+        },
+        { status: 422 },
+      );
+    }
+    // Intake REFUSES a multi-team department id (it never clears), so the
+    // shared rule's value is the whole outcome here.
+    const departmentSlugFromGroup = departmentName.department ?? undefined;
+
     // Parent ownership must be proven by its workspace or durable creation identity.
     // An unassigned workspace is not evidence that a task belongs to this company.
     const parentTaskIdRaw =
@@ -740,9 +771,9 @@ export async function POST(request: NextRequest) {
     // parking at 7.5 for human sign-off.
     const SKILL6_SURVEY_SLUGS = new Set(['survey', 'form', 'quiz']);
     const resolvedDeptSlug =
-      departmentSlug && SKILL6_SURVEY_SLUGS.has(departmentSlug.toLowerCase())
+      departmentSlugFromGroup && SKILL6_SURVEY_SLUGS.has(departmentSlugFromGroup.toLowerCase())
         ? 'web-development'
-        : departmentSlug;
+        : departmentSlugFromGroup;
 
     if (presentationIntake && resolvedDeptSlug?.toLowerCase() !== 'presentations') {
       return NextResponse.json({ error: 'presentation_intake requires department_slug=presentations' }, { status: 400 });
@@ -1028,6 +1059,7 @@ export async function POST(request: NextRequest) {
           // fallback for when routeTask returns null.)
           workspace_id: undefined,
           company_id: ingestCompanyId,
+          agent_hint: typeof body.routing_hint === 'string' ? body.routing_hint.slice(0, 200) : null,
         });
         if (routing) {
           // Override the CEO/default workspace with the resolved department
@@ -1481,6 +1513,7 @@ export async function GET() {
       source: 'string (optional provenance)',
       source_ref: 'string (optional provenance / dedupe fallback)',
       department_slug: 'string (optional; resolves workspace, default CEO)',
+      routing_hint: 'string (optional; WFC D-09 — the assistant\'s department guess; offered to the automatic pick\'s model step as one more "may be wrong" guess, never a decision; ignored when department_slug is set; ROUTING_AGENT_LEAN=0 turns it off)',
       persona: 'string (optional; resolves workspace by name)',
       target_agent: 'string (optional; owner-direct specialist pin — routes straight to the named AI, alias: specialist)',
       external_session_id: 'string (optional provenance)',

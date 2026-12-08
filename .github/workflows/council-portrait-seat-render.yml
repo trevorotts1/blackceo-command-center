@@ -2,6 +2,7 @@ name: Council full illustrated portrait seats
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/components/council/AdvisorSeat.tsx"
       - "src/components/council/council-theme.css"
@@ -15,8 +16,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   portrait-seats:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +36,8 @@ jobs:
         run: |
           npx vitest run --config vitest.component.config.ts tests/unit/council-portrait-seat-render.test.tsx tests/unit/council-room-render.test.tsx
       - name: Install browser for real layout regression
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/playwright-install
+        with:
+          browsers: "chromium"
       - name: Verify Council browser geometry
         run: node tests/browser/council-portrait-geometry.mjs

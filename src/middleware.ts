@@ -195,34 +195,100 @@ function isWebhookSecretRoute(pathname: string): boolean {
 }
 
 /**
- * Item (7): 403 answer-safety. A tenant refusal on a page NAVIGATION (a real
- * browser loading a document — its Accept always includes text/html) renders
- * a friendly sign-in page the client can act on — re-open the link, no fresh
- * link needed — instead of a bare JSON blob. Everything else (anything under
- * /api/, fetches, tests, curl, requests with no Accept header) keeps the
- * machine-readable `{"error": ...}` JSON so clients and the InterviewClient
- * exchange logic never have to parse HTML. Same status, same error code,
- * different envelope; the refusal itself is never weakened (still 403, still
- * fail-closed). Backward compatible by construction: only a client that
- * explicitly asks for HTML gets HTML.
+ * LINK-D (LINK-10 / LINK-2): ONE friendly page for every refusal a BROWSER
+ * NAVIGATION can hit, with the three cases a client can actually be in.
+ *
+ *   1. not finished, no session — re-open / open the link in their message.
+ *   2. finished, no session — the interview is done, so the interview link is
+ *      useless now; they are told to message their assistant: "send my
+ *      dashboard link". This is the case the old page got wrong: it told a
+ *      finished client to re-open an interview link the system refuses.
+ *   3. signed in with an email this Command Center refused (LINK-2: the
+ *      Cloudflare list and the app list drift) — the page names that email and
+ *      offers one sign-out button, because that is the only action that fixes it.
+ *
+ * NO DEAD ENDS: the page never links to `/`, `/interview` or `/owner-login` —
+ * each of those refuses the very client reading this page and loops them right
+ * back here. The only link it may emit is Cloudflare's own logout, which
+ * always works because Cloudflare serves it, not this app.
+ *
+ * Everything else — anything under /api/, fetches, curl, requests with no
+ * Accept header — keeps the machine-readable `{"error": ...}` JSON so clients
+ * and the InterviewClient exchange logic never have to parse HTML. Same
+ * status, same error code, different envelope; the refusal itself is never
+ * weakened (still 403, still fail-closed).
  */
-function tenantRefusalResponse(request: NextRequest, body: { error: string; message: string }): NextResponse {
-  const headers = { 'cache-control': 'private, no-store' };
-  if (!isDocumentNavigation(request)) return NextResponse.json(body, { status: 403, headers });
-  const safe = body.message.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  return new NextResponse(
+type SignInCase = 'not-finished' | 'finished' | 'signed-in-refused';
+
+const SIGN_OUT_HREF = '/cdn-cgi/access/logout';
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/**
+ * The email the BROWSER CLAIMS to be signed in as. Display only — it is never
+ * identity: it is honoured only alongside an edge assertion header, must match
+ * a strict email shape before it is echoed, and is HTML-escaped. Identity is
+ * still decided by resolveTenantContext() alone.
+ */
+function claimedSignedInEmail(request: NextRequest): string | null {
+  if (!request.headers.get('cf-access-jwt-assertion')) return null;
+  const raw = (request.headers.get('cf-access-authenticated-user-email') || '').trim();
+  return /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(raw) && raw.length <= 254 ? raw : null;
+}
+
+async function refusalPageHtml(request: NextRequest, message: string): Promise<string> {
+  const email = claimedSignedInEmail(request);
+  let kind: SignInCase = 'not-finished';
+  if (email) {
+    kind = 'signed-in-refused';
+  } else {
+    // Only a host that HAS a tenant can be "finished": on an unregistered host
+    // no completion signal is meaningful, so that keeps the plain case 1.
+    let registered = false;
+    try { tenantRegistration(requestHost(request)); registered = true; } catch { /* unregistered host */ }
+    if (registered && await checkInterviewCompleteViaFallback(request.headers.get('host'))) kind = 'finished';
+  }
+
+  const paragraphs: string[] = [];
+  let title = 'Let us get you back in';
+  if (kind === 'finished') {
+    title = 'Your interview is finished';
+    paragraphs.push('Your interview is finished. To open your dashboard, message your assistant: send my dashboard link.');
+  } else if (kind === 'signed-in-refused') {
+    title = 'That sign-in was not recognised';
+    paragraphs.push(`You are signed in as <strong>${escapeHtml(email!)}</strong>, but this Command Center does not recognise that email, so it cannot open your dashboard.`);
+    paragraphs.push('Sign out below, then sign in with the email address you were invited with. Your interview answers are safe.');
+  } else {
+    paragraphs.push(message ? escapeHtml(message) : '');
+    paragraphs.push('Re-open your private interview link to sign in again and continue where you left off — the same link is in the message we sent you, and it works until your interview is complete, on any device. If that link no longer opens, reply to the message that sent it and ask for a new one.');
+  }
+
+  const signOut = kind === 'signed-in-refused'
+    ? `<p><a href="${SIGN_OUT_HREF}" style="display:inline-block;padding:.75rem 1.25rem;background:#111;color:#fff;border-radius:.5rem;text-decoration:none">Sign out</a></p>`
+    : '';
+  return (
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `<title>Sign in required</title></head><body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">` +
-    `<h1>Sign in required</h1><p>${safe}</p>` +
-    `<p>Re-open your private interview link to sign in again and continue where you left off — ` +
-    `the same link works until your interview is complete, on any device. ` +
-    `If that link no longer opens, ask your operator for a fresh one.</p>` +
-    // Expired or missing sign-in is never a dead end: one click clears the stale
-    // Cloudflare Access session and the next visit shows a fresh sign-in.
-    `<p><a href="/cdn-cgi/access/logout" style="display:inline-block;padding:.75rem 1.25rem;background:#111;color:#fff;border-radius:.5rem;text-decoration:none">Sign in again</a> ` +
-    `&nbsp;then <a href="/">open your Command Center</a>.</p></body></html>`,
-    { status: 403, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } },
+    `<title>${title}</title></head><body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">` +
+    `<h1>${title}</h1>` +
+    paragraphs.filter((p) => p.length > 0).map((p) => `<p>${p}</p>`).join('') +
+    signOut +
+    `</body></html>`
   );
+}
+
+async function tenantRefusalResponse(
+  request: NextRequest,
+  body: { error: string; message: string },
+  status = 403,
+): Promise<NextResponse> {
+  const headers = { 'cache-control': 'private, no-store' };
+  if (!isDocumentNavigation(request)) return NextResponse.json(body, { status, headers });
+  return new NextResponse(await refusalPageHtml(request, body.message), {
+    status,
+    headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
+  });
 }
 
 /* ── L11 / UL-001 — launch read surface ────────────────────────────────────
@@ -437,16 +503,19 @@ function isSameOriginRequest(request: NextRequest): boolean {
  * same body, still logged — but with `count: null`, because no counter is
  * reachable from this runtime. Uncounted, never mis-counted.
  */
-function unauthorized(
+async function unauthorized(
   request: NextRequest,
   message: string,
   signal: AuthRejectionSignal,
   status = 401
-): NextResponse {
+): Promise<NextResponse> {
   if (!isCredentialFailure(signal)) {
     // Misconfiguration (cf-access-misconfigured / mc-api-token-unset /
-    // webhook-secret-unset). Never counted, never rewritten.
-    return NextResponse.json({ error: message }, { status });
+    // webhook-secret-unset). Never counted, never rewritten. A browser
+    // navigation to a PAGE still gets the one friendly LINK-D page (same
+    // status) instead of a bare JSON blob the client cannot act on; an /api/
+    // caller keeps the machine-readable body unchanged.
+    return tenantRefusalResponse(request, { error: message, message }, status);
   }
 
   const event: Unauthorized401Event = {
@@ -493,7 +562,7 @@ async function unauthorizedWithCsrfSelfHeal(
   request: NextRequest,
   csrfToken: string | undefined,
 ): Promise<NextResponse> {
-  const rejection = unauthorized(request, 'Unauthorized', 'missing-csrf-token');
+  const rejection = await unauthorized(request, 'Unauthorized', 'missing-csrf-token');
   if (await isExpiredAuthenticCsrfToken(csrfToken)) {
     try {
       const { value, maxAge } = await signCsrfToken();
@@ -591,7 +660,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
       return launchRefusal(
         request,
         'launch_tenant_required',
-        'Sign in with an authorized account to view launch data. If access still fails, contact your operator.',
+        'Please sign in with the email address you were invited with to see this page. If it still does not work, let your support contact know.',
       );
     }
     if (launchScope.sharedHost) {
@@ -623,7 +692,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // This permits first-party enrollment even when Access enforcement is enabled.
   if (pathname === '/interview' && (request.method === 'GET' || request.method === 'HEAD')) {
     try { tenantRegistration(requestHost(request)); }
-    catch { return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This interview link does not match a registered host. Re-open your private interview link to sign in.' }); }
+    catch { return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This link is not valid for this address. Re-open the private interview link you were sent.' }); }
     const response=NextResponse.next();
     await setCsrfCookieIfMissing(response,request);
     return response;
@@ -672,7 +741,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
         return NextResponse.json({ error: 'hq_direct_origin_required' }, { status: 403, headers: { 'cache-control': 'private, no-store' } });
       }
     } catch {
-      return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This sign-in link does not match a registered Headquarters host. Ask your operator for a fresh private link.' });
+      return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This sign-in link is not valid for this address. Ask your support contact for a new private link.' });
     }
     const response = NextResponse.next();
     if (pathname === '/owner-login') await setCsrfCookieIfMissing(response, request);
@@ -697,11 +766,18 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // the subdomain.
   const cfJwt = request.headers.get('cf-access-jwt-assertion');
   const cfEmail = request.headers.get('cf-access-authenticated-user-email');
-  if (cfJwt) recordCfAccessSeen(cfEmail);
+  // Only a request that SHOULD have come through the Access edge counts as
+  // evidence of a bypass: not a bearer-authenticated agent call and not a
+  // loopback probe (both legitimately arrive with no Access header).
+  if (cfJwt) {
+    recordCfAccessSeen(cfEmail, true);
+  } else if (!request.headers.get('authorization') && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(request.headers.get('host') || '')) {
+    recordCfAccessSeen(null, false);
+  }
 
   if (REQUIRE_CF_ACCESS) {
     try { await resolveTenantContext(request); }
-    catch { return unauthorized(request, 'A verified tenant identity is required', 'cf-access-misconfigured', 403); }
+    catch { return await unauthorized(request, 'A verified tenant identity is required', 'cf-access-misconfigured', 403); }
   }
 
   // Layer 2: MC_API_TOKEN for /api/* external callers.
@@ -714,7 +790,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
       !ALLOW_INSECURE_OPEN_API &&
       isWebhookSecretRoute(pathname)
     ) {
-      return unauthorized(
+      return await unauthorized(
         request,
         'This deployment is misconfigured: WEBHOOK_SECRET is not set, so webhook authentication is disabled. Set WEBHOOK_SECRET (or ALLOW_INSECURE_OPEN_API=true to override). Contact the operator.',
         'webhook-secret-unset',
@@ -742,7 +818,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
           return NextResponse.json({ error: 'hq_direct_origin_required' }, { status: 403, headers: { 'cache-control': 'private, no-store' } });
         }
       } catch {
-        return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This sign-in link does not match a registered Headquarters host. Ask your operator for a fresh private link.' });
+        return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This sign-in link is not valid for this address. Ask your support contact for a new private link.' });
       }
     }
     if (apiTenant?.kind === 'client' && !pathname.startsWith('/api/interview/') && !pathname.startsWith('/api/auth/') && !pathname.startsWith('/api/tenant-board/')) {
@@ -811,7 +887,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
       !requiresBearerForWrite(pathname, request.method) &&
       (isSameOriginRequest(request) || (apiTenant !== null && apiTenant.subject !== 'operator:api'))
     ) {
-      if (!apiTenant) return unauthorized(request, 'A verified tenant identity is required', 'token-mismatch', 403);
+      if (!apiTenant) return await unauthorized(request, 'A verified tenant identity is required', 'token-mismatch', 403);
       // MR-23: mutating methods require the signed CSRF cookie. This closes the
       // CROSS-SITE forgery vector (SameSite=Strict means a foreign site's request
       // never carries the cookie) and the unsigned-double-submit forgery vector
@@ -872,7 +948,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     if (pathname === LAUNCH_INGEST_ROUTE) {
       const ingestAuth = request.headers.get('authorization');
       if (!ingestAuth || !ingestAuth.startsWith('Bearer ')) {
-        return unauthorized(request, 'Unauthorized', 'missing-header');
+        return await unauthorized(request, 'Unauthorized', 'missing-header');
       }
       return authenticatedNext();
     }
@@ -890,7 +966,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
         if (apiTenant?.email) passthrough.headers.set('x-operator-email', apiTenant.email);
         return passthrough;
       }
-      return unauthorized(
+      return await unauthorized(
         request,
         'This deployment is misconfigured: MC_API_TOKEN is not set, so external API authentication is disabled. Set MC_API_TOKEN (or ALLOW_INSECURE_OPEN_API=true to override). Contact the operator.',
         'mc-api-token-unset',
@@ -932,11 +1008,11 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     // purpose, so the reject reason is never disclosed to the caller.
     const authHeader = request.headers.get('authorization');
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return unauthorized(request, 'Unauthorized', 'missing-header');
+      return await unauthorized(request, 'Unauthorized', 'missing-header');
     }
     const token = authHeader.substring(7);
     if (!timingSafeEqualStr(token, MC_API_TOKEN)) {
-      return unauthorized(request, 'Unauthorized', 'token-mismatch');
+      return await unauthorized(request, 'Unauthorized', 'token-mismatch');
     }
     if (!apiTenant) return NextResponse.json({error:'unverified_tenant_registration'}, {status:403});
 
@@ -968,7 +1044,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     let scope='unverified';
     let gateEmail: string | null = null;
     try { const tenant=await resolveTenantContext(request); scope=`${tenant.tenantId}:${tenant.installationId}:${tenant.host}`; gateEmail=tenant.email ?? null; }
-    catch { return tenantRefusalResponse(request, { error: 'tenant_access_required', message: 'Sign in with an authorized account. If access still fails, contact your operator. This is an access issue, not an incomplete interview.' }); }
+    catch { return tenantRefusalResponse(request, { error: 'tenant_access_required', message: 'Please sign in with the email address you were invited with. If it still does not work, let your support contact know. Your interview answers are safe.' }); }
     const verdict = await verifyInterviewToken(token,scope);
     if (verdict.complete === true && verdict.valid && await checkInterviewGateStatus(request.headers.get('host')) !== false) {
       // A failed CHECK (timeout/busy/5xx) never revokes a valid complete cookie;

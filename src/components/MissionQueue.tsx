@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Plus, GripVertical, Eye, AlertTriangle, ChevronLeft, ChevronRight, Search, Inbox as InboxIcon, CheckSquare, Square, Archive, ArrowRight, UserPlus, XCircle } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { ErrorState } from './podcast/states';
@@ -9,7 +9,7 @@ import { triggerAutoDispatch, shouldTriggerAutoDispatch } from '@/lib/auto-dispa
 import type { Task, TaskStatus, BugTicket, BugStatus, LifecycleCard } from '@/lib/types';
 import { TaskModal } from './TaskModal';
 import { needsPlanningAnswer } from '@/lib/board/planning-chip';
-import { AUDIENCE_ASK_TEXT, needsAudienceAnswer, writtenForLabel, writtenForChipLabel } from '@/lib/board/audience-chip';
+import { AUDIENCE_ASK_TEXT, isOwnerQuestion, writtenForLabel, writtenForChipLabel } from '@/lib/board/audience-chip';
 import { MarketingPublishButton } from './MarketingPublishButton';
 import PhaseStepper from './PhaseStepper';
 import { PersonaSlotChips, PersonaScopeChips, CommsAudienceChip, humanize } from './kanban/TaskCard';
@@ -29,14 +29,21 @@ import {
   BACKLOG_COLUMN_LABEL,
   TODO_COLUMN_LABEL,
   BACKLOG_COLUMN_SUBTITLE,
+  COLUMN_HELP_TEXT,
   triadMissingFields,
   triadMissingPillText,
 } from '@/lib/board-labels';
 import { visibleRange, thumbMetrics, trackClickToScrollLeft, hasOverflow } from '@/lib/board/kanban-scroll';
 import { taskToColumnId, columnIdToStatus, STALE_COLUMN_ID } from '@/lib/board-projection';
 import { canonicalDeptFromAnyLabel, canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import {
+  screenDepartmentOf,
+  DEPARTMENTS,
+  groupedDepartments,
+  type DepartmentListing,
+} from '@/lib/routing/department-groups';
 
-// Board kind: 'task' renders the existing 6-column task board (unchanged);
+// Board kind: 'task' renders the existing 7-column task board (unchanged);
 // 'bug' renders the 7-lane Bugs Department board backed by /api/bugs.
 type BoardKind = 'task' | 'bug';
 
@@ -52,6 +59,11 @@ interface MissionQueueProps {
   /** "Tasks Due" filter window in days. Defaults to 7 (matching the prior hardcoded value).
    *  Can be overridden per-board or read from board-slas.json per-department. */
   dueDateWindowDays?: number;
+  /** F-20 — what the ten-department strip does. 'filter' (default) makes each
+   *  card a control that scopes a cross-department board. 'labels' renders the
+   *  same ten cards as plain (non-clickable) labels, for a board that is
+   *  already scoped by the route. */
+  departmentCards?: 'filter' | 'labels';
 }
 
 // ── Lean Kanban board model (Trevor-approved) ──────────────────────────────
@@ -74,7 +86,7 @@ interface MissionQueueProps {
 // This is intentionally a UI/column-mapping change, not a schema change.
 //
 // BOARD_PRESETS drives the config-driven column set (T3-001).
-// The 'task' preset is the original 6 columns verbatim.
+// The 'task' preset is the original 7 columns verbatim.
 // The 'bug' preset renders the 7-lane Bugs Department board.
 // All existing task board code paths are gated behind boardKind === 'task' (the default).
 
@@ -94,15 +106,22 @@ const SCROLL_HINT_KEY = 'bcc-kanban-scroll-hint-done';
 // hover copy for "Being Prepared"; see src/lib/board-labels.ts.
 const COLUMN_TOOLTIPS: Record<string, string> = {
   backlog: BACKLOG_COLUMN_SUBTITLE,
-  todo:
-    'Groomed & ready — has description + SOP + persona and is assigned to an agent; queued but not started.',
-  in_progress: 'An agent is actively working this.',
-  review:      'Finished — being QC-checked before Done.',
-  blocked:
-    'Stuck, needs attention (a system fix or your input); should escalate to get fixed, not sit here.',
-  stale:
-    'No longer provable from the lifecycle event stream: the source record was deleted, the stream stalled past the threshold, or the newest event carries a status the board does not recognise. The card names its last event time.',
-  done: 'Completed and approved.',
+  todo: COLUMN_HELP_TEXT.todo,
+  in_progress: COLUMN_HELP_TEXT.in_progress,
+  review: COLUMN_HELP_TEXT.review,
+  blocked: COLUMN_HELP_TEXT.blocked,
+  stale: COLUMN_HELP_TEXT.stale,
+  done: COLUMN_HELP_TEXT.done,
+};
+
+// CC-035 — what an empty column says. Plain English, never "No tasks".
+const COLUMN_EMPTY_TEXT: Record<string, string> = {
+  backlog: 'Nothing waiting. New requests land here first.',
+  todo: 'Nothing queued.',
+  in_progress: 'No one is working on a task right now.',
+  review: 'Nothing is being checked.',
+  blocked: "Nothing is stuck. That's good.",
+  done: 'Finished tasks will appear here.',
 };
 
 const BOARD_PRESETS: Record<BoardKind, ColumnDef[]> = {
@@ -116,7 +135,7 @@ const BOARD_PRESETS: Record<BoardKind, ColumnDef[]> = {
     // holds cards the event stream can no longer prove (deleted source, stalled
     // stream, unknown event type), so a human sees them instead of trusting a
     // column they were silently left in.
-    { id: STALE_COLUMN_ID, label: 'Stale / Unknown', gradient: 'column-pill-blocked', tooltip: COLUMN_TOOLTIPS.stale },
+    { id: STALE_COLUMN_ID, label: 'Needs a Look', gradient: 'column-pill-blocked', tooltip: COLUMN_TOOLTIPS.stale },
     { id: 'done',        label: 'Done',        gradient: 'column-pill-done',     tooltip: COLUMN_TOOLTIPS.done },
   ],
   bug: [
@@ -235,14 +254,61 @@ export const departmentNames: Record<string, string> = {
   'general-task': 'General Task',
 };
 
-export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7 }: MissionQueueProps) {
-  const { tasks, isLoading, updateTaskStatus, updateTask, addEvent, selectedDepartment, setSelectedDepartment } = useMissionControl();
+// UI-06 — the ten parent department labels, from the one resolver (CC-01).
+// The card pill above names the specialty; this names the department it
+// belongs to, so the board never shows a specialty in isolation.
+const DEPARTMENT_LABELS: Record<string, string> = Object.fromEntries(
+  DEPARTMENTS.map((d) => [d.id, d.label]),
+);
+
+/** Parent department label for a task's specialty identity, or null when the
+ *  identity has no home in the ten departments (`custom`). Exported so the
+ *  unit test asserts THIS implementation, not a re-declared copy. */
+export function departmentLabelOf(identity: string | null | undefined): string | null {
+  if (!identity) return null;
+  const departmentId = screenDepartmentOf(canonicalDeptSlug(identity));
+  if (departmentId === 'custom') return null;
+  return DEPARTMENT_LABELS[departmentId] ?? null;
+}
+
+/**
+ * R9-SIDEBAR — the board's ten-department strip: every department with its
+ * specialties inside, from the one WF-09 resolver. Exported so the unit test
+ * asserts the real listing the screen renders, not a re-declared copy.
+ */
+export function boardDepartmentCards(): DepartmentListing[] {
+  return groupedDepartments();
+}
+
+/** The ten department-card ids. A selected value that is one of these picks a
+ *  DEPARTMENT — so a task matches when its own specialty's HOME department is
+ *  that card. Any other selected value is a specialty / workspace slug and
+ *  keeps the legacy exact-label scope. */
+const DEPARTMENT_CARD_IDS: ReadonlySet<string> = new Set(DEPARTMENTS.map((d) => d.id));
+
+export function isDepartmentCardId(value: string | null | undefined): boolean {
+  return !!value && DEPARTMENT_CARD_IDS.has(value);
+}
+
+/** F-20 — does a task belong to the selected department CARD? The task carries
+ *  a specialty ('marketing', 'video', …); screenDepartmentOf() gives that specialty
+ *  its one home among the ten. Exported so the unit test proves THIS predicate,
+ *  never a re-declared copy. */
+export function taskMatchesDepartmentCard(task: Task, cardId: string): boolean {
+  return screenDepartmentOf(canonicalDeptSlug(task.department)) === cardId;
+}
+
+export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7, departmentCards = 'filter' }: MissionQueueProps) {
+  const { tasks, agents, isLoading, updateTaskStatus, updateTask, addEvent, selectedDepartment, setSelectedDepartment } = useMissionControl();
   const selectedTaskIds = useMissionControl((s) => s.selectedTaskIds);
   const toggleTaskSelection = useMissionControl((s) => s.toggleTaskSelection);
   const clearTaskSelection = useMissionControl((s) => s.clearTaskSelection);
   const setSelectedTaskIds = useMissionControl((s) => s.setSelectedTaskIds);
   const bulkUpdateTaskStatuses = useMissionControl((s) => s.bulkUpdateTaskStatuses);
   const effectiveDepartment = departmentFilter !== undefined ? departmentFilter : selectedDepartment;
+  // F-20 — the strip drives the board only where the board is NOT already
+  // pinned to one workspace by the route.
+  const departmentCardsMode = departmentCards === 'labels' || workspaceId ? 'labels' : 'filter';
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   // Opened via an "Answer" button: the modal focuses the audience input.
@@ -295,7 +361,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
   const [bulkAssignAgentId, setBulkAssignAgentId] = useState('');
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
 
-  // Select the active column set from BOARD_PRESETS; default is 'task' (6
+  // Select the active column set from BOARD_PRESETS; default is 'task' (7
   // columns, unchanged). Computed early (used by the scroll-tracking effects
   // below, not just the render loop).
   const COLUMNS = BOARD_PRESETS[boardKind];
@@ -333,6 +399,27 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
   }, []);
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // CC-016 — "this column is full" is said ONCE per drag, not once per
+  // dragover event (the browser fires dragover continuously). Reset on the
+  // next drag start.
+  const capacityToastShown = useRef(false);
+  const notifyColumnFull = useCallback((column: ColumnDef) => {
+    if (capacityToastShown.current) return;
+    capacityToastShown.current = true;
+    pushToast({
+      tone: 'info',
+      title: `"${column.label}" is full`,
+      detail: `This column holds up to ${column.maxWip} tasks at a time. Finish or move one first.`,
+    });
+  }, [pushToast]);
+
+  // CC-017 — per-column "What is this column?" disclosure. The help is visible
+  // text on first load and the button collapses it. Tracked as collapsed-so-far.
+  const [collapsedHelp, setCollapsedHelp] = useState<Record<string, boolean>>({});
+  const toggleHelp = useCallback((columnId: string) => {
+    setCollapsedHelp((prev) => ({ ...prev, [columnId]: !prev[columnId] }));
   }, []);
 
   // ── Bug board state (boardKind === 'bug') ─────────────────────────────────
@@ -515,7 +602,15 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
 
   const matchesScope = (task: Task): boolean => {
     if (scopeByWorkspace) return task.workspace_id === workspaceId;
-    if (effectiveDepartment) { return canonicalDeptFromAnyLabel(task.department) === canonicalDeptFromAnyLabel(effectiveDepartment); }
+    if (effectiveDepartment) {
+      // F-20 — a selected department CARD scopes by the task's specialty's home
+      // department. Before this, the strip compared an id ('marketing-growth')
+      // to a specialty ('marketing') and matched nothing: 0 of 30.
+      if (isDepartmentCardId(effectiveDepartment)) {
+        return taskMatchesDepartmentCard(task, canonicalDeptSlug(effectiveDepartment));
+      }
+      return canonicalDeptFromAnyLabel(task.department) === canonicalDeptFromAnyLabel(effectiveDepartment);
+    }
     return true;
   };
 
@@ -583,6 +678,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
   };
 
   const handleDragStart = (e: React.DragEvent, task: Task) => {
+    capacityToastShown.current = false;
     setDraggedTask(task);
     e.dataTransfer.effectAllowed = 'move';
   };
@@ -591,8 +687,10 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
     // When a column has a WIP limit and is already at capacity, disallow the
     // drop by not preventing the default (no drop zone). The dropTarget style
     // gating below also visually signals this — the column card list won't
-    // show the drag-over highlight when at capacity.
+    // show the drag-over highlight when at capacity. Say so once per drag
+    // instead of silently refusing.
     if (column && taskCount !== undefined && isColumnAtCapacity(column, taskCount)) {
+      notifyColumnFull(column);
       return; // don't prevent default — drop will be rejected by the browser
     }
     e.preventDefault();
@@ -679,7 +777,9 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
           id: crypto.randomUUID(),
           type: targetStatus === 'done' ? 'task_completed' : 'task_status_changed',
           task_id: task.id,
-          message: `Task "${task.title}" moved to ${targetStatus}`,
+          message: `Task "${task.title}" moved to ${
+            MOVE_COLUMNS.find((c) => c.id === taskToColumnId({ status: targetStatus }))?.label ?? targetStatus
+          }`,
           created_at: new Date().toISOString(),
         });
 
@@ -694,6 +794,13 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
 
           if (!result.success) {
             console.error('Auto-dispatch failed:', result.error);
+            pushToast({
+              tone: 'error',
+              title: `"${task.title}" has not started yet`,
+              detail: task.assigned_agent_id
+                ? 'We could not hand this task to your AI team just now. It will be retried automatically. You do not need to move it again.'
+                : 'This task has no team member assigned. Open the task and choose who should do it.',
+            });
           }
         }
         return;
@@ -715,10 +822,15 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
         return;
       }
 
+      console.error('Failed to move task:', errBody?.error ?? `HTTP ${res.status}`);
       pushToast({
         tone: 'error',
-        title: errBody?.error || `Couldn't move "${task.title}" (HTTP ${res.status})`,
-        detail: errBody?.message || errBody?.remediation || errBody?.hint,
+        title: `Couldn't move "${task.title}"`,
+        detail:
+          errBody?.message ||
+          errBody?.remediation ||
+          errBody?.hint ||
+          'Please try again. If it keeps happening, let your support contact know.',
       });
     } catch (error) {
       console.error('Failed to update task status:', error);
@@ -819,6 +931,9 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
 
   const numSelected = selectedTaskIds.size;
 
+  // CC-042 — show people the task's own title, never a truncated id.
+  const taskTitleById = useMemo(() => new Map(tasks.map((t) => [t.id, t.title] as const)), [tasks]);
+
   const handleBulkMove = useCallback(async (targetColumnId: string) => {
     const targetStatus = columnIdToStatus(targetColumnId);
     const ids = Array.from(selectedTaskIds);
@@ -856,7 +971,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
           // without a store snapshot, so refetch instead.
           pushToast({
             tone: 'error',
-            title: `Could not move ${r.taskId.slice(0, 8)}...`,
+            title: `Could not move "${taskTitleById.get(r.taskId) ?? 'this task'}"`,
             detail: r.error ?? 'Unknown error',
           });
         }
@@ -871,7 +986,9 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
       } else {
         pushToast({
           tone: 'info',
-          title: `Moved ${data.ok} task${data.ok === 1 ? '' : 's'} to ${targetStatus}`,
+          title: `Moved ${data.ok} task${data.ok === 1 ? '' : 's'} to ${
+            MOVE_COLUMNS.find((c) => c.id === targetColumnId)?.label ?? targetColumnId
+          }`,
         });
       }
 
@@ -938,7 +1055,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
         if (!r.ok) {
           pushToast({
             tone: 'error',
-            title: `Could not archive ${r.taskId.slice(0, 8)}...`,
+            title: `Could not archive "${taskTitleById.get(r.taskId) ?? 'this task'}"`,
             detail: r.error ?? 'Unknown error',
           });
         }
@@ -1029,6 +1146,26 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
   const countableTasks = searchResults !== null ? searchResults : tasks;
   const filteredTasks = countableTasks.filter(matchesScope);
 
+  // CC-024 — the attention lane exists only when something needs attention.
+  const displayColumns = boardKind === 'bug'
+    ? COLUMNS
+    : COLUMNS.filter((c) => c.id !== STALE_COLUMN_ID || getTasksByStatus(c.id).length > 0);
+
+  // CC-043 — count each column ONCE per render, not once per card.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const columnTaskCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of COLUMNS) counts[c.id] = getTasksByStatus(c.id).length;
+    return counts;
+  }, [tasks, searchResults, searchQuery, activeFilter, effectiveDepartment, workspaceId, dueWindowDays]);
+
+  const boardIsEmpty =
+    boardKind === 'task' &&
+    filteredTasks.length === 0 &&
+    !isLoading &&
+    !searchQuery.trim() &&
+    activeFilter === 'total';
+
   const filters = [
     {
       id: 'total',
@@ -1040,7 +1177,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
     { id: 'completed', label: 'Completed' },
     // Item 19 — engine-ABANDONED runs: the producer posts them as
     // `review`, so no status filter could ever find them before this.
-    { id: 'abandoned', label: 'Abandoned' },
+    { id: 'abandoned', label: 'Stopped' },
   ];
 
   return (
@@ -1166,6 +1303,62 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
         )}
       </div>
 
+      {/* R9-SIDEBAR — the ten departments, specialties inside, from the one
+          WF-09 resolver. On a cross-department board the cards DRIVE the
+          filter (F-20: clicking one scopes the board to that department's
+          specialties). On a board that is already scoped to one workspace the
+          strip is context, so it renders as plain labels. */}
+      <div
+        data-testid="board-department-cards"
+        data-mode={departmentCardsMode}
+        className="bg-white px-4 lg:px-8 pb-2.5 border-b border-gray-100 flex gap-2 overflow-x-auto shrink-0"
+      >
+        {boardDepartmentCards().map((card) => {
+          const selected =
+            !!effectiveDepartment && canonicalDeptSlug(effectiveDepartment) === card.id;
+          const face = (
+            <>
+              <span className="block text-xs font-semibold text-gray-900 whitespace-nowrap">
+                {card.label}
+              </span>
+              <span className="block text-[10px] leading-snug text-gray-500 whitespace-nowrap">
+                {card.specialties.join(' · ')}
+              </span>
+            </>
+          );
+          if (departmentCardsMode === 'labels') {
+            return (
+              <div
+                key={card.id}
+                data-testid={`board-department-label-${card.id}`}
+                title={`${card.label} — ${card.specialties.join(' · ')}`}
+                className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-left ${
+                  selected ? 'bg-brand-50 border-brand-200' : 'bg-gray-50 border-gray-200'
+                }`}
+              >
+                {face}
+              </div>
+            );
+          }
+          return (
+            <button
+              key={card.id}
+              type="button"
+              data-testid={`board-department-card-${card.id}`}
+              onClick={() => setSelectedDepartment(selected ? null : card.id)}
+              title={`${card.label} — ${card.specialties.join(' · ')}`}
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                selected
+                  ? 'bg-brand-50 border-brand-200 ring-1 ring-brand-200'
+                  : 'bg-gray-50 border-gray-200 hover:bg-white hover:border-gray-300'
+              }`}
+            >
+              {face}
+            </button>
+          );
+        })}
+      </div>
+
       {/* MR-45 — bulk selection toolbar. Appears when >=1 card is checked.
           Shows count + actions: move to column, archive, and assign. */}
       {boardKind === 'task' && numSelected > 0 && (
@@ -1225,14 +1418,19 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
 
           {/* Bulk assign */}
           <div className="flex items-center gap-1.5">
-            <input
-              type="text"
+            <select
               value={bulkAssignAgentId}
               onChange={(e) => setBulkAssignAgentId(e.target.value)}
-              placeholder="Agent ID..."
-              aria-label="Agent ID to bulk-assign"
-              className="w-32 px-2 py-1 rounded-md bg-white/20 placeholder-brand-200 text-white text-xs border border-white/20 focus:outline-none focus:ring-1 focus:ring-white/50"
-            />
+              aria-label="Team member to assign the selected tasks to"
+              className="w-full sm:w-44 px-2 py-1 rounded-md bg-white/20 text-white text-xs border border-white/20 focus:outline-none focus:ring-1 focus:ring-white/50"
+            >
+              <option value="" className="text-gray-900">Choose a team member…</option>
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id} className="text-gray-900">
+                  {agent.name}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               disabled={bulkSubmitting || !bulkAssignAgentId.trim()}
@@ -1249,7 +1447,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
       {/* Audience-confirm banner — a dashboard-created task has no chat to ask
           "who will read this?" in, so the board asks the person sitting at it. */}
       {(() => {
-        const pending = filteredTasks.filter((t) => needsAudienceAnswer(t));
+        const pending = filteredTasks.filter((t) => isOwnerQuestion(t));
         if (pending.length === 0) return null;
         return (
           <div role="alert" data-testid="audience-ask-banner" className="mx-4 mt-3 lg:mx-6 rounded-xl border border-amber-400 bg-amber-50 p-3 text-amber-900">
@@ -1261,7 +1459,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                 <li key={t.id} className="flex items-center justify-between gap-3">
                   <span className="min-w-0 text-xs">
                     <span className="font-medium">{t.title}</span>
-                    <span className="block opacity-80">{t.ask || AUDIENCE_ASK_TEXT}</span>
+                    <span className="block opacity-80">{AUDIENCE_ASK_TEXT}</span>
                   </span>
                   <button
                     type="button"
@@ -1291,7 +1489,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
           aria-label="Jump to board column"
           className="flex items-center gap-2 overflow-x-auto"
         >
-          {COLUMNS.map((column, index) => {
+          {displayColumns.map((column, index) => {
             const count =
               boardKind === 'bug' ? getBugsByStatus(column.id).length : getTasksByStatus(column.id).length;
             const isActive = overflowing ? !!visibleCols[index] : index === activeColumnIndex && visibleCols.length === 0;
@@ -1395,6 +1593,13 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
           </>
         )}
 
+        {/* CC-035 — whole-board empty state, above the columns. */}
+        {boardIsEmpty && (
+          <p className="px-4 lg:px-6 pt-4 text-sm text-gray-500">
+            No tasks yet. Ask your AI team for something in chat, or press New Task.
+          </p>
+        )}
+
         {/* Actual scrollable column strip */}
         <div
           ref={scrollRef}
@@ -1465,7 +1670,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
             ) : (
               /* Task Board — six status lanes + the stale/unknown attention
                  lane, with loading gate above */
-              COLUMNS.map((column) => {
+              displayColumns.map((column) => {
                 const columnTasks = getTasksByStatus(column.id);
                 const atCapacity = isColumnAtCapacity(column, columnTasks.length);
                 const capacityLabel = wipLabel(column, columnTasks.length);
@@ -1512,25 +1717,24 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                         </button>
                         <div
                           className={`flex items-center gap-2 px-3 lg:px-4 py-2 lg:py-2.5 rounded-full text-white shadow-md cursor-help ${atCapacity ? 'kanban-column-pill-at-capacity' : column.gradient}`}
-                          title={atCapacity ? `${column.tooltip ?? ''} (WIP limit ${column.maxWip} reached)` : column.tooltip ?? undefined}
+                          title={atCapacity ? `${column.tooltip ?? ''} (holds up to ${column.maxWip} at a time)` : column.tooltip ?? undefined}
                         >
                           <span className={`text-badge font-bold px-2 py-0.5 rounded-full ${atCapacity ? 'bg-red-400 text-white' : 'bg-white/20'}`}>
                             {capacityLabel ?? columnTasks.length}
                           </span>
                           <span className="text-sm font-bold">{column.label}</span>
                           {atCapacity && (
-                            <span className="text-badge font-bold bg-red-400 text-white px-1.5 py-0.5 rounded-full" aria-label={`WIP limit ${column.maxWip} reached`}>
-                              FULL
+                            <span className="text-badge font-bold bg-red-400 text-white px-1.5 py-0.5 rounded-full" aria-label={`This column is full — it holds up to ${column.maxWip} at a time`}>
+                              Full
                             </span>
                           )}
                         </div>
                       </div>
-                      {/* No "+" on the Blocked column: a task can only ENTER
-                          Blocked by being moved there (it needs a reason +
-                          audience + ask), never created there — the API rejects
-                          create-as-blocked. Hiding the button keeps it from
-                          being a control that always errors. */}
-                      {column.id !== 'blocked' && column.id !== STALE_COLUMN_ID && (
+                      {/* CC-025 — no "+" where a new card cannot honestly
+                          start: Blocked needs human-only fields, the attention
+                          lane is read-only, and Review / Done need evidence
+                          that a brand-new task does not have. */}
+                      {column.id !== 'blocked' && column.id !== STALE_COLUMN_ID && column.id !== 'review' && column.id !== 'done' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1548,6 +1752,25 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                       )}
                     </div>
 
+                    {/* CC-017 — the column's meaning as visible text, not only a
+                        hover title. Shown on first load; a real button collapses
+                        it. */}
+                    {column.tooltip && (
+                      <div className="shrink-0 -mt-2">
+                        <button
+                          type="button"
+                          aria-expanded={!collapsedHelp[column.id]}
+                          onClick={() => toggleHelp(column.id)}
+                          className="text-[11px] font-medium text-gray-500 underline underline-offset-2 hover:text-gray-800"
+                        >
+                          What is this column?
+                        </button>
+                        {!collapsedHelp[column.id] && (
+                          <p className="mt-1 text-[11px] leading-snug text-gray-500">{column.tooltip}</p>
+                        )}
+                      </div>
+                    )}
+
                     {/* Tasks — min-h-0 keeps the list constrained so it
                         scrolls internally instead of clipping; pb-6 gives
                         the last card breathing room at the shell edge. */}
@@ -1560,7 +1783,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                               ? 'No tasks match this filter'
                               : effectiveDepartment
                                 ? 'No tasks in this department'
-                                : 'No tasks'}
+                                : COLUMN_EMPTY_TEXT[column.id] ?? 'Nothing here yet.'}
                           </span>
                           {(searchQuery.trim() !== '' || activeFilter !== 'total') && (
                             <button
@@ -1609,9 +1832,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                                 }}
                                 columns={MOVE_COLUMNS}
                                 currentColumnId={column.id}
-                                columnTaskCounts={Object.fromEntries(
-                                  COLUMNS.map((c) => [c.id, getTasksByStatus(c.id).length]),
-                                )}
+                                columnTaskCounts={columnTaskCounts}
                                 parentTask={task}
                               />
                             );
@@ -1628,9 +1849,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                               columns={MOVE_COLUMNS}
                               currentColumnId={column.id}
                               onMove={handleColumnMove}
-                              columnTaskCounts={Object.fromEntries(
-                                COLUMNS.map((c) => [c.id, getTasksByStatus(c.id).length]),
-                              )}
+                              columnTaskCounts={columnTaskCounts}
                             />
                           );
                         })
@@ -1713,6 +1932,7 @@ export function LifecycleChip({ lifecycle }: { lifecycle?: LifecycleCard | null 
 
   const lastEvent = lifecycle.last_event_at;
   const timeNote = lastEvent ? `last event ${lastEvent}` : 'no event on record';
+  const lastEventAgo = lastEvent ? formatDistanceToNow(new Date(lastEvent), { addSuffix: true }) : null;
 
   if (lifecycle.state === 'unknown') {
     const kind = lifecycle.unknown_event_type ?? 'unrecognised status';
@@ -1722,7 +1942,7 @@ export function LifecycleChip({ lifecycle }: { lifecycle?: LifecycleCard | null 
         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-800 border border-purple-300"
         title={`Newest lifecycle event carries a status the board does not recognise (${kind}). It is surfaced as UNKNOWN instead of being dropped. ${timeNote}.`}
       >
-        UNKNOWN · {kind}
+        Needs a look
       </span>
     );
   }
@@ -1734,7 +1954,7 @@ export function LifecycleChip({ lifecycle }: { lifecycle?: LifecycleCard | null 
       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-800 border border-red-300"
       title={`This card's lifecycle can no longer be proven from the event stream (${detail}). ${timeNote}.`}
     >
-      STALE · {detail} {lastEvent ?? '—'}
+      {lastEventAgo ? `No update since ${lastEventAgo}` : 'No update on record'}
     </span>
   );
 }
@@ -1761,6 +1981,9 @@ export function getAgentStatusDot(status: string | undefined): string {
 export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isCompleted, columns, currentColumnId, onMove, columnTaskCounts }: TaskCardProps) {
   const isSelected = useMissionControl((s) => s.selectedTaskIds.has(task.id));
   const toggleSelection = useMissionControl((s) => s.toggleTaskSelection);
+
+  // UI-06 — parent department label shown next to the specialty chip.
+  const departmentLabel = departmentLabelOf(task.department);
 
 
   // Status pill — FIX 51a: extracted to kanban/StatusPill.tsx (shared with
@@ -1864,7 +2087,7 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
           return (
             <span
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200"
-              title={`Why is this here? "${BACKLOG_COLUMN_LABEL}" means it's still missing part of the Triad (description + SOP + persona) it needs before it can start.`}
+              title={`Why is this here? "${BACKLOG_COLUMN_LABEL}" means it is still getting ready: it needs a description, a playbook and a working style before it can start.`}
             >
               🧩 {triadMissingPillText(missingTriad)}
             </span>
@@ -1910,7 +2133,7 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
             a neutral house voice after 30 min. This chip surfaces the pending
             confirm gate on the card face so the operator sees it without opening
             the modal. */}
-        {needsAudienceAnswer(task) && (
+        {isOwnerQuestion(task) && (
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); (onAnswer ?? onClick)(); }}
@@ -1949,7 +2172,7 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800 border border-orange-300"
             title="The audience was never confirmed in time — this task released under the neutral house voice. Confirm the audience to re-voice future work."
           >
-            ⚠️ Released on house voice
+            ⚠️ Written in a neutral voice
           </span>
         )}
 
@@ -1977,7 +2200,7 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
                   ' — open the task to resolve.'
             }
           >
-            🚨 Persona mismatch
+            🚨 Working style needs a look
           </span>
         )}
 
@@ -1996,7 +2219,7 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800 border border-orange-300"
             title={task.dispatch_hold.message}
           >
-            🔌 Agent not wired on this box
+            🔌 Team member not connected yet
           </span>
         )}
 
@@ -2016,6 +2239,18 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
         {task.department && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">
             {departmentEmojis[canonicalDeptSlug(task.department)] || departmentEmojis[task.department.toLowerCase()] || '🏢'} {departmentNames[canonicalDeptSlug(task.department)] || departmentNames[task.department.toLowerCase()] || task.department}
+          </span>
+        )}
+
+        {/* UI-06 — Department label next to the specialty. The pill above names
+            the specialty; this names its one home department so the operator
+            never sees a specialty with no department context. */}
+        {departmentLabel && (
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100"
+            title={`${departmentNames[canonicalDeptSlug(task.department)] || task.department} is a specialty in the ${departmentLabel} department.`}
+          >
+            {departmentLabel}
           </span>
         )}
 
@@ -2149,29 +2384,12 @@ function ModelPill({ task }: { task: Task }) {
   };
 
   if (!task.model_id) {
-    return (
-      <span
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-400 italic"
-        title="No intended model resolved yet. Dispatch the task to pin the model the Command Center will request."
-      >
-        🤖 no model
-      </span>
-    );
+    // CC-024 — nothing resolved yet is not worth a chip on the card face.
+    return null;
   }
 
   const label = task.model_label || task.model_id;
-
-  const tooltipParts: string[] = [];
-  tooltipParts.push('Intended model (CC-resolved; gateway runs the agent\'s configured model)');
-  tooltipParts.push(task.model_label ? `${task.model_label} (${task.model_id})` : task.model_id);
-  if (task.model_provider) tooltipParts.push(`Provider: ${task.model_provider}`);
-  if (typeof task.model_input_cost_per_million === 'number') {
-    tooltipParts.push(`Input: $${task.model_input_cost_per_million.toFixed(2)} / 1M tok`);
-  }
-  if (typeof task.model_output_cost_per_million === 'number') {
-    tooltipParts.push(`Output: $${task.model_output_cost_per_million.toFixed(2)} / 1M tok`);
-  }
-  const tooltip = tooltipParts.join('\n');
+  const tooltip = task.model_label ? `${task.model_label} (${task.model_id})` : task.model_id;
 
   return (
     <a

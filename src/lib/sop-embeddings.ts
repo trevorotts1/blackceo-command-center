@@ -74,6 +74,7 @@
 
 import { queryAll, queryOne, run, getDb } from '@/lib/db';
 import type { SOP } from '@/lib/sops';
+import { departmentGroupOf } from '@/lib/routing/departments.config';
 import { envReferenceName, hydrateEnvVarsFromOpenClaw } from '@/lib/studio/provider-discovery';
 
 // ---------------------------------------------------------------------------
@@ -290,6 +291,37 @@ export const EMBEDDING_DIMS: number = (() => {
     return OPENAI_DIMS;
   }
 })();
+
+// ---------------------------------------------------------------------------
+// R8-SYNC (WF-08) — ten-department grouping + layout-free row identity
+// ---------------------------------------------------------------------------
+
+/**
+ * The ten-department group for a stored `sops.department` identity.
+ *
+ * The consolidation moves a role from `departments/<specialty>/…` to
+ * `departments/<department>/<specialty>/…`, so the stored value may be either
+ * a specialty (`presentations`) or a department id (`creative-media`); both
+ * resolve to the same group. `null` means a client-created identity whose home
+ * department is not one of the ten — never guessed into a group (the same
+ * "custom is never force-filed" rule the workspace sync follows).
+ */
+export function sopDepartmentGroup(department: string | null | undefined): string | null {
+  const value = typeof department === 'string' ? department.trim() : '';
+  return value ? departmentGroupOf(value) : null;
+}
+
+/**
+ * The stable `sop_embeddings` row identifier: always the `sops.id`, verbatim —
+ * never a disk path, department, slug or group. The same SOP therefore keeps
+ * the same vector row across the old and migrated layouts, and the backfill
+ * can only ever update the row it already owns.
+ */
+export function sopEmbeddingRowKey(sop: { id: string }): string {
+  const id = typeof sop?.id === 'string' ? sop.id : '';
+  if (!id.trim()) throw new Error('sopEmbeddingRowKey: a non-empty sop id is required');
+  return id;
+}
 
 // ---------------------------------------------------------------------------
 // SOP embed-text construction
@@ -608,8 +640,66 @@ export async function fetchEmbeddings(texts: string[]): Promise<EmbeddingResult[
   return fetchEmbeddingsFor(resolveEmbeddingProvider(), texts);
 }
 
+// ---------------------------------------------------------------------------
+// D-04 — remember an embedding by provider + model + exact text (short-lived)
+// ---------------------------------------------------------------------------
+/**
+ * The procedure vote and the model pick's shortlist embed the SAME task text in
+ * one request today; remembering the first result avoids the second paid call.
+ * Keyed by provider + model + the exact text sent on the wire, so a vector from
+ * one embedding space (or prefix scheme) is never reused under another, and no
+ * embedded text changes — tuned thresholds do not move.
+ */
+const EMBED_MEMO_TTL_MS = 10 * 60_000;
+const EMBED_MEMO_MAX = 200;
+const _embedMemo = new Map<string, { at: number; embedding: EmbeddingVector }>();
+
+function embedMemoKey(provider: EmbeddingProvider, text: string): string {
+  return `${provider.name}\u0000${provider.model}\u0000${text}`;
+}
+
+/** Test seams: forget every remembered embedding / count them. */
+export function __resetEmbeddingMemo(): void { _embedMemo.clear(); }
+export function __embeddingMemoSize(): number { return _embedMemo.size; }
+
 /** fetchEmbeddings against an explicit provider (the Gemini fallback needs one that is not the box's primary). */
 export async function fetchEmbeddingsFor(provider: EmbeddingProvider, texts: string[]): Promise<EmbeddingResult[]> {
+  if (provider.name !== 'ollama' && (provider.name === 'none' || !provider.apiKey)) {
+    throw new Error('No embedding API key configured');
+  }
+  if (texts.length === 0) return [];
+
+  const now = Date.now();
+  const keys = texts.map((t) => embedMemoKey(provider, t));
+  const hit: (EmbeddingVector | null)[] = keys.map((k) => {
+    const e = _embedMemo.get(k);
+    if (!e) return null;
+    if (now - e.at > EMBED_MEMO_TTL_MS) { _embedMemo.delete(k); return null; }
+    return e.embedding;
+  });
+
+  const missIdx: number[] = [];
+  for (let i = 0; i < hit.length; i++) if (hit[i] === null) missIdx.push(i);
+  if (missIdx.length > 0) {
+    const fresh = await fetchEmbeddingsUncached(provider, missIdx.map((i) => texts[i]));
+    if (fresh.length !== missIdx.length) throw new Error('embedding provider returned the wrong number of vectors');
+    missIdx.forEach((i, j) => {
+      const embedding = Array.from(fresh[j].embedding);
+      _embedMemo.set(keys[i], { at: now, embedding });
+      while (_embedMemo.size > EMBED_MEMO_MAX) {
+        const oldest = _embedMemo.keys().next().value;
+        if (oldest === undefined) break;
+        _embedMemo.delete(oldest);
+      }
+      hit[i] = embedding;
+    });
+  }
+
+  return texts.map((_, i) => ({ index: i, embedding: hit[i]! }));
+}
+
+/** The provider call itself (no memo) — see fetchEmbeddingsFor for the cached entry point. */
+async function fetchEmbeddingsUncached(provider: EmbeddingProvider, texts: string[]): Promise<EmbeddingResult[]> {
   if (provider.name === 'ollama') {
     // JEV-502: keyless local Ollama — sequential, one text per call (same
     // wire + dim guard as fetchEmbedding), so department routing works too.
@@ -642,8 +732,8 @@ let _ollamaDownUntil = 0;
 const SECRETS_LOOKUP_EVERY_MS = 60_000;
 let _secretsLookupAt = 0;
 
-/** Test seam: forget that Ollama was down. */
-export function __resetEmbedFallback(): void { _ollamaDownUntil = 0; _secretsLookupAt = 0; }
+/** Test seam: forget that Ollama was down (D-04: and every remembered vector, so wire-call counts start cold). */
+export function __resetEmbedFallback(): void { _ollamaDownUntil = 0; _secretsLookupAt = 0; _embedMemo.clear(); }
 
 /**
  * The paid-Gemini fallback provider: the box's own Google key (GOOGLE_API_KEY /

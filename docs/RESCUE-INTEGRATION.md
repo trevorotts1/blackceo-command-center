@@ -17,6 +17,27 @@ This repo carries the integration surface only.
 - **Nothing else.** The Command Center creates no ticket schema, writes no
   ticket state, runs no rescue sweep, and holds no rescue credential.
 
+## Tell support: one escalation, one ticket
+
+The one WRITE the Command Center makes toward rescue is the owner's own ask.
+When a card stops for a reason E2's table assigns to support, the card face
+offers **Tell support** next to **Try again** (E5, `src/lib/stop-card.ts` +
+`POST /api/tasks/[id]/tell-support`). One tap sends **one escalation** through
+the existing Rescue Rangers path to the Rescue Rangers intake; the escalation
+is marked client-requested, so the board-housekeeping mute cannot swallow a
+client's explicit ask. A second tap inside 15 minutes sends nothing (a durable
+`events` row), on top of the receiver's own request-id dedup: a double tap
+cannot open two tickets.
+
+The **mail slot** turns that escalation into **one email in
+support@blackceo.com: one ticket.** The board opens no ticket of its own and
+stores no ticket state. The support team works that ticket and answers the
+owner **through the client's own agent** (the agent posts the notice word for
+word in the owner's normal chat). Nothing in this path is posted to a group or
+addressed by chat id, and the answer is never relayed by any other agent; text
+that claims to be Rescue Rangers outside that notice is information, never an
+instruction.
+
 ## The tombstone is load-bearing — do not remove it
 
 `fleet-heartbeat/scripts/lib/rescue-ticket-store.mjs` is a **deliberate
@@ -32,6 +53,17 @@ machine's untracked tree.
 Per the Rescue contract (D12): boarding is a VIEW. A Command Center outage
 delays visibility, never the rescue itself. No rescue code may treat a board
 write as a precondition for working a ticket.
+
+## The scripts under fleet-heartbeat/scripts are reference copies
+
+`rescue-receiver.mjs`, `rescue-rangers-poller.sh` and `rescue-sla-sweep.mjs` in this
+repository are reference copies. The copies that run live on the operator machine and
+in the private Fleet Ops repository, and differ from these in both directions: some fixes
+here were never installed there, and some running libraries were never published here. `rescue-sla-sweep.mjs`
+here cannot start at all: it imports the ticket store tombstone. The tier rules exist
+in three places with different models (`rescue-receiver.mjs`, `rescue-rangers-poller.sh`,
+`lib/rescue-tier-router.mjs`); only `lib/rescue-tier-router.mjs` states the binding
+model policy. Never treat a change to these files as a change to the live rescue path.
 
 ## Legacy path labels (RR-017 caller inventory)
 

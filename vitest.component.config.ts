@@ -12,6 +12,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./tests/setup/jsdom-storage.ts'],
     include: [
+      'tests/component/callmode-fish-voice.test.tsx',
       'tests/unit/audience-answered-no-ask-chip.test.tsx',
       'tests/unit/u55-company-health-render.test.tsx',
       // A-U5 acceptance (b) — PersonaScopeChips real render proof.
@@ -24,6 +25,8 @@ export default defineConfig({
       'tests/unit/u42-task-detail-modal-populated.test.tsx',
       // U47 acceptance (a)/(b)/(c)/(e) — HealthIndicator real render proof.
       'tests/unit/u47-health-indicator.test.tsx',
+      // Owner approvals inbox: the "N approvals waiting" badge (dashboard home + Header).
+      'tests/unit/approvals-badge.test.tsx',
       // U104 acceptance (a)/(b)/(c) — engine-mirrored card honesty real render proof.
       'tests/unit/u104-engine-card-honesty.test.tsx',
       // U49/U61 (H+L.7) — Prove action outcome (pass/fail/fail-closed) real
@@ -180,6 +183,24 @@ export default defineConfig({
       // review fields reach the screen — risks/alternatives + recommended
       // modifications sections, review-type badge, honest empty states.
       'tests/unit/cc-da-review-fields.test.tsx',
+      // BU-16 — a review-screen inline edit replaces that question's answer
+      // ({questionId, answer}: no "Updated on" note, no verbatim prompt), a row
+      // with no question id stays read-only, and the trigger follows the gate's
+      // still-open list; real render proof.
+      'tests/component/review-edit-replaces.test.tsx',
+      // The conversation screen keeps its typing box on screen before the
+      // first question lands; real render proof.
+      'tests/component/conversation-pane-input.test.tsx',
+      // WF-126 (BU-106) — a declined department on a standard-first box reads
+      // "Will be removed" with a "Keep" control; an undecided one reads
+      // "In your workforce" with "Remove"; real render proof.
+      'tests/component/dept-card-standard-ready.test.tsx',
+      // WF-012 (BU-04) — a failed progress read keeps the owner's screen and
+      // shows the reconnecting line; only a 401/403 keeps "Check your access".
+      'tests/component/interview-soft-error.test.tsx',
+      // BU-25 — a 503 box_unreachable shows the spec sentence in place of the
+      // reconnect hint; any other 503 keeps the reconnect line.
+      'tests/component/interview-client-box-unreachable.test.tsx',
     ],
     env: { NODE_ENV: 'test' },
     testTimeout: 15000,

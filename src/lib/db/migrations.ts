@@ -16,6 +16,7 @@ import path from 'path';
 import os from 'os';
 import { seedStarterSOPs } from '../sops-seed';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '../routing/canonical-slug';
+import { departmentGroupForWorkspaceRow, departmentGroupOf } from '../routing/departments.config';
 import {
   safeReaddirNames,
   safeReadFileUtf8,
@@ -31,6 +32,7 @@ import { BLOCKED_ASK_TRIGGER_SQL } from '../blocked-ask';
 import { councilMigration } from '../council/persistence/council-migration';
 import { CAPABILITY_SNAPSHOT_SCHEMA_SQL } from '../council/persistence/capability-snapshot-schema';
 import { applyLaunchStorageContract } from '../launch-schema';
+import { applyLaunchDomainContract } from '../launch-domain-schema';
 import {
   dedupeCanonicalWorkspaces,
   reapDuplicateOpenAuthoringTasks,
@@ -8628,6 +8630,446 @@ export const migrations: Migration[] = [
           BEGIN SELECT RAISE(ABORT, 'launch_approvals rows are immutable except revoke'); END;
       `);
       console.log('[Migration 177] launch_approvals ready');
+    },
+  },
+
+  {
+    id: '178',
+    name: 'launch_governed_domain',
+    up: (db) => {
+      // F23.1/F23.2/F23.5/F23.10/F23.14. The governed launch domain's storage:
+      // immutable run identity, task bindings, evidence invalidations, the
+      // durable delivery outbox and the versioned stage vocabulary. Applied by
+      // the ONE exported body in src/lib/launch-domain-schema.ts so this
+      // migration and the runtime bootstrap can never drift. Additive and
+      // idempotent (IF NOT EXISTS), so an older populated database upgrades in
+      // place without touching a row.
+      console.log('[Migration 178] Adding governed launch domain tables...');
+      applyLaunchDomainContract(db);
+      console.log('[Migration 178] governed launch domain ready');
+    },
+  },
+
+  {
+    id: '179',
+    name: 'approval_requests_inbox',
+    up: (db) => {
+      // Owner approvals inbox: approval_requests holds what the agent asks the
+      // owner to approve (it can create and read these, never decide them).
+      // launch_approvals is NOT altered: the Convert and Flow binding rides in
+      // its immutable `scope` JSON (src/lib/approval-requests.ts). Additive and
+      // idempotent: re-running changes nothing.
+      console.log('[Migration 179] Adding approval_requests...');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS approval_requests (
+          request_id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('automation_write','publish')),
+          location_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          object_key TEXT NOT NULL,
+          plan_sha256 TEXT NOT NULL,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          preview_json TEXT NOT NULL DEFAULT '{}',
+          requested_by TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','changes_requested')),
+          expires_at TEXT NOT NULL,
+          valid_until TEXT,
+          created_at TEXT NOT NULL,
+          decided_at TEXT,
+          decided_by TEXT,
+          decision_note TEXT,
+          approval_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(tenant_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
+      `);
+      console.log('[Migration 179] approval_requests ready');
+    },
+  },
+
+  {
+    id: '180',
+    name: 'owner_questions',
+    up: (db) => {
+      // Every question the Command Center asks the client: the question, the
+      // plain-English recommendation, the one push to the client's chat, and
+      // the answer (from the board or from chat). Additive and idempotent.
+      console.log('[Migration 180] Adding owner_questions...');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS owner_questions (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('audience','owner_block')),
+          short_code TEXT NOT NULL UNIQUE,
+          question TEXT NOT NULL,
+          recommendation TEXT NOT NULL,
+          recommended_value TEXT,
+          asked_at TEXT NOT NULL,
+          pushed_at TEXT,
+          push_delivery TEXT,
+          last_reminded_at TEXT,
+          reminder_count INTEGER NOT NULL DEFAULT 0,
+          answered_at TEXT,
+          answer TEXT,
+          answer_source TEXT CHECK (answer_source IN ('board','chat') OR answer_source IS NULL),
+          source_message_ref TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_questions_open_unique
+          ON owner_questions(task_id, kind) WHERE answered_at IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_task ON owner_questions(task_id);
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_ref ON owner_questions(source_message_ref);
+      `);
+      console.log('[Migration 180] owner_questions ready');
+    },
+  },
+
+  {
+    id: '181',
+    name: 'approval_requests_paid_asset_budget',
+    up: (db) => {
+      // The owner approvals inbox learns the money kind: a paid_asset_budget
+      // request carries the cap the owner is approving (cap_minor + currency),
+      // and approving it mints a launch approval carrying that same cap.
+      // SQLite cannot widen a CHECK in place, so the table is rebuilt only when
+      // the kind is not yet allowed. Every row and column already present is
+      // copied, so a box that grew extra columns locally keeps them.
+      console.log('[Migration 181] approval_requests: paid_asset_budget...');
+      const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql: string } | undefined;
+      if (!table) throw new Error('[Migration 181] approval_requests missing; migration 179 must run first');
+      const cols = (db.prepare('PRAGMA table_info(approval_requests)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('cap_minor')) db.exec('ALTER TABLE approval_requests ADD COLUMN cap_minor INTEGER');
+      if (!cols.includes('currency')) db.exec('ALTER TABLE approval_requests ADD COLUMN currency TEXT');
+      if (!table.sql.includes("'paid_asset_budget'")) {
+        // Copy out and back, never ALTER ... RENAME: a rename makes SQLite
+        // re-check every trigger in the schema, so one stale unrelated trigger
+        // would fail the whole boot (same reason migration 147 copies).
+        const all = (db.prepare('PRAGMA table_info(approval_requests)').all() as { name: string }[]).map((c) => c.name);
+        const list = all.map((c) => `"${c}"`).join(', ');
+        const current = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql: string }).sql;
+        // Match the kind CHECK whatever spacing or quoting the box stored it with.
+        const widened = current.replace(
+          /(kind\s+IN\s*\(\s*'automation_write'\s*,\s*'publish')(\s*\))/i,
+          "$1,'paid_asset_budget'$2",
+        );
+        if (!widened.includes("'paid_asset_budget'")) throw new Error('[Migration 181] could not locate the approval_requests kind CHECK');
+        // Indexes and triggers a box added itself are recreated after the rebuild.
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = 'approval_requests' AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all() as { sql: string }[]).map((r) => r.sql);
+        const SCRATCH = 'approval_requests_scratch181';
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count('approval_requests');
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${list} FROM approval_requests`);
+        if (count(SCRATCH) !== before) throw new Error('[Migration 181] approval_requests copy lost rows; original kept');
+        // A child table that deletes with its parent would lose rows at the
+        // drop (deferring only postpones the check), so refuse loudly instead;
+        // nothing references approval_requests today.
+        const children = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+          .filter((t) => (db.prepare(`PRAGMA foreign_key_list("${t.name}")`).all() as { table: string; on_delete: string }[])
+            .some((fk) => fk.table === 'approval_requests' && /CASCADE|SET NULL|SET DEFAULT/i.test(fk.on_delete)))
+          .map((t) => t.name);
+        if (children.length) throw new Error(`[Migration 181] ${children.join(', ')} would lose rows when approval_requests is rebuilt; migrate them first`);
+        // A plain child pointing here must not block the drop: the same rows come
+        // back under the same keys before the transaction commits.
+        db.pragma('defer_foreign_keys = ON');
+        db.exec('DROP TABLE approval_requests');
+        db.exec(widened);
+        db.exec(`INSERT INTO approval_requests (${list}) SELECT ${list} FROM ${SCRATCH}`);
+        if (count('approval_requests') !== before) throw new Error('[Migration 181] approval_requests restore lost rows');
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(tenant_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
+      `);
+      console.log('[Migration 181] approval_requests paid_asset_budget ready');
+    },
+  },
+  {
+    id: '182',
+    name: 'workspace_department_group',
+    up: (db) => {
+      // WF-08 (FABLE-PLAN § WF-08, SUP-1796407943): the board groups team rows
+      // under the ten real departments. Additive only — the column is added when
+      // absent and every row that resolves to a department is stamped. A row that
+      // resolves to none (a client-created team) stays NULL: the `custom` rule
+      // forbids force-filing it into General Task or anywhere else.
+      console.log('[Migration 182] workspaces.department_group...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        db.exec('ALTER TABLE workspaces ADD COLUMN department_group TEXT');
+      }
+
+      const rows = db.prepare('SELECT id, slug, name FROM workspaces').all() as {
+        id: string;
+        slug: string | null;
+        name: string | null;
+      }[];
+      // Only fill an EMPTY value: a group an operator set is never rewritten on
+      // the next boot, and a re-run of this migration is a true no-op.
+      const stamp = db.prepare(
+        "UPDATE workspaces SET department_group = ? WHERE id = ? AND (department_group IS NULL OR department_group = '')",
+      );
+      let stamped = 0;
+      for (const row of rows) {
+        // slug is the board identifier; id carries the floor row's specialty
+        // (e.g. 'master-orchestrator') and a UUID id resolves to null harmlessly.
+        // A row whose own id/slug is one of the ten department ids is a group
+        // container, not a member — the shared helper skips it (F-22).
+        const group = departmentGroupForWorkspaceRow(row);
+        if (!group) continue;
+        stamped += stamp.run(group, row.id).changes;
+      }
+
+      db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_department_group ON workspaces(department_group)');
+      console.log(`[Migration 182] workspaces.department_group ready (stamped=${stamped}/${rows.length})`);
+    },
+  },
+  {
+    id: '183',
+    name: 'workspace_department_group_restamp',
+    up: (db) => {
+      // F-22 (I-36): 182 shipped a registry whose department ids did not resolve
+      // to themselves and whose alias map disagreed with `departmentOf`, so a
+      // `ceo` row resolved to NULL and stayed unstamped, and the sync script
+      // rewrote operator-set values. 182 also never re-ran (its applied-state
+      // is keyed on the id), so those rows were stranded.
+      //
+      // This migration re-stamps ONLY rows still NULL/empty. A non-null value is
+      // never touched — an operator's choice outranks the registry, and a second
+      // boot is a true no-op.
+      console.log('[Migration 183] workspaces.department_group re-stamp...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        db.exec('ALTER TABLE workspaces ADD COLUMN department_group TEXT');
+      }
+
+      const rows = db
+        .prepare("SELECT id, slug, name FROM workspaces WHERE department_group IS NULL OR department_group = ''")
+        .all() as { id: string; slug: string | null; name: string | null }[];
+      const stamp = db.prepare(
+        "UPDATE workspaces SET department_group = ? WHERE id = ? AND (department_group IS NULL OR department_group = '')",
+      );
+      let stamped = 0;
+      for (const row of rows) {
+        // A row whose own id/slug is one of the ten department ids is a group
+        // container, not a member — `departmentGroupForWorkspaceRow` skips it.
+        const group = departmentGroupForWorkspaceRow(row);
+        if (!group) continue;
+        stamped += stamp.run(group, row.id).changes;
+      }
+
+      db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_department_group ON workspaces(department_group)');
+      console.log(`[Migration 183] workspaces.department_group re-stamp done (stamped=${stamped}/${rows.length})`);
+    },
+  },
+  {
+    id: '184',
+    name: 'approval_kinds_helper_nine',
+    up: (db) => {
+      // F2 (Skill 75 cause 2): the onboarding helper (shared-utils/owner_approval/
+      // owner_approval.py KINDS) mints nine approval kinds; Command Center could
+      // store only three on approval_requests and six on launch_approvals, so six
+      // kinds were refused at the table. This teaches both kind CHECKs the same
+      // nine. Same copy-out/copy-back as 181: SQLite cannot widen a CHECK in
+      // place, so the table is rebuilt only when a kind is still missing; every
+      // row, extra local column, index and trigger is kept. Idempotent.
+      console.log('[Migration 184] approval kinds: helper nine...');
+      const KINDS = [
+        'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
+        'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
+      ];
+      const missingKinds = (sql: string) => KINDS.filter((k) => !sql.includes(`'${k}'`));
+      const widen = (table: string) => {
+        const current = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined)?.sql;
+        if (!current) throw new Error(`[Migration 184] ${table} missing; its creating migration must run first`);
+        const missing = missingKinds(current);
+        if (!missing.length) return;
+        // Match the kind CHECK whatever spacing or quoting the box stored it with.
+        const widened = current.replace(
+          /(kind\s+IN\s*\([^)]*?)(\s*\))/i,
+          (_m, list: string, close: string) => `${list}${missing.map((k) => `,'${k}'`).join('')}${close}`,
+        );
+        if (missing.some((k) => !widened.includes(`'${k}'`))) throw new Error(`[Migration 184] could not locate the ${table} kind CHECK`);
+        const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => `"${c.name}"`).join(', ');
+        // Indexes and triggers a box added itself (or the launch_approvals
+        // no-delete / revoke-only guards) are recreated after the rebuild.
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all(table) as { sql: string }[]).map((r) => r.sql);
+        // A child table that deletes with its parent would lose rows at the
+        // drop (deferring only postpones the check), so refuse loudly instead.
+        const children = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+          .filter((t) => (db.prepare(`PRAGMA foreign_key_list("${t.name}")`).all() as { table: string; on_delete: string }[])
+            .some((fk) => fk.table === table && /CASCADE|SET NULL|SET DEFAULT/i.test(fk.on_delete)))
+          .map((t) => t.name);
+        if (children.length) throw new Error(`[Migration 184] ${children.join(', ')} would lose rows when ${table} is rebuilt; migrate them first`);
+        const SCRATCH = `${table}_scratch184`;
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count(table);
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${cols} FROM ${table}`);
+        if (count(SCRATCH) !== before) throw new Error(`[Migration 184] ${table} copy lost rows; original kept`);
+        db.pragma('defer_foreign_keys = ON');
+        // DROP TABLE removes the table's own triggers before its implicit
+        // delete, so the no-delete guard does not fire; `extras` recreates it.
+        db.exec(`DROP TABLE ${table}`);
+        db.exec(widened);
+        db.exec(`INSERT INTO ${table} (${cols}) SELECT ${cols} FROM ${SCRATCH}`);
+        if (count(table) !== before) throw new Error(`[Migration 184] ${table} restore lost rows`);
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      };
+      widen('approval_requests');
+      widen('launch_approvals');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(tenant_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
+        CREATE INDEX IF NOT EXISTS idx_launch_approvals_plan ON launch_approvals(tenant_id, plan_hash);
+      `);
+      console.log('[Migration 184] approval kinds helper nine ready');
+    },
+  },
+  {
+    id: '185',
+    name: 'backfill_ad_campaign_source',
+    up: (db) => {
+      // F9 (report 2.4 G): ad-campaign cards used to be inserted with no
+      // `tasks.source`, so the board advancers treated each stage card as
+      // ordinary queued work and dispatched it beside the live run. New cards
+      // are stamped 'ad-campaign' at create (ad-campaigns.ts); this backfill
+      // stamps the cards that already exist, identified by the provenance
+      // block every ad card carries as its first description line. Additive
+      // and idempotent: only NULL sources that match are touched, updated_at
+      // is left alone (a stamp must not wake a sweep), and a second run is a
+      // no-op.
+      console.log('[Migration 185] backfill tasks.source for ad-campaign cards...');
+      const cols = (db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('source')) {
+        console.log('[Migration 185] tasks.source absent (pre-089) — nothing to stamp');
+        return;
+      }
+      const res = db
+        .prepare(
+          `UPDATE tasks SET source = 'ad-campaign'
+            WHERE source IS NULL AND description LIKE '[fb-ad-run] stage=%'`,
+        )
+        .run();
+      console.log(`[Migration 185] stamped ${res.changes} ad-campaign card(s)`);
+    },
+  },
+  {
+    id: '186',
+    name: 'general_department_restamp',
+    up: (db) => {
+      // CORE-03 (DEC6 plan section 11): General is the eleventh department.
+      // Before it existed, a General Task workspace row was stamped
+      // department_group = 'operations-delivery' (migration 182/183). The
+      // vendored group map now homes `general-task` under `general`, so those
+      // stamped rows are stale — and 183 never re-runs (its applied-state is
+      // keyed on the id). This restamps ONLY rows the map now homes in
+      // `general`; every other value is left alone, and a second run is a
+      // true no-op. The row's id, slug, folder and head agent never move.
+      console.log('[Migration 186] General Task department_group re-stamp...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('department_group')) {
+        console.log('[Migration 186] workspaces.department_group absent — nothing to restamp');
+        return;
+      }
+
+      // The one identity that moved. `departmentGroupOf` cannot be imported
+      // here (migrations run before routing is loaded, and the resolver reads
+      // the same vendored file this migration is about), so the move is
+      // stated once, narrowly: a General Task identity and its old home.
+      const rows = db
+        .prepare(
+          `SELECT id, slug, name FROM workspaces
+            WHERE department_group = 'operations-delivery'
+              AND (lower(id) IN ('general-task', 'dept-general-task', 'general')
+                OR lower(slug) IN ('general-task', 'dept-general-task', 'general')
+                OR lower(name) IN ('general task', 'general'))`,
+        )
+        .all() as { id: string; slug: string | null; name: string | null }[];
+      const restamp = db.prepare("UPDATE workspaces SET department_group = 'general' WHERE id = ?");
+      let stamped = 0;
+      for (const row of rows) stamped += restamp.run(row.id).changes;
+
+      // The housekeeping bucket seed.ts names "General" is not a department —
+      // it now sits beside a real one, so a client reading the board would see
+      // two "General" columns. Rename the display name only, and only while it
+      // is still the shipped default; the id and every other column stay.
+      const renamed = db
+        .prepare(
+          `UPDATE workspaces SET name = 'Unsorted'
+            WHERE id = 'default' AND lower(slug) = 'default' AND name = 'General'`,
+        )
+        .run().changes;
+
+      console.log(`[Migration 186] restamped ${stamped}/${rows.length} General Task row(s); renamed default bucket=${renamed}`);
+    },
+  },
+  {
+    id: '187',
+    name: 'owner_questions_social_kinds',
+    up: (db) => {
+      // E10: the social planner asks the client too. Two new question kinds —
+      // a failed connection (account_reconnect) and a parked campaign post
+      // (campaign_approval) — plus the target each one points at (the account
+      // or the campaign). SQLite cannot widen a CHECK in place, so the table is
+      // rebuilt only when the kinds are not yet allowed; every row and column
+      // already present is copied, so no question is ever lost.
+      console.log('[Migration 187] owner_questions social kinds...');
+      const table = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'")
+        .get() as { sql: string } | undefined;
+      if (!table) {
+        console.log('[Migration 187] owner_questions absent; 180 provisions it — nothing to widen');
+        return;
+      }
+      const cols = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('company_id')) db.exec('ALTER TABLE owner_questions ADD COLUMN company_id TEXT');
+      if (!cols.includes('target_ref')) db.exec('ALTER TABLE owner_questions ADD COLUMN target_ref TEXT');
+      if (!table.sql.includes("'account_reconnect'")) {
+        const all = (db.prepare('PRAGMA table_info(owner_questions)').all() as { name: string }[]).map((c) => c.name);
+        const list = all.map((c) => `"${c}"`).join(', ');
+        // Re-read the DDL AFTER the ALTERs above: sqlite_master rewrites the
+        // stored CREATE statement when a column is added, and rebuilding from
+        // the pre-ALTER text would drop company_id/target_ref and fail the
+        // INSERT below ("no column named company_id").
+        const freshSql = (
+          db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_questions'").get() as { sql: string }
+        ).sql;
+        const widened = freshSql.replace(
+          /(kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*kind\s+IN\s*\(\s*'audience'\s*,\s*'owner_block')(\s*\))/i,
+          "$1,'account_reconnect','campaign_approval'$2",
+        );
+        if (!widened.includes("'account_reconnect'")) throw new Error('[Migration 187] could not locate the owner_questions kind CHECK');
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = 'owner_questions' AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all() as { sql: string }[]).map((r) => r.sql);
+        const SCRATCH = 'owner_questions_scratch187';
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count('owner_questions');
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${list} FROM owner_questions`);
+        if (count(SCRATCH) !== before) throw new Error('[Migration 187] owner_questions copy lost rows; original kept');
+        db.pragma('defer_foreign_keys = ON');
+        db.exec('DROP TABLE owner_questions');
+        db.exec(widened);
+        db.exec(`INSERT INTO owner_questions (${list}) SELECT ${list} FROM ${SCRATCH}`);
+        if (count('owner_questions') !== before) throw new Error('[Migration 187] owner_questions restore lost rows');
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_company ON owner_questions(company_id);
+        CREATE INDEX IF NOT EXISTS idx_owner_questions_target ON owner_questions(target_ref);
+      `);
+      console.log('[Migration 187] owner_questions social kinds ready');
     },
   },
 ];

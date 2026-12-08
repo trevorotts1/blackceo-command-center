@@ -2,6 +2,7 @@ name: Council mobile and accessibility layout
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/components/council/CouncilRoom.tsx"
       - "src/components/council/council-room.css"
@@ -16,8 +17,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   mobile-contract:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +38,8 @@ jobs:
           node --import tsx --test tests/unit/council-mobile-layout-contract.test.ts tests/unit/council-room-logic.test.ts
           npx vitest run --config vitest.component.config.ts tests/unit/council-room-render.test.tsx
       - name: Install browser for real layout regression
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/playwright-install
+        with:
+          browsers: "chromium"
       - name: Verify Council browser geometry
         run: node tests/browser/council-frame-geometry.mjs

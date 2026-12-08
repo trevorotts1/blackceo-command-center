@@ -4,11 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   check-version-drift:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Verify all 5 CC version locations agree
     runs-on: ubuntu-24.04
     steps:
@@ -27,7 +33,7 @@ jobs:
           V_PKG=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
           V_LOCK=$(python3 -c "import json; print(json.load(open('package-lock.json'))['version'])")
           V_LOCK_PKG=$(python3 -c "import json; print(json.load(open('package-lock.json'))['packages'][''].get('version','MISSING'))")
-          V_CL=$(grep -oE '## \[v[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | head -1 | sed -E 's/## \[(v[0-9]+\.[0-9]+\.[0-9]+)\]/\1/')
+          V_CL=$(grep -m1 -oE '## \[v[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | sed -E 's/## \[(v[0-9]+\.[0-9]+\.[0-9]+)\]/\1/')
 
           norm() { echo "${1#v}"; }
           N_ROOT=$(norm "$V_ROOT")
@@ -98,6 +104,16 @@ jobs:
         shell: bash
         run: bash tests/unit/version-consistency-tag-wait.test.sh
 
+      # Proves the auto-bump/tag path (scripts/auto-bump-if-shipped-changed.sh,
+      # run by auto-bump-tag-on-merge.yml) bumps AND tags a shipped landing,
+      # leaves a docs-only one alone, and does not loop on its own bump commit
+      # (the state a failed tag push leaves). Without this, the workflow's two
+      # failure modes -- a silently untagged main, and a patch tag per
+      # check-in forever -- are both unobserved paths.
+      - name: Self-test the auto-bump/tag path (+ loop mutation proof)
+        shell: bash
+        run: bash tests/unit/auto-bump-if-shipped-changed.test.sh
+
       # A dropped push event is not hypothetical here: the v7.6.22 merge
       # (3737ed4) produced zero workflow runs while its predecessor produced
       # nine, and with no workflow_dispatch anywhere in .github/workflows there
@@ -109,6 +125,9 @@ jobs:
         run: bash tests/unit/workflows-manually-runnable.test.sh
 
       - name: Verify annotated tag exists for current version
+        # Tag is minted by auto-tag-on-merge.yml, which runs on main pushes only; on
+        # batch/** pushes the tag can never appear, so this stays main-scoped for push.
+        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
@@ -149,7 +168,7 @@ jobs:
             fi
             ty=$(git cat-file -t "refs/tags/$t" 2>/dev/null || echo unknown)
             c=$(git rev-parse "$t^{commit}" 2>/dev/null || echo "-")
-            cv=$(git show "$c:version" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
+            cv=$(git show "$c:version" 2>/dev/null | sed -n 1p | tr -d '[:space:]' || true)
             echo "$ty $c ${cv:--}"
           }
 
@@ -224,7 +243,7 @@ jobs:
             # code lands on main. Existing releases remain subject to every tag
             # assertion below; only a strictly newer, unpublished PR version waits.
             if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
-              BASE_VERSION=$(git show origin/main:version | head -1 | tr -d '[:space:]')
+              BASE_VERSION=$(git show origin/main:version | sed -n 1p | tr -d '[:space:]')
               if python3 - "$V_ROOT" "$BASE_VERSION" <<'PENDING_TAG'
           import re, sys
           def version(value):
@@ -290,7 +309,7 @@ jobs:
             echo "❌ Tag $V_ROOT resolves to commit $TAG_COMMIT, which has no /version file at all."
             exit 1
           fi
-          TAG_COMMIT_VERSION=$(echo "$TAG_COMMIT_VERSION_RAW" | head -1 | tr -d '[:space:]')
+          TAG_COMMIT_VERSION=$(echo "$TAG_COMMIT_VERSION_RAW" | sed -n 1p | tr -d '[:space:]')
           N_ROOT_FOR_TAG="${V_ROOT#v}"
           N_TAG_COMMIT_VERSION="${TAG_COMMIT_VERSION#v}"
           if [ "$N_ROOT_FOR_TAG" != "$N_TAG_COMMIT_VERSION" ]; then

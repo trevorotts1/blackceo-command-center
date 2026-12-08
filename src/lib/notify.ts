@@ -737,6 +737,30 @@ export function __resetNotifyThrottleForTests(): void {
 }
 
 /**
+ * Why an `openclaw message send` child failed, in words. Node's bare
+ * "Command failed: openclaw message send ..." hides the three very different
+ * causes: our own timeout killing a slow CLI (killed + SIGTERM, no stderr),
+ * the CLI missing (ENOENT), and the CLI exiting non-zero (exit code + stderr).
+ * Never includes the message text or chat id.
+ */
+export function describeSendFailure(
+  err: { message: string; killed?: boolean; signal?: string | null; code?: string | number | null },
+  stderr?: string | Buffer,
+  timeoutMs: number = OWNER_SEND_TIMEOUT_MS,
+  redact?: string,
+): string {
+  let raw = String(stderr ?? '');
+  if (redact) raw = raw.split(redact).join('[message]');
+  const tail = raw.trim().split('\n').slice(-2).join(' | ').slice(0, 300);
+  if (err.killed || err.signal) {
+    return `timeout: the openclaw CLI did not finish within ${timeoutMs}ms and was killed (${err.signal ?? 'signal'}); the gateway is likely busy${tail ? `; stderr: ${tail}` : ''}`;
+  }
+  if (err.code === 'ENOENT') return 'the openclaw CLI was not found on PATH';
+  if (typeof err.code === 'number') return `the openclaw CLI exited with code ${err.code}${tail ? `; stderr: ${tail}` : ''}`;
+  return `${err.message}${tail ? `; stderr: ${tail}` : ''}`;
+}
+
+/**
  * Send a Telegram message to a specific chat via `openclaw message send`.
  *
  * MSG-01: this is FIRE-AND-FORGET. The send is dispatched with async
@@ -783,12 +807,12 @@ export function notifyTelegram(opts: {
       opts.message,
     ],
     { timeout: OWNER_SEND_TIMEOUT_MS },
-    (err) => {
+    (err, _stdout, stderr) => {
       if (err) {
         console.error(
           '[notify] Telegram send failed (chatId=%s): %s',
           opts.chatId,
-          err.message,
+          describeSendFailure(err, stderr, OWNER_SEND_TIMEOUT_MS, opts.message),
         );
       }
     },
@@ -977,7 +1001,7 @@ export async function notifyOwnerPrivate(opts: {
   expectedChatId: string;
   message: string;
 }): Promise<{ status: 'accepted'; messageId: string } | { status: 'uncertain' | 'not-dispatched' }> {
-  if (ownerSendsSuppressed() || process.env.MC_COMPANY_ID !== opts.companyId ||
+  if (ownerSendsSuppressed() || ownerSendsHeld() || process.env.MC_COMPANY_ID !== opts.companyId ||
       !opts.expectedChatId || resolveOwnerChatId() !== opts.expectedChatId) {
     return { status: 'not-dispatched' };
   }
@@ -987,6 +1011,8 @@ export async function notifyOwnerPrivate(opts: {
         '--target', opts.expectedChatId, '--message', opts.message, '--json'],
       { timeout: Math.min(OWNER_SEND_TIMEOUT_MS, 120_000), maxBuffer: 1024 * 1024 },
       (error, stdout) => {
+        // Deliberately NO logging here: the message is a private sign-in link and
+        // the CLI echoes it on stderr. The caller records the uncertain receipt.
         if (error) { resolve({ status: 'uncertain' }); return; }
         try {
           const payload = JSON.parse(stdout);
@@ -1079,6 +1105,10 @@ export function notifyOwner(message: string): boolean {
     escalateUndeliverableOwner('no owner chat resolvable', message);
     // Still `false`: callers that DO check (e.g. interview/send-link) must keep
     // reporting "owner not reachable" to the user. The escalation is additive.
+    return false;
+  }
+  if (ownerSendsHeld()) {
+    appendNotificationLog({ ts: new Date().toISOString(), kind: 'owner_send_held', message });
     return false;
   }
   const dispatched = notifyTelegram({ chatId, message });
@@ -1265,6 +1295,11 @@ export function notifySystem(
     // propagate-rescue-webhook.sh) and is never logged or hardcoded. When it is unset the
     // POST still fires (best-effort contract) and the receiver rejects it fail-closed.
     const rescueSecret = process.env.RESCUE_RANGERS_WEBHOOK_SECRET || '';
+    // RRX-017: one identifier per alert per 15-minute window, so a retry or a
+    // second process sending the same alert cannot open a second ticket.
+    const requestId = `cc-${createHash('sha1')
+      .update(`${identity.boxId} ${meta?.agent ?? ''} ${message} ${Math.floor(Date.now() / DEDUP_TTL_MS)}`)
+      .digest('hex')}`;
     void fetch(webhookUrl, {
       method: 'POST',
       headers: {
@@ -1273,6 +1308,7 @@ export function notifySystem(
       },
       body: JSON.stringify({
         action: meta?.action ?? 'escalate',
+        request_id: requestId,
         // `agent` is kept for backward compatibility with the existing receiver;
         // `agentName` is the canonical field name in the fleet payload schema.
         agent: meta?.agent ?? 'command-center',
@@ -1281,14 +1317,23 @@ export function notifySystem(
         boxName: identity.boxName,
         boxType: identity.boxType,
         boxId: identity.boxId,
+        person: 'operator',
+        openclawVersion: 'n/a',
+        problem: message,
+        alreadyTried: 'n/a (automated Command Center alert)',
+        returnTo: 'none',
         message,
       }),
-    }).catch((err) => {
-      console.warn(
-        '[notify] notifySystem: Rescue Rangers POST failed: %s',
-        (err as Error).message,
-      );
-    });
+    })
+      .then((res) => {
+        // RRX-017: a refused alert leaves a durable record. It used to vanish.
+        if (!res.ok) {
+          recordUndeliverable('rescue_rangers_post_refused', `HTTP ${res.status}: ${message}`);
+        }
+      })
+      .catch((err) => {
+        recordUndeliverable('rescue_rangers_post_failed', `${(err as Error).message}: ${message}`);
+      });
     dispatched = true;
   }
 

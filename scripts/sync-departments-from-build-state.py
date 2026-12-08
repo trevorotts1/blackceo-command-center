@@ -339,6 +339,8 @@ def merge_config(config_path, departments):
             target["emoji"] = dept.get("emoji", target.get("emoji", ""))
             if "headTitle" in dept:
                 target["headTitle"] = dept["headTitle"]
+            if "department_group" in dept:
+                target["department_group"] = dept["department_group"]
             updated += 1
         else:
             entry = {
@@ -348,6 +350,8 @@ def merge_config(config_path, departments):
             }
             if "headTitle" in dept:
                 entry["headTitle"] = dept["headTitle"]
+            if "department_group" in dept:
+                entry["department_group"] = dept["department_group"]
             existing.append(entry)
             existing_by_id[dept_id] = entry
             added += 1
@@ -360,7 +364,119 @@ def merge_config(config_path, departments):
           f"kept={kept} total={len(existing)} -> {config_path}")
 
 
-# Reserved system/infrastructure workspaces
+# ---------------------------------------------------------------------------
+# WF-08 — the ten real departments (FABLE-PLAN § WF-08 / master document § 2).
+#
+# DERIVED, never hand-copied: the registry is read from the vendored
+# src/lib/routing/department-groups.json, the same file the TypeScript
+# resolvers read, so this script cannot drift from the app. F-22 (I-36): the
+# hand-kept copy had already drifted — it carried no alias map, so `ceo` and
+# `video-production` resolved to nothing and their rows stayed unstamped.
+#
+# The one reader of this table is _department_group() below; the UPDATEs use
+# COALESCE(department_group, ?) so a value already on the row wins and the
+# computed group only fills an empty one. An operator's choice outranks the
+# registry (the same rule migration 183 re-stamp follows).
+# ---------------------------------------------------------------------------
+_GROUPS_FILE = Path(__file__).resolve().parent.parent / "src/lib/routing/department-groups.json"
+
+def _load_groups_file():
+    with open(_GROUPS_FILE) as f:
+        return json.load(f)
+
+_GROUPS = _load_groups_file()
+REAL_DEPARTMENTS = [
+    {
+        "slug": dept_id,
+        "specialties": frag.get("specialties", []),
+        "industry": frag.get("industry", []),
+        "library_only": frag.get("library_only", []),
+        "compatibility": frag.get("compatibility", []),
+    }
+    for dept_id, frag in _GROUPS["departments"].items()
+]
+DEPARTMENT_GROUP_OF = {}
+for _dept in REAL_DEPARTMENTS:
+    DEPARTMENT_GROUP_OF[_dept["slug"]] = _dept["slug"]
+    for _identity in (_dept["specialties"] + _dept["industry"]
+                      + _dept["library_only"] + _dept["compatibility"]):
+        DEPARTMENT_GROUP_OF[_identity] = _dept["slug"]
+# The two verified aliases (FABLE-PLAN § 2): resolve before lookup.
+DEPARTMENT_GROUP_OF["billing"] = "finance-legal"
+DEPARTMENT_GROUP_OF["legal-compliance"] = "finance-legal"
+# The ten department ids themselves — a workspace carrying one of these IS the
+# group container, never a member of it.
+DEPARTMENT_IDS = frozenset(_GROUPS["departments"].keys())
+
+
+# The TS `canonicalDeptSlug` tables, PARSED from their one source
+# (src/lib/routing/canonical-slug.ts) instead of hand-copied. F-22 (I-36): the
+# previously hand-kept subset had drifted — `ceo`, `video-production`, `support`
+# and 30 other spellings resolved to nothing here while the app resolved them,
+# so those workspace rows stayed unstamped.
+_CANONICAL_SLUG_TS = Path(__file__).resolve().parent.parent / "src/lib/routing/canonical-slug.ts"
+
+def _load_canonical_slug_tables():
+    src = _CANONICAL_SLUG_TS.read_text()
+    a_start = src.index("const ALIAS_MAP: Record<string, string> = {")
+    a_block = src[a_start:src.index("};", a_start)]
+    aliases = dict(re.findall(r"^\s{2}'([a-z0-9-]+)':\s*'([a-z0-9-]+)',?\s*$", a_block, re.M))
+    s_start = src.index("export const CANONICAL_SLUGS = new Set([")
+    s_block = src[s_start:src.index("]);", s_start)]
+    canonical = set(re.findall(r"^\s{2}'([a-z0-9-]+)',?\s*$", s_block, re.M))
+    return aliases, canonical
+
+_GROUP_ALIASES, _CANONICAL_SLUGS = _load_canonical_slug_tables()
+
+def _normalize_group_identifier(value):
+    """Mirror the TS pair: `normalizeGroupIdentifier` then `canonicalDeptSlug`
+    (dept- prefix, alias map, canonical passthrough, gated `-dept` suffix)."""
+    key = value.strip().lower().replace("_", "-").replace(" ", "-")
+    if key.startswith("dept-"):
+        key = key[len("dept-"):]
+    if key in _GROUP_ALIASES:
+        return _GROUP_ALIASES[key]
+    if key in _CANONICAL_SLUGS:
+        return key
+    if len(key) > 5 and key.endswith("-dept"):
+        stripped = key[:-5]
+        if stripped in _GROUP_ALIASES:
+            return _GROUP_ALIASES[stripped]
+        if stripped in _CANONICAL_SLUGS:
+            return stripped
+    return key
+
+def _department_group(entry):
+    """The one real department this build entry belongs to, or None (custom).
+
+    An explicit ``department_group`` on the entry WINS; otherwise the registry
+    resolves the entry's id/slug/folder/name. A client-created identity resolves
+    to None and is never re-parented.
+
+    F-22 (I-36): this uses the SAME JSON-derived registry as the TS resolver,
+    and resolves through the alias map so `ceo` / `video-production` /
+    `support` land where the app puts them instead of staying unstamped.
+
+    A workspace whose own id IS one of the ten department ids is a group
+    CONTAINER, not a member — it is never stamped with itself, so a client's
+    own `customer-success` team is not filed as the shipped department.
+    """
+    explicit = entry.get("department_group")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    for candidate in (entry.get("id"), entry.get("slug"), entry.get("folder"), entry.get("name")):
+        if not (isinstance(candidate, str) and candidate.strip()):
+            continue
+        key = _normalize_group_identifier(candidate)
+        if key in DEPARTMENT_IDS:  # the group container itself, not a member
+            continue
+
+        group = DEPARTMENT_GROUP_OF.get(key)
+        if group:
+            return group
+    return None
+
+# Reserved system/infrastructure workspaces.
 # podcast + anthology: seeded by migration-113-podcast-anthology-seed;
 # must never be deleted by --prune even though they are absent from
 # the Zero Human Company departments.json build snapshot.
@@ -402,6 +518,11 @@ _DEPT_ALIASES = {
     "com": "master-orchestrator",
     "central-operations": "master-orchestrator",
     "billing": "billing-finance",
+    # canonical-slug.ts ALIAS_MAP entries this mirror had drifted on: both
+    # resolve to 'accounting', which the vendored JSON carries under
+    # finance-legal's compatibility list.
+    "finance-accounting": "accounting",
+    "bookkeeping": "accounting",
     "webdev": "web-development",
     "web-dev": "web-development",
     "web": "web-development",
@@ -456,6 +577,17 @@ def _ensure_archive_columns(cur):
         cur.execute("ALTER TABLE workspaces ADD COLUMN archived_at TEXT")
     if "archived_reason" not in cols:
         cur.execute("ALTER TABLE workspaces ADD COLUMN archived_reason TEXT")
+
+def _ensure_department_group_column(cur):
+    """Make sure workspaces carries department_group (WF-08 / migration 182).
+
+    This script can run before the CC app has booted on a fresh box, so it adds
+    the column itself instead of writing a row the schema cannot hold. Purely
+    additive: an existing value is never touched here (the UPDATEs use COALESCE).
+    """
+    cols = [r[1] for r in cur.execute("PRAGMA table_info(workspaces)").fetchall()]
+    if "department_group" not in cols:
+        cur.execute("ALTER TABLE workspaces ADD COLUMN department_group TEXT")
 
 
 def _archive_workspace(cur, wid, reason):
@@ -671,6 +803,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
     """)
 
     _ensure_archive_columns(cur)
+    _ensure_department_group_column(cur)
 
     slug = company_info["slug"]
     company_config = json.dumps({"brand": {
@@ -762,6 +895,7 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
         name = dept["name"]
         description = f"{name} department workspace"
         icon = dept.get("emoji", "\U0001f4c1")
+        group = _department_group(dept)
         matched = _match_existing(dept_id, name)
         # An exact-id match may have its slug normalized to the id; a row matched
         # by NAME or ALIAS keeps its own slug -- rewriting it to the build's id is
@@ -783,18 +917,20 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             if dept_id.lower() in ENGINE_WORKSPACE_IDS:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=?, icon=?
+                    SET name=?, description=?, icon=?,
+                        department_group=COALESCE(department_group, ?)
                     WHERE id=?
-                """, (name, description, icon, dept_id))
+                """, (name, description, icon, group, dept_id))
                 if normalize_slug:
                     cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
             else:
                 cur.execute("""
                     UPDATE workspaces
-                    SET name=?, description=?, icon=?, company_id=?
+                    SET name=?, description=?, icon=?, company_id=?,
+                        department_group=COALESCE(department_group, ?)
                     WHERE id=?
-                """, (name, description, icon, slug, dept_id))
+                """, (name, description, icon, slug, group, dept_id))
                 if normalize_slug:
                     cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
@@ -803,9 +939,9 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
                           f"{existing[dept_id]!r} -> {slug!r}")
         else:
             cur.execute("""
-                INSERT INTO workspaces (id, name, slug, description, icon, company_id)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (dept_id, name, dept_id, description, icon, slug))
+                INSERT INTO workspaces (id, name, slug, description, icon, company_id, department_group)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (dept_id, name, dept_id, description, icon, slug, group))
             inserted += 1
             print(f"  [sync] inserted workspace: {dept_id} ({name})")
 

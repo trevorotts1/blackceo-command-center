@@ -248,6 +248,12 @@ export default defineConfig({
       // tenant's registered client reply, read-only GET, migration 177 table guards.
       // Vitest imports + isolated DB, so vitest-only, never the tsx --test glob.
       'tests/unit/launch-approvals.test.ts',
+      // Owner approvals inbox: agent registers/polls, only the registered owner
+      // decides, approve mints the record the Skill 44 safety gate verifies.
+      'tests/unit/approval-requests.test.ts',
+      // Chat approvals: the owner's yes from Telegram or the chat app, re-verified
+      // from the gateway's own inbound record (never the agent's claim).
+      'tests/unit/chat-approvals.test.ts',
       // MR-46 (fix2) — getAgentStatusDot color-mapping unit test (closes the
       // Haiku "no unit test for getAgentStatusDot" minor defect). Imports the
       // real MissionQueue.tsx, so it needs the store + next/navigation mocks —
@@ -270,6 +276,11 @@ export default defineConfig({
       // returns the correct URL; relocation recovers; missing ledger honest
       // pending. DB-backed vitest suite (vitest globals + dynamic route
       // import), so vitest-only, never the tsx --test glob.
+      // PD-020 (lane FL11) — the board's resume resolves the department's
+      // engine folder and interpreter, refuses a configured-but-wrong path
+      // and a version-mismatched engine before spawning. Vitest globals +
+      // vi.mock/vi.hoisted, so vitest-only, never the tsx --test glob.
+      'tests/unit/pd020-engine-resume-door.test.ts',
       'tests/unit/pres010-run-bindings.test.ts',
       // FIX 35 (spec REV 3, Phase D data lane) — synthetic-row purge gate +
       // audit-backfill route. Hygiene script is driven as a subprocess against
@@ -309,6 +320,15 @@ export default defineConfig({
       // Vitest imports + isolated DB + vi.doMock route import, so vitest-only,
       // never the tsx --test glob.
       'tests/unit/launch-deep-checks.test.ts',
+      // F23 — governed launch domain: identity, canonical projection, card
+      // granularity, evidence invalidation, admission ordering (before the
+      // operator override), stage vocabulary and legacy reconciliation.
+      // Vitest globals + isolated DB, so vitest-only (excluded from test:unit).
+      'tests/unit/launch-f23-domain.test.ts',
+      // F23 — durable launch event outbox: idempotent enqueue, ordered atomic
+      // claim under concurrent producers/consumers, retry vs dead-letter, and
+      // an honest synchronization report that never claims remote acceptance.
+      'tests/unit/launch-f23-outbox.test.ts',
     ],
     env: {
       NODE_ENV: 'test',

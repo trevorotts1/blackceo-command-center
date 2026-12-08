@@ -5,6 +5,13 @@ import { useRouter } from 'next/navigation';
 import { Plus, ChevronRight, ChevronLeft, Zap, ZapOff, Loader2, ArrowLeft } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
+import {
+  DEPARTMENTS,
+  screenDepartmentOf,
+  groupedDepartments,
+  type DepartmentListing,
+} from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
 type FilterTab = 'all' | 'active' | 'idle';
 /**
@@ -57,6 +64,67 @@ interface Department {
   agentStatus: AgentStatus;
   /** Open tasks: every task in the department whose status is not `done`. */
   openTaskCount: number;
+}
+
+/**
+ * CORE-20 — the group header's head line: the department head's display name
+ * from /api/departments (the roster entry its tasks would resolve to), else
+ * "Head Of <label>". Pure so the header and the test agree on one rule.
+ */
+export function departmentHeadLabel(
+  rows: { department?: string | null; headTitle?: string | null }[],
+  departmentId: string,
+  label: string,
+): string {
+  const name = rows.find((r) => r.department === departmentId)?.headTitle?.trim();
+  return name || `Head Of ${label}`;
+}
+
+/** A canonical department and the sidebar entries whose identity it homes. */
+export interface DepartmentGroup<T extends { id: string } = { id: string }> {
+  id: string;
+  label: string;
+  items: T[];
+}
+
+/**
+ * UI-05 — group sidebar entries by canonical home department.
+ *
+ * `screenDepartmentOf()` resolves each entry's slug to one of the ten departments
+ * (CC-01); entries it cannot resolve are client-created identities and collect
+ * under a final "Your custom teams" group. Groups follow the canonical
+ * department order and only appear when they hold at least one entry.
+ */
+export function groupByDepartment<T extends { id: string }>(items: T[]): DepartmentGroup<T>[] {
+  const buckets = new Map<string, T[]>();
+  for (const item of items) {
+    const department = screenDepartmentOf(canonicalDeptSlug(item.id));
+    const bucket = buckets.get(department);
+    if (bucket) bucket.push(item);
+    else buckets.set(department, [item]);
+  }
+
+  const groups: DepartmentGroup<T>[] = DEPARTMENTS.filter((d) => buckets.has(d.id)).map((d) => ({
+    id: d.id,
+    label: d.label,
+    items: buckets.get(d.id) ?? [],
+  }));
+
+  const custom = buckets.get('custom');
+  if (custom && custom.length > 0) {
+    groups.push({ id: 'custom', label: 'Your custom teams', items: custom });
+  }
+  return groups;
+}
+
+/**
+ * R9-SIDEBAR — the ten canonical cards this rail lists, each with its
+ * specialties inside, from the one WF-09 resolver. The rail shows all ten even
+ * when a department has no workspace row yet, so a department is never
+ * missing from the screen (master document section 2).
+ */
+export function sidebarDepartmentCards(): DepartmentListing[] {
+  return groupedDepartments();
 }
 
 interface AgentsSidebarProps {
@@ -241,10 +309,48 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     return () => clearInterval(interval);
   }, []);
 
+  // CORE-20: the head each department's tasks resolve to, from /api/departments
+  // (roster name, else "Head Of <label>"). Rendered on the group header.
+  const [headRows, setHeadRows] = useState<{ department?: string | null; headTitle?: string | null }[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/departments', { cache: 'no-store' });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (!cancelled && Array.isArray(body?.departments)) setHeadRows(body.departments);
+      } catch {
+        // Non-fatal: the header falls back to "Head Of <label>".
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const filteredDepartments = departments.filter((dept) => {
     if (filter === 'all') return true;
     return dept.status === filter;
   });
+
+  // R9-SIDEBAR: the ten canonical cards, each holding the workspaces that home
+  // to it; "Your custom teams" stays last and only when it has entries.
+  const itemGroups = groupByDepartment(filteredDepartments);
+  const railGroups: {
+    id: string;
+    label: string;
+    items: Department[];
+    specialties?: string[];
+  }[] = [
+    ...sidebarDepartmentCards().map((card) => ({
+      id: card.id,
+      label: card.label,
+      specialties: card.specialties,
+      items: itemGroups.find((g) => g.id === card.id)?.items ?? [],
+    })),
+    ...itemGroups.filter((g) => g.id === 'custom'),
+  ];
 
   const getStatusBadge = (status: DepartmentStatus) => {
     const styles = {
@@ -463,7 +569,33 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
         {/* Divider */}
         {!isMinimized && <div className="border-t border-gray-100 my-2" />}
 
-        {filteredDepartments.map((dept) => {
+        {railGroups.map((group) => (
+          <div key={group.id} data-testid={`dept-group-${group.id}`}>
+            {!isMinimized && (
+              <>
+                <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                  {group.label}
+                </div>
+                <div
+                  data-testid={`dept-head-${group.id}`}
+                  className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                >
+                  {departmentHeadLabel(headRows, group.id, group.label)}
+                </div>
+                {group.specialties && (
+                  <div
+                    data-testid={`dept-specialties-${group.id}`}
+                    className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                  >
+                    {group.specialties.join(' · ')}
+                  </div>
+                )}
+              </>
+            )}
+            {!isMinimized && group.specialties && group.items.length === 0 && (
+              <div className="px-2.5 py-1.5 text-xs text-gray-300">No workspaces yet</div>
+            )}
+            {group.items.map((dept) => {
           const isSelected = selectedDepartment === dept.id;
 
           if (isMinimized) {
@@ -556,7 +688,24 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
               </div>
             </button>
           );
-        })}
+            })}
+            {/* F-21 — the minimized rail still lists a department with no
+                workspace yet, but there is nothing to open: it renders as a
+                non-clickable label with a tooltip so it can never navigate to
+                a missing /workspace/<department-id>. */}
+            {isMinimized && group.specialties && group.items.length === 0 && (
+              <div
+                key={`${group.id}-empty`}
+                className="flex justify-center py-2 w-full cursor-default opacity-60"
+                title={`${group.label} — no workspace yet. ${group.specialties.join(' · ')}`}
+                aria-label={`${group.label} — no workspace yet`}
+                data-testid={`dept-empty-${group.id}`}
+              >
+                <span className="text-2xl" aria-hidden="true">🏢</span>
+              </div>
+            )}
+          </div>
+        ))}
       </div>
     </aside>
     </>

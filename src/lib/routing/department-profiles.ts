@@ -49,7 +49,7 @@ export const DEPARTMENT_PROFILES: Record<string, DepartmentProfile> = {
   'customer-support': {
     owns: 'Helping existing customers and members: tickets, complaints, returns, FAQs, onboarding and check-ins with clients.',
     typical: ['answer support tickets', 'login problems', 'angry reviews', 'process a return', 'member FAQ', 'client onboarding checklist', 'check-in message to clients', 'thank-you cards to clients'],
-    not: 'Not selling or closing (Sales), not researching what the market thinks (Research), not fixing a software bug (Bugs).',
+    not: 'Not selling or closing (Sales), not researching what the market thinks (Research), not fixing a software bug (Bugs). Not Logistics & Fulfillment: picking, packing, shipping, inventory and carrier choice are Logistics & Fulfillment even when a customer asked (Logistics vs Customer Support).',
     words: ['customer', 'ticket', 'member', 'client', 'return', 'complaint', 'check-in'],
   },
   'web-development': {
@@ -67,14 +67,20 @@ export const DEPARTMENT_PROFILES: Record<string, DepartmentProfile> = {
   'app-development': {
     owns: 'Mobile, desktop and web applications as software products: building, features, releases and app-store work.',
     typical: ['build a mobile app', 'desktop tool', 'PWA', 'push notifications', 'iOS or Android crash', 'scope an app'],
-    not: 'Not the marketing website (Web Development), not a one-off bug report to log (Bugs), not a product requirements plan for a big program (Project Architecture Office).',
-    words: ['app', 'ios', 'android', 'pwa', 'mobile', 'desktop tool'],
+    not: 'Not Engineering: system design, APIs, databases, infrastructure, deployment, code review and testing for the company\'s own systems are Engineering, not an app shipped as a product (Engineering vs App Development). Not the marketing website (Web Development), not a one-off bug report to log (Bugs), not a product requirements plan for a big program (Project Architecture Office).',
+    words: ['app', 'ios', 'android', 'pwa', 'mobile', 'desktop tool', 'react native', 'flutter', 'app store', 'play store', 'push notifications'],
+  },
+  engineering: {
+    owns: 'Software engineering for the company itself: system design, APIs, backend and frontend code, databases, infrastructure, deployment, code review, testing and production reliability.',
+    typical: ['design a backend service', 'build or change an API', 'database schema and migration', 'infrastructure and deployment pipeline', 'code review and refactor', 'add automated tests', 'fix a production reliability problem'],
+    not: 'Not App Development: an app shipped as a product (iOS, Android, mobile screens, app-store releases) is App Development, not Engineering (Engineering vs App Development). Not the marketing website (Web Development), not logging a bug report (Bugs), not fixing a recurring process failure (Healer).',
+    words: ['backend', 'frontend', 'api', 'system design', 'database', 'schema', 'migration', 'infrastructure', 'devops', 'deploy', 'ci/cd', 'refactor', 'code review', 'unit test', 'reliability'],
   },
   graphics: {
-    owns: 'Visual design: logos, flyers, graphics, thumbnails, infographics, business cards and slide decks.',
-    typical: ['design a logo', 'Instagram graphic', 'YouTube thumbnail', 'flyer', 'slides for a talk', 'business card', 'infographic'],
-    not: 'Not video editing (Video), not audio (Audio), not writing the copy (Marketing).',
-    words: ['logo', 'flyer', 'slides', 'thumbnail', 'infographic', 'brochure design', 'business card', 'deck'],
+    owns: 'Visual design: logos, flyers, graphics, thumbnails, infographics and business cards.',
+    typical: ['design a logo', 'Instagram graphic', 'YouTube thumbnail', 'flyer', 'business card', 'infographic'],
+    not: 'Not slide decks or presentations (Presentations), not video editing (Video), not audio (Audio), not writing the copy (Marketing).',
+    words: ['logo', 'flyer', 'thumbnail', 'infographic', 'brochure design', 'business card'],
   },
   video: {
     owns: 'Video production: recording, editing, reels, captions, scripts for video, shot lists, AI avatar video and YouTube video work.',
@@ -83,10 +89,40 @@ export const DEPARTMENT_PROFILES: Record<string, DepartmentProfile> = {
     words: ['video', 'shot list', 'shoot', 'footage', 'reels', 'youtube', 'avatar', 'recording'],
   },
   audio: {
-    owns: 'Audio production: podcasts, voiceovers, jingles, noise cleanup, voice cloning, show notes.',
-    typical: ['edit a podcast episode', 'voiceover', 'intro jingle', 'noise cleanup', 'AI voice clone', 'show notes'],
-    not: 'Not video editing (Video), not a podcast logo (Graphics), not pitching to podcasts (Communications).',
-    words: ['podcast', 'episode', 'voiceover', 'jingle', 'audio', 'voice clone', 'show notes'],
+    owns: 'Audio production: voiceovers, jingles, noise cleanup, voice cloning, mixing and mastering, and cleaning raw interview audio (ums, long pauses, filler words).',
+    typical: ['edit an audio file', 'voiceover', 'intro jingle', 'noise cleanup', 'AI voice clone', 'mix and master a track', 'remove the ums and long pauses from a recording'],
+    not: 'Not podcast production or distribution (Podcast), not video editing (Video), not a podcast logo (Graphics), not pitching to podcasts (Communications).',
+    words: ['voiceover', 'jingle', 'audio', 'voice clone', 'sound design', 'mixing', 'mastering', 'noise cleanup', 'ums', 'long pauses', 'filler words', 'interview audio', 'recordings'],
+  },
+  podcast: {
+    owns: 'Podcast production and distribution: episode planning, episode scripts, guest booking, show notes, transcripts, RSS feeds, Spotify and Apple Podcasts publishing, season calendars and sponsorships.',
+    typical: ['plan the podcast episode outline', 'book a podcast guest and draft interview questions', 'write show notes and timestamps', 'publish an episode and check the RSS feed', 'draft the episode script', 'transcribe the podcast interview', 'map the podcast season calendar', 'find a podcast sponsor'],
+    not: 'Not Audio: a voiceover, jingle, mix, master or noise cleanup is Audio even for a podcast (Podcast vs Audio). Not video editing (Video), not a podcast logo (Graphics), not guesting on someone else\'s show (Communications).',
+    words: ['podcast', 'podcast episode', 'episode', 'episodes', 'show notes', 'transcript', 'transcripts', 'rss', 'podcast guest', 'podcast sponsor', 'podcast distribution', 'podcast season', 'apple podcasts', 'spotify podcast', 'episode script', 'podcast calendar', 'chapter markers'],
+  },
+  presentations: {
+    owns: 'Slide and pitch decks as an artifact: investor and board decks, keynote and conference decks, sales kickoff decks, training decks, their narrative order, layout and speaker notes.',
+    typical: ['build the investor pitch deck', 'turn the Q3 report into a slide deck', 'reformat the deck so every slide has one idea', 'add speaker notes to the deck', 'restructure the deck narrative', 'make the slide deck readable from the back of the room'],
+    not: 'Not Graphics: a logo, flyer, thumbnail, infographic or chart artwork is Graphics even when it lands on a slide (Presentations vs Graphics). Not the speaking gig or press around it (Communications), not the offer or pricing itself (Sales).',
+    words: ['presentation', 'slide', 'slides', 'slide deck', 'pitch deck', 'board deck', 'investor deck', 'keynote', 'powerpoint', 'google slides', 'speaker notes', 'deck narrative', 'slide layout', 'training deck'],
+  },
+  'account-management': {
+    owns: 'The relationship with clients who already bought: quarterly business reviews, client health and check-ins, account plans, renewal conversations, retainer reports and deliverables tracking.',
+    typical: ['draft the quarterly business review agenda', 'check in with a client about renewal', 'prepare the client health summary', 'write the monthly retainer client report', 'track deliverables promised to a retainer client', 'handle the renewal conversation', 'prepare the account plan'],
+    not: 'Not Sales: winning a new prospect, an upsell proposal or a first close is Sales (Account Management vs Sales). Not Customer Support: a ticket, complaint or how-to question is Customer Support, not the account relationship.',
+    words: ['account management', 'account plan', 'account meeting', 'quarterly business review', 'qbr', 'client health', 'client check-in', 'renewal', 'renewals', 'retainer', 'retainer client', 'retainer accounts', 'client report', 'deliverables', 'account relationship', 'enterprise accounts'],
+  },
+  'scheduling-dispatch': {
+    owns: 'Booking and dispatch for service work: appointment slots, technician and crew scheduling, routing between jobs, rebooking and confirming time windows.',
+    typical: ['schedule the technician visits', 'book the service jobs into the calendar and route the crew', 'rebook cancelled service calls', 'fill the open appointment slots', 'assign the on-call technician', 'set the booking rules', 'confirm the time windows with customers'],
+    not: 'Not Personal Assistant: the owner\'s own flight, hotel, dinner or personal calendar is Personal Assistant, never a crew route. Not Customer Support: a complaint or FAQ is Customer Support even when it mentions an appointment.',
+    words: ['scheduling', 'dispatch', 'dispatch board', 'technician', 'technicians', 'crew', 'route', 'routing', 'appointment slot', 'appointment slots', 'booking rules', 'service call', 'service calls', 'service appointment', 'rebook', 'on-call', 'time window', 'time windows', 'job board', 'salon', 'plumbing'],
+  },
+  'logistics-fulfillment': {
+    owns: 'Getting physical goods to the customer: inventory and stock levels, picking, packing and shipping, carrier choice, packing slips, delivery windows, returns and warehouse process.',
+    typical: ['check the shipping status of an order', 'reorder inventory that is out of stock', 'pick, pack and ship the backlog', 'reconcile the inventory count', 'choose the cheapest carrier', 'print the packing slips', 'process the return and issue a shipping label', 'plan inventory for a demand spike'],
+    not: 'Not Customer Support: answering a customer\'s complaint, refund question or where-is-my-order ticket is Customer Support, even when it is about a delivery (Logistics vs Customer Support). Not Billing: the invoice for an order is Billing / Finance.',
+    words: ['logistics', 'fulfillment', 'shipping', 'shipment', 'shipments', 'ship', 'shipped', 'packing', 'packing slip', 'packing slips', 'parcel', 'parcels', 'courier', 'carrier', 'inventory', 'stock level', 'stock levels', 'out of stock', 'sku', 'warehouse', 'delivery window', 'delivery address', 'prepaid shipping label', 'returns process', 'backlog of orders'],
   },
   research: {
     owns: 'Finding out facts and analyzing them: competitors, markets, prices, customer opinions, options comparisons, survey and ad-results analysis.',
@@ -97,7 +133,7 @@ export const DEPARTMENT_PROFILES: Record<string, DepartmentProfile> = {
   communications: {
     owns: 'Public and internal announcements, press, speeches, interviews, investor and team updates, statements.',
     typical: ['press release', 'team announcement', 'talking points', 'pitch to podcasts as a guest', 'statement to the media', 'investor update'],
-    not: 'Not social posts (Social Media), not marketing campaigns (Marketing), not the website content (Web Development).',
+    not: 'Not slide decks for a talk or a board meeting (Presentations), not social posts (Social Media), not marketing campaigns (Marketing), not the website content (Web Development).',
     words: ['press release', 'announcement', 'talking points', 'investors', 'statement', 'radio interview'],
   },
   crm: {

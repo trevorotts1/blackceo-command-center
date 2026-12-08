@@ -212,6 +212,35 @@ function quotedIndex(haystack, literal) {
 }
 function hasQuoted(haystack, literal) { return quotedIndex(haystack, literal) >= 0; }
 
+/**
+ * The array literal beginning at the first `[` at or after `from`, ending at the
+ * `]` that closes it. String literals are skipped so a `]` or `[` inside one
+ * cannot move the end. Returns null when the text has no such literal.
+ *
+ * Section 6 needs this because a DECLARATION is not a re-export shell: upstream
+ * also ships `const FAILOVER_REASONS=FAILOVER_REASONS$1;export{FAILOVER_REASONS
+ * as t};`, which names the symbol without defining it. Only an array literal
+ * that itself lists "rate_limit" proves the failover list still exists.
+ */
+function arrayLiteralAt(text, from = 0) {
+  const start = text.indexOf('[', from);
+  if (start < 0) return null;
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'" || c === '`') {
+      for (i++; i < text.length; i++) {
+        if (text[i] === '\\') i++;
+        else if (text[i] === c) break;
+      }
+      continue;
+    }
+    if (c === '[') depth++;
+    else if (c === ']' && --depth === 0) return text.slice(start, i + 1);
+  }
+  return null;
+}
+
 /* ──────────────────────────────── results ───────────────────────────────── */
 
 const results = [];
@@ -354,14 +383,26 @@ async function main() {
   // ── 6. failover reasons ────────────────────────────────────────────────
   {
     const name = 'FAILOVER_REASONS + TRANSIENT_FALLBACK_REASONS';
-    const hit = readMatching(dist, 'const FAILOVER_REASONS = \\[');
+    // `\s*` and the optional spacing cover the minified spelling
+    // `const FAILOVER_REASONS=[`auth`,...]` as well as the readable
+    // `const FAILOVER_REASONS = [...]`. Every occurrence is examined (readable
+    // chunk and minified bundle ship the same symbol in a filesystem-decided
+    // order), and an occurrence only counts when its array literal itself lists
+    // "rate_limit" — a re-export shell that merely references the symbol does
+    // not define anything.
+    const hit = bodiesFor(dist, 'const\\s+FAILOVER_REASONS\\s*=\\s*\\[');
     const transient = grepDist(dist, 'TRANSIENT_FALLBACK_REASONS');
     if (!hit.ok) undetermined(name, `FAILOVER_REASONS search failed: ${hit.error}`);
     else if (!transient.ok) undetermined(name, `TRANSIENT_FALLBACK_REASONS search failed: ${transient.error}`);
     else if (!hit.files.length) fail(name, `FAILOVER_REASONS not found under ${dist}`);
     else {
+      const definitions = hit.bodies.filter(({ body }) => {
+        const eq = body.indexOf('=');
+        const literal = eq < 0 ? null : arrayLiteralAt(body, eq);
+        return literal !== null && hasQuoted(literal, 'rate_limit');
+      });
       const problems = [];
-      if (!hasQuoted(hit.text, 'rate_limit')) problems.push('FAILOVER_REASONS no longer lists "rate_limit" — provider rate limits would stop failing over');
+      if (!definitions.length) problems.push('no FAILOVER_REASONS definition under ' + dist + ' has an array literal listing "rate_limit" — provider rate limits would stop failing over');
       if (!transient.files.length) problems.push('TRANSIENT_FALLBACK_REASONS not found anywhere in the dist');
       problems.length ? fail(name, problems.join('; ')) : pass(name, 'FAILOVER_REASONS includes "rate_limit"; TRANSIENT_FALLBACK_REASONS present');
     }

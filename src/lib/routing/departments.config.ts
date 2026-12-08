@@ -20,6 +20,7 @@ import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
 import { canonicalDeptSlug } from './canonical-slug';
+import groupsFile from './department-groups.json';
 import { SUPPLEMENTAL_DEPARTMENT_HINTS } from './supplemental-departments';
 
 export interface DepartmentConfig {
@@ -44,6 +45,237 @@ export interface DepartmentConfig {
    * when keywords match equally across multiple departments.
    */
   priority: number;
+  /**
+   * WF-08: the one real department (of the ten) this team row belongs to.
+   * Stamped on every DEFAULT_DEPARTMENTS row below; mirrored onto
+   * `workspaces.department_group` by migration 182 and the build-state sync.
+   * ABSENT means "custom team" — never force-filed into a department.
+   */
+  departmentGroup?: string;
+}
+
+/**
+ * WF-08 — the ten real departments (FABLE-PLAN § 2, master document § 2).
+ *
+ * These are the DEPARTMENT ROWS the board groups by. The 26-row
+ * DEFAULT_DEPARTMENTS floor below is unchanged and stays the routing universe;
+ * each of its rows names its home here through `DepartmentConfig.departmentGroup`.
+ *
+ * Membership is a separate relation, never an alias: a department id is never
+ * run through `canonicalDeptSlug` and never rewritten. `compatibility` exists
+ * only so an old identifier still lands in the same place.
+ */
+export interface DepartmentGroup {
+  /** Stable department id — also the workspace slug the build writes. */
+  slug: string;
+  /** Display label. */
+  label: string;
+  charter: string;
+  /** The kept standard specialties (the 30-specialty floor lives inside these). */
+  specialties: readonly string[];
+  /** Industry-only identities that belong to this department. */
+  industry: readonly string[];
+  /** Library-only identities that belong to this department. */
+  libraryOnly: readonly string[];
+  /** Compatibility references — old identifiers that still resolve here. */
+  compatibility: readonly string[];
+}
+
+/**
+ * Generated from the vendored `department-groups.json`, never hand-copied —
+ * the Onboarding build writes that file and this repo vendors it byte for byte,
+ * so one edit to the vendor copy moves every reader here. Master-document
+ * order is LOCAL_DEPARTMENT_ORDER below (kept equal to
+ * `department-groups.ts`'s DEPARTMENT_ORDER by
+ * tests/unit/wfc-department-resolvers-agree.test.ts — the import edge this
+ * would otherwise use is what breaks the Next route typegen; see LOCAL_LOOKUP).
+ */
+
+const GROUPS = groupsFile as unknown as {
+  aliases: Record<string, string>;
+  departments: Record<
+    string,
+    {
+      id: string;
+      label: string;
+      charter: string;
+      specialties: string[];
+      industry: string[];
+      library_only: string[];
+      compatibility: string[];
+    }
+  >;
+};
+
+/**
+ * identity -> department id, built from the SAME vendored `department-groups.json`
+ * (algorithm shared with `department-groups.ts`: every list a fragment carries
+ * — specialties, industry, library_only, compatibility — with the two verified
+ * aliases resolving first). Duplicated WITHOUT importing that module: a
+ * departments.config -> department-groups import edge changes the route module's
+ * webpack chunk grouping in Next's typegen and strands the canonical-departments
+ * route with a strict export guard the build cannot satisfy. Kept in sync by
+ * tests/unit/wfc-department-resolvers-agree.test.ts.
+ */
+const LOCAL_IDENTITY_LISTS = ['specialties', 'industry', 'library_only', 'compatibility'] as const;
+
+const LOCAL_LOOKUP: Record<string, string> = (() => {
+  const table: Record<string, string> = {};
+  for (const [deptId, dept] of Object.entries(GROUPS.departments)) {
+    for (const listName of LOCAL_IDENTITY_LISTS) {
+      for (const identity of dept[listName] ?? []) {
+        if (identity in table && table[identity] !== deptId) {
+          throw new Error(
+            `identity ${JSON.stringify(identity)} has two homes: ${table[identity]} and ${deptId}`,
+          );
+        }
+        table[identity] = deptId;
+      }
+    }
+  }
+  return table;
+})();
+
+/** mirror of department-groups.ts departmentOf() — same alias-first, canonical-second order. */
+function groupsDepartmentOf(identity: string): string {
+  const resolved = GROUPS.aliases[identity] ?? identity;
+  const home = LOCAL_LOOKUP[resolved];
+  if (home) return home;
+  const canonical = canonicalDeptSlug(identity);
+  return LOCAL_LOOKUP[GROUPS.aliases[canonical] ?? canonical] ?? 'custom';
+}
+
+/** The ten departments in master-document order (mirrors department-groups.ts DEPARTMENT_ORDER). */
+const LOCAL_DEPARTMENT_ORDER = [
+  'leadership-planning',
+  'marketing-growth',
+  'sales-partnerships',
+  'creative-media',
+  'technology-automation',
+  'customer-success',
+  'operations-delivery',
+  'finance-legal',
+  'quality-reliability',
+  'personal-assistance',
+] as const;
+
+export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = LOCAL_DEPARTMENT_ORDER.map((slug) => {
+  const dept = GROUPS.departments[slug];
+  return {
+    slug,
+    label: dept.label,
+    charter: dept.charter,
+    specialties: dept.specialties,
+    industry: dept.industry,
+    libraryOnly: dept.library_only,
+    compatibility: dept.compatibility,
+  };
+});
+
+/**
+ * DEC6 CORE-03: General is the eleventh department (one specialty, General
+ * Task). It is NOT one of the ten `REAL_DEPARTMENTS` the task screens list, but
+ * it is a real home: the build-state sync (Python) reads it from the same
+ * vendored file, so this registry carries it too and the two stay identical.
+ */
+const GENERAL_DEPARTMENT_GROUP: DepartmentGroup = (() => {
+  const dept = GROUPS.departments.general;
+  return {
+    slug: 'general',
+    label: dept.label,
+    charter: dept.charter,
+    specialties: dept.specialties,
+    industry: dept.industry,
+    libraryOnly: dept.library_only,
+    compatibility: dept.compatibility,
+  };
+})();
+
+/**
+ * Identifier -> department id, for EVERY identity that ships: specialties,
+ * industry-only, library-only, compatibility references, and the ten
+ * department ids themselves. The two verified aliases resolve first.
+ * Generated from REAL_DEPARTMENTS so it cannot drift.
+ */
+export const SPECIALTY_TO_DEPARTMENT: Readonly<Record<string, string>> = Object.freeze(
+  (() => {
+    const map: Record<string, string> = {};
+    for (const dept of [...REAL_DEPARTMENTS, GENERAL_DEPARTMENT_GROUP]) {
+      map[dept.slug] = dept.slug;
+      for (const id of [...dept.specialties, ...dept.industry, ...dept.libraryOnly, ...dept.compatibility]) {
+        map[id] = dept.slug;
+      }
+    }
+    // The two verified aliases (FABLE-PLAN § 2): resolve before lookup.
+    map['billing'] = 'finance-legal';
+    map['legal-compliance'] = 'finance-legal';
+    return map;
+  })(),
+);
+
+/** The ten department ids plus `general`, for the one place a self-reference is not membership. */
+const DEPARTMENT_IDS = new Set([...REAL_DEPARTMENTS, GENERAL_DEPARTMENT_GROUP].map((d) => d.slug));
+
+/** Normalize an identifier the way the on-disk folders are named. */
+function normalizeGroupIdentifier(identifier: string): string {
+  return identifier.trim().toLowerCase().replace(/^dept-/, '').replace(/[\s_]+/g, '-');
+}
+
+/**
+ * The one real department an identifier belongs to, or null when the identity
+ * is client-created (the `custom` rule — never re-parented, never guessed).
+ *
+ * F-22 (I-36): one resolution order everywhere. This function and
+ * `department-groups.ts`'s `departmentOf` both run the same `canonicalDeptSlug`
+ * normalizer first over the same vendored map (the algorithm is mirrored above,
+ * not imported — see the LOCAL_LOOKUP note), so every alias in the alias map
+ * lands in the home the task screens show (`ceo`, `webdev`, `video-production`,
+ * `support`, …). Before this, 33 of the 40 alias-map keys disagreed.
+ *
+ * A department id resolves to itself — `sopDepartmentGroup` and `agent-sync`'s
+ * migrated-layout fallback depend on that. A workspace ROW whose own id is a
+ * department id is a different thing: it is a group container, not a member of
+ * the group, so the two stampers (migration 183, the build-state sync) skip
+ * that case instead of writing `department_group = <its own id>`.
+ */
+export function departmentGroupOf(identifier: string | null | undefined): string | null {
+  if (!identifier) return null;
+  const canonical = canonicalDeptSlug(normalizeGroupIdentifier(identifier));
+  if (!canonical) return null;
+  if (DEPARTMENT_IDS.has(canonical)) return canonical;
+  const home = groupsDepartmentOf(canonical);
+  return home === 'custom' ? null : home;
+}
+
+/**
+ * The department group one WORKSPACE ROW belongs to, or null when it is a
+ * client-created team — the one rule the two stampers share (migration 183 and
+ * `scripts/sync-departments-from-build-state.py`, whose Python twin is
+ * `_department_group`).
+ *
+ * Differs from `departmentGroupOf` in exactly one way: a row whose own id or
+ * slug IS one of the ten department ids is a group CONTAINER, not a member of
+ * the group, so it is never stamped with itself. A row named like a client's
+ * own `customer-success` team therefore stays NULL instead of being filed as
+ * the shipped department.
+ */
+export function departmentGroupForWorkspaceRow(row: {
+  id?: string | null;
+  slug?: string | null;
+  name?: string | null;
+}): string | null {
+  for (const candidate of [row.slug, row.id, row.name]) {
+    if (!candidate) continue;
+    if (DEPARTMENT_IDS.has(canonicalDeptSlug(normalizeGroupIdentifier(candidate)))) continue;
+    const group = departmentGroupOf(candidate);
+    if (group) return group;
+  }
+  return null;
+}
+
+/** The kept standard specialties of one department; [] for an unknown id. */
+export function specialtiesOfDepartment(slug: string): readonly string[] {
+  return REAL_DEPARTMENTS.find((d) => d.slug === slug)?.specialties ?? [];
 }
 
 /**
@@ -199,6 +431,11 @@ export const DEFAULT_DEPARTMENTS: DepartmentConfig[] = [
       'payment processing',
       'stripe',
       'paypal',
+      'bookkeep',
+      'reconcil',
+      'bank statement',
+      'journal entr',
+      'payroll',
     ],
     agentRoles: [
       'Billing',
@@ -355,6 +592,8 @@ export const DEFAULT_DEPARTMENTS: DepartmentConfig[] = [
       'risk',
       'disclaimer',
       'terms of service',
+      'indemnif',
+      'clause',
     ],
     agentRoles: [
       'Legal',
@@ -945,63 +1184,64 @@ export const DEFAULT_DEPARTMENTS: DepartmentConfig[] = [
     priority: 1, // intentionally lowest — only reached via confidence-floor fallback
   },
   {
-    id: 'security',
-    name: 'Security Team',
+    id: 'engineering',
+    name: 'Engineering',
     purpose:
-      'Security monitoring, incident response, credential auditing, access control, threat detection, vulnerability management, and compliance audits.',
+      'Software engineering for the company itself: system design, APIs, backend and frontend implementation, databases, infrastructure and deployment, code review, testing, and production reliability. Distinct from App Development (apps shipped as a product) and Web Development (the marketing website).',
     keywords: [
-      'security',
-      'incident',
-      'breach',
-      'access',
-      'credentials',
-      'credential',
-      'anomaly',
-      'monitor',
-      'monitoring',
-      'hygiene',
-      '2fa',
-      'mfa',
-      'threat',
-      'vulnerability',
-      'patch',
-      'firewall',
-      'audit',
-      'compliance audit',
-      'intrusion',
-      'phishing',
-      'malware',
-      'ransomware',
-      'zero-day',
-      'pen test',
-      'penetration test',
-      'soc',
-      'siem',
-      'alert',
-      'revoke',
-      'rotate key',
-      'api key',
-      'secret',
-      'token rotation',
-      'ip block',
-      'acl',
-      'permission scope',
-      'least privilege',
-      'access control',
+      'engineering',
+      'software engineering',
+      'backend',
+      'back end',
+      'frontend',
+      'front end',
+      'api',
+      'apis',
+      'system design',
+      'architecture',
+      'microservice',
+      'database',
+      'schema',
+      'migration',
+      'infrastructure',
+      'devops',
+      'deploy',
+      'deployment',
+      'ci/cd',
+      'pipeline',
+      'refactor',
+      'code review',
+      'unit test',
+      'integration test',
+      'performance',
+      'scalability',
+      'reliability',
+      'server',
+      'algorithm',
+      'engineering ticket',
     ],
     agentRoles: [
-      'Security Monitor',
-      'Incident Responder',
-      'Credential Auditor',
-      'Security Agent',
-      'Security Analyst',
-      'Threat Analyst',
-      'Compliance Auditor',
-      'Access Control Specialist',
+      'Head of Engineering',
+      'Engineering Manager',
+      'Software Architect',
+      'Backend Engineer',
+      'Frontend Engineer',
+      'Platform Engineer',
+      'DevOps Engineer',
+      'Site Reliability Engineer',
+      'QA Automation Engineer',
     ],
-    priority: 9,
-  },
+    priority: 7,
+  }
 ];
+
+// WF-08: stamp every existing team row with its real department. Done here,
+// once, from the generated map — a hand-copied field per row is 26 places to
+// drift. A row whose id resolves to no department keeps `departmentGroup`
+// undefined (custom team), which is exactly what migration 182 leaves NULL.
+for (const row of DEFAULT_DEPARTMENTS) {
+  if (!row.departmentGroup) row.departmentGroup = departmentGroupOf(row.id) ?? undefined;
+}
 
 // ---------------------------------------------------------------------------
 // U107 (E5-2, closes G2a) — vertical never force-added to a client who is not

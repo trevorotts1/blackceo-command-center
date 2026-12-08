@@ -119,10 +119,12 @@ export async function GET(request: NextRequest) {
             .all(lastJournalId) as JournalRow[];
 
           for (const row of rows) {
-            // Always advance the cursor so own-origin rows are never re-scanned.
-            lastJournalId = row.id;
             // Skip events this process already pushed on the in-memory path.
-            if (row.origin === SSE_PROCESS_ORIGIN) continue;
+            // Own-origin rows advance the cursor so they are never re-scanned.
+            if (row.origin === SSE_PROCESS_ORIGIN) {
+              lastJournalId = row.id;
+              continue;
+            }
             // W3QC-01 — the journaled payload carries the broadcast scope as
             // `companyId` (absent on legacy unscoped rows). Drop rows whose
             // company does not match this connection's BEFORE enqueueing, so a
@@ -137,7 +139,10 @@ export async function GET(request: NextRequest) {
             } catch {
               rowCompanyId = null; // malformed row: treat as legacy unscoped
             }
-            if (!connectionMayReceive(connectionCompanyId, rowCompanyId)) continue;
+            if (!connectionMayReceive(connectionCompanyId, rowCompanyId)) {
+              lastJournalId = row.id;
+              continue;
+            }
             const data = `data: ${row.payload}\n\n`;
             // MSG-08 (fix2): route through the SAME backpressure guard
             // broadcast() uses. The previous direct controller.enqueue() bypassed
@@ -146,7 +151,16 @@ export async function GET(request: NextRequest) {
             // when the consumer is backed up and drops it outright after the
             // strike budget; a dropped delta self-heals on the client's next
             // reconnect via useSSE's catch-up refetch (MSG-07).
-            enqueueWithBackpressure(controller, encoder.encode(data));
+            // A row the consumer could not take this tick (backed up) must NOT
+            // advance the cursor: it is retried on the next tick, in order. The
+            // cursor used to move past it unconditionally, so a burst (e.g. the
+            // journal backlog flushed to a freshly opened connection) silently
+            // and permanently lost whichever rows hit the backed-up window —
+            // the board then missed a task_created until the next reconnect.
+            // A persistently stuck consumer is still dropped by the strike
+            // budget inside enqueueWithBackpressure, so retrying cannot spin.
+            if (!enqueueWithBackpressure(controller, encoder.encode(data))) break;
+            lastJournalId = row.id;
           }
 
           // Periodic cleanup: delete rows older than JOURNAL_MAX_AGE_MS.

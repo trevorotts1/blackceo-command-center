@@ -1,6 +1,5 @@
 import { priorCompletion } from '@/lib/interview/prior-completion';
 import { tenantRegistration } from '@/lib/auth/tenant-context';
-import { verifiedBuild } from '@/lib/interview/build-verification';
 /**
  * GET /api/interview/gate-status (U010)
  *
@@ -15,15 +14,36 @@ import { verifiedBuild } from '@/lib/interview/build-verification';
  *
  * AI Workforce standard-first (PHASE 6 item 2): adds `standardReady` — true
  * when build-state carries standardPrebuild.status === "done" (the prebuild
- * driver's terminal record). It is INFORMATIONAL ONLY: the middleware's
- * fallback admission still keys on interviewComplete/buildCompletedAt alone,
- * so a standardReady box with an incomplete interview stays LOCKED (asserted
- * by the interview-lock E2E's standard-first block). It exists so a preview
- * surface can render "the foundation is ready" even while the shell is locked.
+ * driver's terminal record). It is INFORMATIONAL ONLY: fallback admission still
+ * keys on interviewComplete/buildCompletedAt alone, so a standardReady box with
+ * an incomplete interview stays LOCKED (asserted by the interview-lock E2E's
+ * standard-first block). It exists so a preview surface can render "the
+ * foundation is ready" even while the shell is locked.
+ *
+ * DEC6 DONE-B: `buildCompleted` now uses the interview page's rule
+ * (seam.ts getInterviewGateSnapshot: a present buildCompletedAt string), so the
+ * page and the lock answer the same question and a client whose record only has
+ * the older "build completed" time is not sent in a circle (DONE-3). A
+ * completion receipt, or the existing marker latch, now outranks an explicit
+ * interviewComplete:false (DONE-5).
  *
  * Bypassed by the middleware itself (early return, before any auth layer) so
  * the middleware's own fallback fetch never hits an auth gate. Internal-only:
- * exposes three booleans, no secrets, no session, no write path.
+ * exposes booleans plus one state word, no secrets, no session, no write path.
+ *
+ * BU-23 (WF-023): adds `status` — the ONE reader's state name from
+ * src/lib/interview/interview-status.ts (the TypeScript port of the onboarding
+ * repository's scripts/interview_status.py; both are driven by one shared
+ * fixture). It is computed from the SAME single build-state read below, so this
+ * endpoint still does one sync read and one parse. The five fields this route
+ * already answered keep their exact meaning; `status` is additive and the
+ * middleware's admission keys are unchanged.
+ *
+ * READY is the one state this route cannot report: it needs the gate's own
+ * state file and question registry, which this endpoint deliberately does not
+ * read. An interview whose required questions are all answered but whose
+ * completion button has not been pressed therefore reports IN_PROGRESS here,
+ * never NOT_STARTED.
  */
 
 import { standardPlaceholderActive } from '@/lib/interview/build-verification';
@@ -32,6 +52,7 @@ import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveWorkspaceDir } from '@/lib/interview/paths';
 import { readBuildState, readStandardPrebuild } from '@/lib/interview/seam';
+import { interviewStatus, readCompletionReceipt } from '@/lib/interview/interview-status';
 import { resolveInterviewTenant, refuseUnverifiedTenant, tenantForHost } from '@/lib/interview/tenant';
 import { INTERNAL_GATE_HEADER, INTERNAL_HOST_HEADER, verifyInternalGateToken } from '@/lib/interview/internal-call';
 
@@ -77,22 +98,29 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'completion_state_unavailable' }, { status: 503 });
   }
   if (tenant.kind === 'client' && tenant.client) {
+    const complete = tenant.client.interview_complete === true;
     return NextResponse.json({
       priorCompletionDeclared,
-      interviewComplete: tenant.client.interview_complete === true,
+      interviewComplete: complete,
       buildCompleted: false,
       standardReady: false,
       standardPlaceholder: false,
+      status: interviewStatus({ interviewComplete: complete }, { declared: priorCompletionDeclared }),
     });
   }
   const bs = readBuildState();
   // Completion is terminal. The build-state file is rewritten by many scripts,
-  // so a read can land mid-write (null) or on a regressed copy. Once this box
-  // has EVER seen interviewComplete=true it records a sticky latch, and the
-  // latch answers whenever the live read does not.
-  let interviewComplete = bs?.interviewComplete === true;
+  // so a read can land mid-write (null) or on a copy without the flag. DONE-B
+  // (DEC6): a completion RECEIPT — DONE-A's create-only record of an accepted
+  // completion — and the existing marker latch both outrank an explicit false:
+  // a repair script that rewrites the flag to false must not un-finish a client.
+  // An explicit interviewComplete=false with neither of those still locks
+  // (DONE-5).
+  const live = bs?.interviewComplete;
   const latchPath = path.join(resolveWorkspaceDir(), '.interview-complete-latch.json');
-  if (interviewComplete) {
+  const receipt = readCompletionReceipt();
+  let interviewComplete = live === true || receipt !== null;
+  if (live === true) {
     if (!fs.existsSync(latchPath)) {
       try {
         const tmp = `${latchPath}.${process.pid}.tmp`;
@@ -100,14 +128,21 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         fs.renameSync(tmp, latchPath);
       } catch { /* best effort; the live read still answers */ }
     }
-  } else {
-    interviewComplete = fs.existsSync(latchPath);
+  } else if (typeof live !== 'boolean') {
+    interviewComplete = interviewComplete || fs.existsSync(latchPath);
   }
+  // DONE-B / DONE-3: `buildCompleted` uses the interview page's rule
+  // (seam.ts:1521 getInterviewGateSnapshot), so a recorded "build completed"
+  // time opens the dashboard. Before this line the page said "finished" and the
+  // lock said "not finished", sending the client in a circle. ONE rule, both
+  // surfaces.
+  const buildCompleted = typeof bs?.buildCompletedAt === 'string' && bs.buildCompletedAt.trim() !== '';
   return NextResponse.json({
     priorCompletionDeclared,
     interviewComplete,
-    buildCompleted: verifiedBuild(bs),
+    buildCompleted,
     standardReady: readStandardPrebuild(bs).standardReady,
     standardPlaceholder: standardPlaceholderActive(bs),
+    status: interviewStatus(bs, { declared: priorCompletionDeclared, receipt }),
   });
 }

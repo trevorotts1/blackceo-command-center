@@ -631,6 +631,8 @@ test('registry: the council entry is registered once, under its allocated id', (
   // PBB-388 measurement, which printed 173 175):
   // (npx tsx -e "import('./src/lib/db/migrations').then(m=>console.log(m.migrations.length, Math.max(...m.migrations.map(x=>parseInt(x.id,10)).filter(n=>!Number.isNaN(n)))))" -> 174 176).
   // Migration 177 `launch_approvals` (PRD-32, U-approval-01) then moved it to 175 177, re-derived 2026-11-02.
+  // F23 migration 178 `launch_governed_domain` moved it to 176 178, re-derived 2026-11-08.
+  // Migration 179 `approval_requests_inbox` then moved it to 177 179, re-derived 2026-11-12.
   // CC feature-wiring recovery (2026-10-21, migration da_challenge_review_fields):
   // the registry grew from 170 to 171 entries; the count assertion moves with every
   // migration addition, same as _head-migration.ts's derived contract (keep in sync).
@@ -641,11 +643,11 @@ test('registry: the council entry is registered once, under its allocated id', (
   // the composed array to 172, but the pin was not moved with it — it described literal
   // entries while asserting migrations.length. Unrelated to the 173 -> 174 renumber,
   // which by definition changes no count.
-  assert.equal(report.total, 175, '174 literal registry migrations + the council entry = 175 composed array entries');
+  assert.equal(report.total, 185, '184 literal registry migrations + the council entry = 185 composed array entries (187 owner_questions_social_kinds (E10) and 186 general_department_restamp (CORE-03) added 2026-12-07; 185 backfill_ad_campaign_source added 2026-12-06; 184 approval_kinds_helper_nine added 2026-12-06; 183 workspace_department_group_restamp added 2026-12-05)');
   // The DA entry was renumbered 173 -> 174 to clear a duplicate id with main's
   // 'launch_run_storage_contract' (which keeps 173). Highest id follows every
-  // addition: CTR-165's migration 176 'council_capability_snapshot' is the head.
-  assert.equal(report.maxNumeric, 177, 'highest numeric id is 177 (launch_approvals, PRD-32); 176 is council_capability_snapshot (CTR-165); da_challenge_review_fields sits at 174 after its 173 -> 174 renumber, mainline launch contract holds 173, council sits at its allocated id 172');
+  // addition: E10's migration 187 'owner_questions_social_kinds' is the head (186 is CORE-03's general_department_restamp, 185 is F9's backfill_ad_campaign_source).
+  assert.equal(report.maxNumeric, 187, 'highest numeric id is 187 (owner_questions_social_kinds); 186 is general_department_restamp; 185 is backfill_ad_campaign_source; 184 is approval_kinds_helper_nine; 183 is workspace_department_group_restamp; 182 is workspace_department_group; 181 is approval_requests_paid_asset_budget; 180 is owner_questions; 179 is approval_requests_inbox; 178 is F23 launch_governed_domain; 177 is launch_approvals (PRD-32); 176 is council_capability_snapshot (CTR-165); da_challenge_review_fields sits at 174 after its 173 -> 174 renumber, mainline launch contract holds 173, council sits at its allocated id 172');
   assert.equal(report.ledger, 1, 'the runner recorded the council migration exactly once');
   // The real chain also applies CTR-165's migration 176
   // (council_capability_snapshots), which is NOT part of the council schema

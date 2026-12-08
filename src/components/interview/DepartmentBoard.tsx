@@ -10,6 +10,17 @@
  * gates the enforcer uses, so the Build button can never arm on an unfinished
  * board.
  *
+ * ── "Looks good — keep all" (BU-15, WF-016) ─────────────────────────────────
+ * The common case is one tap instead of 29. On a standard-first box the button
+ * records NOTHING per department (they are already built — silence = keep) and
+ * only answers the gate question `department_review` with `keep-all`. On an
+ * older box the button POSTs `{bulk:'keep-all'}` to /api/interview/decision,
+ * which presses the same record-dept-decision.sh button for every expected
+ * department that carries no recorded decision, one after another, stopping on
+ * the first failure — and only then answers the gate question. After any single
+ * card change the board answers the same gate question with `edited`, once no
+ * removal is waiting on its loss warning. "Later" no longer exists on screen.
+ *
  * ── Where the data comes from (files are the single source of truth) ─────────
  *   • GET /api/interview/canonical-departments → the LIVE floor set
  *     (mandatory + universal-primary-for-your-industry). The count is NEVER
@@ -22,7 +33,7 @@
  *     reflects them.
  *
  * ── The ONLY writer ──────────────────────────────────────────────────────────
- * Every YES / NO / LATER press POSTs /api/interview/decision, which presses the
+ * Every YES / NO press POSTs /api/interview/decision, which presses the
  * exact same record-dept-decision.sh button the Telegram agent presses. This
  * board never hand-writes a decision and never touches the state file directly;
  * a NO therefore becomes a provenanced, HONORED decline (shows "Skipped", is not
@@ -69,6 +80,10 @@ import {
   ivScreenVariants,
 } from './interview-theme';
 import DeptCard, { type DeptVerb } from './DeptCard';
+import { fetchWithCsrfHeal } from '@/lib/interview/browser-recovery';
+import { DEPARTMENTS, INTERVIEW_DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
+import { buildAnswerPayload } from '@/lib/interview/answer-payload';
+import registryRaw from '@/lib/interview-questions.v2.json';
 
 /* -------------------------------------------------------------------------- */
 /* JSON shapes (mirror the API routes; no Node import leaks into the bundle)   */
@@ -123,6 +138,80 @@ interface CustomDept {
 interface MergePrompt {
   name: string;
   matchName: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* custom departments live on the SERVER (DEC6 CUST-B, fixes CUST-2 / UX-2)    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The registry question the owner's own list is answered under (CUST-A adds it,
+ * `askedWith: department_review`). One question, so the list is stored exactly
+ * like every other answer: in the transcript, under
+ * `canonicalReconciliation.customDepartments`.
+ */
+const CUSTOM_DEPARTMENTS_QID = 'custom_departments';
+
+/**
+ * The list's line format, byte-identical to the registry's own example:
+ * "Name: one sentence". The question asks for a name plus a sentence, the build
+ * reads the same shape, and `titleRequired` is satisfied for two or more.
+ */
+function customLine(dept: CustomDept): string {
+  return `${dept.name}: ${dept.oneLiner}`;
+}
+
+/**
+ * What is saved when the owner removes every added department.
+ *
+ * The answer route never stores an empty answer (the gate refuses an empty
+ * text, and the transcript is append-only), so "I removed them all" needs a
+ * value. It reads as a plain answer to the question the owner was asked, and
+ * the parser below maps it back to an empty list — so a reload shows no custom
+ * cards, which is what the owner chose.
+ */
+const CUSTOM_NONE_ANSWER = 'No custom teams';
+
+/** True for the saved "there are none" answer (and the plain words for it). */
+function isNoneAnswer(answer: string): boolean {
+  return /^(no custom teams|none|n\/a)\.?$/i.test(answer.trim());
+}
+
+/**
+ * Parse the saved answer back into cards. Tolerant on purpose: the owner may
+ * have typed the lines by hand into a chat, so a line with no colon is still a
+ * department (its sentence is then the standard one). Empty/blank/"none" → no
+ * cards.
+ */
+function parseCustomList(answer: string | null | undefined): CustomDept[] {
+  if (!answer) return [];
+  const out: CustomDept[] = [];
+  const seen = new Set<string>();
+  for (const raw of answer.split(/\r?\n|\s\|\s/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (isNoneAnswer(line)) continue;
+    const colon = line.indexOf(':');
+    const name = (colon > 0 ? line.slice(0, colon) : line).trim();
+    if (!name) continue;
+    const oneLiner =
+      (colon > 0 ? line.slice(colon + 1) : '').trim() || 'A department specific to your business.';
+    const id = slugId(name);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, oneLiner });
+  }
+  return out;
+}
+
+/** The prompt the transcript records for the list answer (registry wording). */
+function customDepartmentsPrompt(): string {
+  const questions = (registryRaw as { questions?: Array<{ id?: string; prompt?: string }> })
+    .questions ?? [];
+  return (
+    questions.find((q) => q.id === CUSTOM_DEPARTMENTS_QID)?.prompt ??
+    'Is there a team you need that is not on this list?'
+  );
 }
 
 export interface DepartmentBoardProps {
@@ -214,6 +303,88 @@ function emojiFor(id: string): string {
   return DEPT_EMOJI[key] ?? DEPT_EMOJI[norm(id)] ?? '🏛️';
 }
 
+/* -------------------------------------------------------------------------- */
+/* the ten-department view (UI-01)                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One saved decision, exactly the entry the writer stores in
+ * `canonicalReconciliation.decisions[<specialty id>]`:
+ * `{decision, source, decidedAt, decidedBy, sessionId}`. A bare verb string is
+ * also accepted because that is how older state files can read back.
+ */
+export interface SavedDecisionEntry {
+  decision?: string;
+}
+export type SavedDecisionMap = Record<string, SavedDecisionEntry | string | null | undefined>;
+
+export interface BoardSpecialty {
+  id: string;
+  name: string;
+  /** Per-specialty keep/remove is what gets saved. */
+  kept: boolean;
+}
+
+export interface BoardDepartment {
+  id: string;
+  label: string;
+  specialties: BoardSpecialty[];
+  kept: number;
+  total: number;
+  /** Three-state card summary: all kept / some kept / none kept. */
+  state: 'all' | 'some' | 'none' | null;
+}
+
+/** Absence is a keep (opt-out model); only an explicit `no` removes. */
+function specialtyKept(entry: SavedDecisionMap[string]): boolean {
+  if (entry == null) return true;
+  const verb = typeof entry === 'string' ? entry : entry.decision;
+  return verb !== 'no';
+}
+
+function nameFromId(id: string): string {
+  return id
+    .split('-')
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+/**
+ * General is the eleventh department and every box has it (DEC6 plan section
+ * 11), so it cannot be removed in the interview — like the CEO. This is the one
+ * predicate the board and its card use to decide whether a remove control is
+ * rendered; it is exported so a test can pin the rule without a DOM.
+ */
+export function isRemovableDepartment(id: string): boolean {
+  return id !== 'general';
+}
+
+/**
+ * Build the board's cards from the vendored group map. The ten departments come
+ * first in master order; General is last (DEC6 CORE-03). Every shipped
+ * specialty appears under exactly one card; a saved decision is read per
+ * specialty and rolls up to the card's three-state summary.
+ */
+export function buildDepartmentBoard(
+  saved: SavedDecisionMap = {},
+  names: Record<string, string> = {},
+  { includeGeneral = false }: { includeGeneral?: boolean } = {},
+): BoardDepartment[] {
+  const departments = includeGeneral ? INTERVIEW_DEPARTMENTS : DEPARTMENTS;
+  return departments.map(({ id, label }) => {
+    const specialties = specialtiesOf(id).map((specialtyId) => ({
+      id: specialtyId,
+      name: names[specialtyId] ?? nameFromId(specialtyId),
+      kept: specialtyKept(saved[specialtyId]),
+    }));
+    const total = specialties.length;
+    const kept = specialties.reduce((count, specialty) => count + (specialty.kept ? 1 : 0), 0);
+    const state = total === 0 ? null : kept === total ? 'all' : kept === 0 ? 'none' : 'some';
+    return { id, label, specialties, kept, total, state };
+  });
+}
+
 const ZERO_COVERAGE: DecisionCoverage = {
   complete: false,
   expected: [],
@@ -253,7 +424,12 @@ export default function DepartmentBoard({
   const [localDecisions, setLocalDecisions] = useState<Record<string, DeptVerb>>({});
 
   // Owner-added departments (kept by default; passed to /state as implicit-YES).
+  // DEC6 CUST-B: the list is SERVER state. It is loaded from the answers read
+  // and every change is saved through the normal answer route — page memory is
+  // a display cache only, never the record.
   const [customs, setCustoms] = useState<CustomDept[]>([]);
+  const [customsBusy, setCustomsBusy] = useState(false);
+  const [customsError, setCustomsError] = useState<string | null>(null);
 
   // Per-card write state.
   const [busyDept, setBusyDept] = useState<string | null>(null);
@@ -263,6 +439,10 @@ export default function DepartmentBoard({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [mergePrompt, setMergePrompt] = useState<MergePrompt | null>(null);
+
+  // "Looks good — keep all" (BU-15): one tap for the common case.
+  const [keepAllBusy, setKeepAllBusy] = useState(false);
+  const [keepAllError, setKeepAllError] = useState<string | null>(null);
 
   // Keep the latest custom-id lists for the /state query without re-creating
   // loadState on every custom change.
@@ -322,13 +502,77 @@ export default function DepartmentBoard({
     }
   }, []);
 
+  /* ---- the saved custom list (server truth, read back from the answers) ---- */
+
+  /**
+   * Read the owner's saved list from GET /api/interview/answers — the existing
+   * read-back that parses the canonical transcript. A transport failure is NOT
+   * "you have none": it leaves the cards as they are and reports, so a network
+   * hiccup can never silently wipe what the owner saved.
+   */
+  const loadCustoms = useCallback(async () => {
+    try {
+      const res = await fetch('/api/interview/answers', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { groups?: Array<{ answers?: Array<{ questionId?: string; answer?: string }> }> };
+      const rows = (data.groups ?? []).flatMap((group) => group.answers ?? []);
+      const saved = rows.filter((row) => row.questionId === CUSTOM_DEPARTMENTS_QID);
+      const merged = parseCustomList(saved.map((row) => row.answer ?? '').join('\n'));
+      setCustoms(merged);
+    } catch {
+      // Keep what is on screen; the next successful read reconciles it.
+    }
+  }, []);
+
+  /**
+   * Save the whole list through the normal answer route, then re-read the saved
+   * list so the screen shows SERVER truth (never the optimistic guess). The
+   * gate refuses (`409`) when the team screen is not the current question; that
+   * is normal (the owner came back later) and never breaks the page.
+   */
+  const saveCustoms = useCallback(
+    async (next: CustomDept[]): Promise<boolean> => {
+      setCustomsBusy(true);
+      setCustomsError(null);
+      try {
+        const answer = next.length > 0 ? next.map(customLine).join('\n') : CUSTOM_NONE_ANSWER;
+        const body = buildAnswerPayload({
+          question: { id: CUSTOM_DEPARTMENTS_QID, prompt: customDepartmentsPrompt(), section: 'team' },
+          value: answer,
+          sessionId,
+        });
+        const res = await fetch('/api/interview/answer', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...body, sessionId: sessionId ?? undefined }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { message?: string };
+          setCustomsError(
+            data.message ?? 'That didn’t save — please try again.',
+          );
+          return false;
+        }
+        await loadCustoms();
+        return true;
+      } catch {
+        setCustomsError('Network error — please try again.');
+        return false;
+      } finally {
+        setCustomsBusy(false);
+      }
+    },
+    [loadCustoms, sessionId],
+  );
+
   /* ---- initial + custom-change loads ---- */
 
   useEffect(() => {
     if (!autoLoad) return;
     void loadCatalog();
     void loadState();
-  }, [autoLoad, loadCatalog, loadState]);
+    void loadCustoms();
+  }, [autoLoad, loadCatalog, loadState, loadCustoms]);
 
   // Re-read coverage whenever the custom set changes (its ids alter the query).
   const customKey = customs.map((c) => c.id).join(',');
@@ -369,7 +613,7 @@ export default function DepartmentBoard({
     async (id: string, verb: DeptVerb, confirmLoss: boolean): Promise<{ ok: boolean; confirmPrompt?: { id: string; verb: DeptVerb; warning: string }; message?: string }> => {
       let res: Response;
       try {
-        res = await fetch('/api/interview/decision', {
+        res = await fetchWithCsrfHeal('/api/interview/decision', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -397,7 +641,66 @@ export default function DepartmentBoard({
     [sessionId],
   );
 
-  /* ---- record a YES / NO / LATER (the ONLY sanctioned writer) ---- */
+  /* ---- the team board's own gate answer (BU-15) ---- */
+
+  /**
+   * Answer the gate question `department_review` (choices: `keep-all` |
+   * `edited`) through /api/interview/answer — the single sanctioned writer for
+   * gate answers (it presses the gate, appends the transcript block and stamps
+   * progress). Best-effort: the board's own decision writes have already landed,
+   * and the gate refuses (`409 out_of_order`) whenever the board is not the
+   * current question — both are normal and neither may break the page.
+   */
+  const answerGateQuestion = useCallback(async (answer: 'keep-all' | 'edited') => {
+    try {
+      const res = await fetch('/api/interview/answer', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ questionId: 'department_review', answer }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /**
+   * "Looks good — keep all" (WF-016). Standard-first: every department is
+   * already built, so nothing is recorded per department — only the gate answer.
+   * Older box: the decision route records a real `yes` for every expected
+   * department that has no recorded decision, one after another, and stops at
+   * the first failure; only a clean bulk run answers the gate.
+   */
+  const keepAll = useCallback(async () => {
+    if (keepAllBusy || busyDept) return;
+    setKeepAllBusy(true);
+    setKeepAllError(null);
+    try {
+      if (!standardReady) {
+        const res = await fetch('/api/interview/decision', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ bulk: 'keep-all', sessionId: sessionId ?? undefined }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { message?: string };
+          setKeepAllError(
+            data.message ?? 'We couldn’t keep every department just now. Please try again.',
+          );
+          await loadState();
+          return;
+        }
+      }
+      await answerGateQuestion('keep-all');
+      await loadState();
+    } catch {
+      setKeepAllError('Network error — please try again.');
+    } finally {
+      setKeepAllBusy(false);
+    }
+  }, [keepAllBusy, busyDept, standardReady, sessionId, answerGateQuestion, loadState]);
+
+  /* ---- record a YES / NO (the ONLY sanctioned writer) ---- */
 
   const decide = useCallback(
     async (id: string, verb: DeptVerb) => {
@@ -452,8 +755,12 @@ export default function DepartmentBoard({
       // Re-read server truth so the coverage badge + complete flag reflect the
       // authoritative state, never the optimistic guess.
       await loadState();
+      // BU-15: a single card change answers the gate question with `edited`.
+      // Reached only when the write landed and no removal is waiting on its
+      // loss warning (both of those paths returned above).
+      void answerGateQuestion('edited');
     },
-    [busyDept, loadState, postDecision],
+    [busyDept, loadState, postDecision, answerGateQuestion],
   );
 
   /* ---- confirmed floor-decline retry (explicit owner acknowledgement) ---- */
@@ -503,7 +810,9 @@ export default function DepartmentBoard({
       setBusyDept(null);
     }
     await loadState();
-  }, [lossPrompt, busyDept, loadState, postDecision]);
+    // BU-15: the confirmed removal is the card's change — answer `edited`.
+    void answerGateQuestion('edited');
+  }, [lossPrompt, busyDept, loadState, postDecision, answerGateQuestion]);
 
   const cancelLossDecline = useCallback(() => {
     // Cancel leaves state untouched: the optimistic verb was already rolled
@@ -525,19 +834,28 @@ export default function DepartmentBoard({
     return names;
   }, [catalog, customs]);
 
-  const commitCustom = useCallback((name: string) => {
-    const clean = name.trim();
-    if (!clean) return;
-    const id = slugId(clean);
-    setCustoms((prev) =>
-      prev.some((c) => c.id === id)
-        ? prev
-        : [...prev, { id, name: clean, oneLiner: 'A department specific to your business.' }],
-    );
-    setNewName('');
-    setAdding(false);
-    setMergePrompt(null);
-  }, []);
+  const commitCustom = useCallback(
+    async (name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const id = slugId(clean);
+      if (customs.some((c) => c.id === id)) {
+        setNewName('');
+        setAdding(false);
+        setMergePrompt(null);
+        return;
+      }
+      const next = [
+        ...customs,
+        { id, name: clean, oneLiner: 'A department specific to your business.' },
+      ];
+      setNewName('');
+      setAdding(false);
+      setMergePrompt(null);
+      await saveCustoms(next);
+    },
+    [customs, saveCustoms],
+  );
 
   const tryAddCustom = useCallback(() => {
     const clean = newName.trim();
@@ -548,34 +866,37 @@ export default function DepartmentBoard({
       setMergePrompt({ name: clean, matchName: collision });
       return;
     }
-    commitCustom(clean);
+    void commitCustom(clean);
   }, [newName, existingNames, commitCustom]);
 
-  const removeCustom = useCallback((id: string) => {
-    setCustoms((prev) => prev.filter((c) => c.id !== id));
-  }, []);
-
-  /* ---- per-card status resolution (server truth first) ---- */
-
-  const verbFor = useCallback(
-    (id: string): DeptVerb | null => {
-      const key = norm(id);
-      // Server-honored decline wins.
-      if (declinedSet.has(key)) return 'no';
-      // Optimistic (just-clicked) verb shows immediately.
-      const local = localDecisions[id];
-      if (local) return local;
-      // Covered-but-not-declined and no local verb → a kept "yes".
-      if (coveredSet.has(key)) return 'yes';
-      // AI Workforce standard-first (PHASE 6 item 6): on a standard-prebuilt box
-      // every canonical department is built-KEEP by default — the foundation
-      // already exists. null would show "Not yet" with YES/NO/LATER controls,
-      // which is the legacy build-from-scratch third state (the bug).
-      if (standardReady) return 'yes';
-      return null;
+  const removeCustom = useCallback(
+    (id: string) => {
+      void saveCustoms(customs.filter((c) => c.id !== id));
     },
-    [declinedSet, coveredSet, localDecisions, standardReady],
+    [customs, saveCustoms],
   );
+
+  /* ---- the department cards, specialties rolled up underneath ---- */
+
+  const departmentCards = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const entry of catalog?.mandatory ?? []) names[entry.id] = entry.display_name;
+    for (const entry of catalog?.universal_primary_vertical ?? []) names[entry.id] = entry.display_name;
+    const saved: SavedDecisionMap = {};
+    for (const { id } of INTERVIEW_DEPARTMENTS) {
+      for (const specialtyId of specialtiesOf(id)) {
+        const local = localDecisions[specialtyId];
+        if (local) {
+          saved[specialtyId] = { decision: local };
+          continue;
+        }
+        const key = norm(specialtyId);
+        if (declinedSet.has(key)) saved[specialtyId] = { decision: 'no' };
+        else if (coveredSet.has(key)) saved[specialtyId] = { decision: 'yes' };
+      }
+    }
+    return buildDepartmentBoard(saved, names, { includeGeneral: true });
+  }, [catalog, localDecisions, declinedSet, coveredSet]);
 
   /* ---- derived counts (never a hardcoded total) ---- */
 
@@ -618,9 +939,6 @@ export default function DepartmentBoard({
     );
   }
 
-  const mandatory = catalog.mandatory ?? [];
-  const recommended = catalog.universal_primary_vertical ?? [];
-
   return (
     <div className={ivcx(iv.dark, className)}>
       <div className={iv.stage} style={{ maxWidth: '68rem' }}>
@@ -642,6 +960,33 @@ export default function DepartmentBoard({
           <CompleteBadge complete={boardComplete} remaining={remaining} />
         </header>
 
+        {/* ── one tap for the common case (BU-15) ─────────────────────────── */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' }}>
+          <button
+            type="button"
+            onClick={() => void keepAll()}
+            disabled={keepAllBusy || busyDept !== null}
+            className={ivcx(iv.btnPrimary, keepAllBusy && 'is-busy')}
+            data-keep-all="true"
+          >
+            {keepAllBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+            ) : (
+              <Check className="h-4 w-4" aria-hidden />
+            )}
+            Looks good — keep all
+          </button>
+        </div>
+        {keepAllError && (
+          <p
+            role="alert"
+            style={{ margin: 0, fontSize: '0.85rem', color: '#F0B429', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+          >
+            <AlertTriangle className="h-4 w-4" aria-hidden />
+            {keepAllError}
+          </p>
+        )}
+
         {/* ── un-provenanced-decline warning (gate #8 mirror) ─────────────── */}
         {coverage.rejections.length > 0 && (
           <div
@@ -657,61 +1002,50 @@ export default function DepartmentBoard({
           </div>
         )}
 
-        {/* ── core (mandatory) departments ────────────────────────────────── */}
+        {/* ── every department; specialties expand underneath ──────────────── */}
         <Section
-          title="Core departments"
-          subtitle={standardReady ? 'Every company runs on these — already built and ready to tune.' : 'Every company runs on these.'}
+          title="Your departments"
+          subtitle={
+            standardReady
+              ? 'The ten departments plus General, already built. Open one to keep or remove each specialty.'
+              : 'The ten departments plus General. Open one to keep or remove each specialty.'
+          }
         >
           <CardGrid>
-            {mandatory.map((d) => (
-              <DeptCard
-                key={d.id}
-                id={d.id}
-                name={d.display_name}
-                oneLiner={d.one_liner}
-                emoji={emojiFor(d.id)}
-                kind="core"
-                decision={verbFor(d.id)}
-                covered={coveredSet.has(norm(d.id)) || declinedSet.has(norm(d.id))}
-                needsReconfirm={rejectionSet.has(norm(d.id))}
-                busy={busyDept === d.id}
-                error={cardErrors[d.id] ?? null}
-                disabled={busyDept !== null && busyDept !== d.id}
-                onDecide={(verb) => void decide(d.id, verb)}
-                standardReady={standardReady}
-              />
-            ))}
-          </CardGrid>
-        </Section>
-
-        {/* ── recommended (universal-primary) departments ─────────────────── */}
-        {recommended.length > 0 && (
-          <Section
-            title="Recommended for your industry"
-            subtitle={standardReady ? 'A great fit for what you do — already built, keep or opt out.' : 'A great fit for what you do — keep them or opt out.'}
-          >
-            <CardGrid>
-              {recommended.map((d) => (
+            {departmentCards.map((department) => {
+              const busySpecialty = department.specialties.some((s) => s.id === busyDept);
+              const error =
+                department.specialties
+                  .map((s) => cardErrors[s.id])
+                  .find((message) => Boolean(message)) ?? null;
+              return (
                 <DeptCard
-                  key={d.id}
-                  id={d.id}
-                  name={d.display_name}
-                  oneLiner={d.one_liner}
-                  emoji={emojiFor(d.id)}
-                  kind="recommended"
-                  decision={verbFor(d.id)}
-                  covered={coveredSet.has(norm(d.id)) || declinedSet.has(norm(d.id))}
-                  needsReconfirm={rejectionSet.has(norm(d.id))}
-                  busy={busyDept === d.id}
-                  error={cardErrors[d.id] ?? null}
-                  disabled={busyDept !== null && busyDept !== d.id}
-                  onDecide={(verb) => void decide(d.id, verb)}
+                  key={department.id}
+                  id={department.id}
+                  name={department.label}
+                  oneLiner={`${department.total} specialties — ${department.specialties
+                    .map((s) => s.name)
+                    .join(', ')}`}
+                  emoji={emojiFor(department.id)}
+                  kind="core"
+                  decision={department.state === 'none' ? 'no' : department.state ? 'yes' : null}
+                  covered={department.state !== null}
+                  needsReconfirm={department.specialties.some((s) => rejectionSet.has(norm(s.id)))}
+                  busy={busySpecialty}
+                  error={error}
+                  disabled={busyDept !== null && !busySpecialty}
+                  specialties={department.specialties}
+                  onToggleSpecialty={
+                    isRemovableDepartment(department.id)
+                      ? (specialtyId, nextKept) => void decide(specialtyId, nextKept ? 'yes' : 'no')
+                      : undefined
+                  }
                   standardReady={standardReady}
                 />
-              ))}
-            </CardGrid>
-          </Section>
-        )}
+              );
+            })}
+          </CardGrid>
+        </Section>
 
         {/* ── your own additions (custom, opt-out model) ──────────────────── */}
         <Section
@@ -730,8 +1064,8 @@ export default function DepartmentBoard({
                   kind="custom"
                   decision="yes"
                   covered
-                  busy={false}
-                  disabled={busyDept !== null}
+                  busy={customsBusy}
+                  disabled={busyDept !== null || customsBusy}
                   onRemove={() => removeCustom(c.id)}
                 />
               ))}
@@ -746,9 +1080,18 @@ export default function DepartmentBoard({
               }}
               onChange={setNewName}
               onSubmit={tryAddCustom}
-              disabled={busyDept !== null}
+              disabled={busyDept !== null || customsBusy}
             />
           </CardGrid>
+          {customsError && (
+            <p
+              role="alert"
+              style={{ margin: 0, fontSize: '0.85rem', color: '#F0B429', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+            >
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {customsError}
+            </p>
+          )}
         </Section>
       </div>
 
@@ -758,7 +1101,7 @@ export default function DepartmentBoard({
           <MergeKeepDialog
             prompt={mergePrompt}
             onMerge={() => setMergePrompt(null)}
-            onKeep={() => commitCustom(mergePrompt.name)}
+            onKeep={() => void commitCustom(mergePrompt.name)}
             onCancel={() => setMergePrompt(null)}
           />
         )}

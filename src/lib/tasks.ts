@@ -60,6 +60,7 @@ import {
 import { ensureBlendGuardrail } from '@/lib/persona-dispatch';
 import { getBestSOPForTask, getPersonaSlots, type PersonaSlot, type SOP } from '@/lib/sops';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
 import { autoDispatchTask, recordDispatchFailure, PLANNING_PENDING_KEY } from '@/lib/task-dispatcher';
 import { bindOperatorPresentationContract, saveOperatorPresentationContract, type OperatorPresentationIntake } from '@/lib/presentation-operator-contract';
 import {
@@ -72,6 +73,7 @@ import { notifySystem } from '@/lib/notify';
 import { notifyOwnerAssigned } from '@/lib/owner-reports';
 import {
   sendRequesterAudienceAsk,
+  sendProviderChoiceAsk,
   type RequesterAudienceAskDelivery,
 } from '@/lib/jobs/trust-engine';
 import { loadTaskRow } from '@/lib/board/task-row-projection';
@@ -81,6 +83,75 @@ import { assertNoFixtureDerivedServerWrite } from '@/lib/fixture-guard';
 import type { Task, TaskPriority, Agent, PersonaBundle, TaskPersonaBundleRow } from '@/lib/types';
 import { extractNamedRecipient } from '@/lib/audience/named-recipient';
 import { AUDIENCE_ASK_TEXT, ANSWERED_AUDIENCE_SOURCES } from '@/lib/board/audience-chip';
+import {
+  openOwnerQuestion,
+  pushOwnerQuestion,
+  buildAudienceRecommendation,
+  closeOpenAudienceQuestion,
+} from '@/lib/owner-questions';
+
+// ─── DEPARTMENT NAME RULE (WFC P-02 / R-02) ──────────────────────────────────
+
+export interface TaskDepartmentNameResolution {
+  /** `false` only under the `refuse` policy for a multi-team department id. */
+  ok: boolean;
+  /** The value to store (or feed the router); `null` means cleared/absent. */
+  department: string | null;
+  /** The ten-department id that was cleared, when the `clear` policy fired. */
+  clearedDepartment: string | null;
+  /** The named department's teams (the refusal list / router limit). */
+  valid: string[];
+}
+
+/**
+ * WFC P-02 — the ONE rule for a department name entering a task, shared by
+ * agent intake (which refuses a multi-team department id, CC-04), task create
+ * (`createTaskCore`) and task edit (`PATCH /api/tasks/[id]`):
+ *
+ *   1. A live client workspace whose slug (or id) is that exact value wins —
+ *      the payload names a real team, not the ten-department grouping.
+ *   2. A ten-department name with exactly one team resolves to that team.
+ *   3. Any other ten-department name is cleared (`clear` policy), so the
+ *      router picks a real team, limited to that department's teams. The
+ *      `refuse` policy is intake's CC-04 contract: `ok:false` + `valid` teams.
+ *   4. Anything else canonicalizes exactly as it always did.
+ *
+ * A department id is not a specialty: stored raw, persona maps fall to the
+ * generic pool and SOP eligibility goes unfiltered (0 procedures).
+ */
+export function resolveTaskDepartmentName(
+  raw: string | null | undefined,
+  companyId: string | null | undefined,
+  policy: 'clear' | 'refuse' = 'clear',
+): TaskDepartmentNameResolution {
+  if (raw == null) return { ok: true, department: null, clearedDepartment: null, valid: [] };
+  const value = raw.trim();
+  if (!value) return { ok: true, department: null, clearedDepartment: null, valid: [] };
+
+  const workspace = companyId
+    ? queryOne<{ hit: number }>(
+        `SELECT 1 AS hit FROM workspaces
+          WHERE company_id = ? AND archived_at IS NULL
+            AND (lower(slug) = ? OR lower(id) = ?) LIMIT 1`,
+        [companyId, value.toLowerCase(), value.toLowerCase()],
+      )
+    : undefined;
+  if (workspace) return { ok: true, department: value, clearedDepartment: null, valid: [] };
+
+  const department = DEPARTMENTS.find((candidate) => candidate.id === value.toLowerCase());
+  if (department) {
+    const valid = specialtiesOf(department.id);
+    if (valid.length === 1) {
+      return { ok: true, department: valid[0], clearedDepartment: null, valid };
+    }
+    if (policy === 'refuse') {
+      return { ok: false, department: null, clearedDepartment: null, valid };
+    }
+    return { ok: true, department: null, clearedDepartment: department.id, valid };
+  }
+
+  return { ok: true, department: canonicalDeptSlug(value) || null, clearedDepartment: null, valid: [] };
+}
 
 // ─── SENTINEL GUARD HELPERS ──────────────────────────────────────────────────
 
@@ -1940,6 +2011,15 @@ export async function blockForOwnerConfirm(
     operatorOverride: true,
     machineDetail:
       `[AUDIENCE-CONFIRM] Unconfirmed past the deadline in build department "${department}" — HARD-HOLD, never house-voice.`,
+    ownerQuestion: (() => {
+      const facts = queryOne<{ title: string; description: string | null }>('SELECT title, description FROM tasks WHERE id = ?', [taskId]);
+      const rec = buildAudienceRecommendation(facts ?? { title: 'this task', description: null }, decision);
+      return {
+        kind: 'audience' as const,
+        recommendation: rec.text,
+        recommendedValue: rec.label,
+      };
+    })(),
   });
   const blocked = blockedResult.blocked;
   if (!blocked) return; // transition aborted (CAS lost / illegal / error) — no duplicate event/notify
@@ -1961,6 +2041,92 @@ export async function blockForOwnerConfirm(
     );
   } catch { /* notify best-effort */ }
   console.warn(`[audience-confirm] task ${taskId} HARD-HELD (blocked, OWNER) — department "${department}" never releases under house-voice`);
+}
+
+/**
+ * E6(a) — DECISION D2. Nobody answered "who will read this?" in time, so the
+ * card goes ahead with the audience the question already recommended, the
+ * client is told ONCE, and the answer stays correctable.
+ *
+ * The old behaviour at this instant was a red Blocked card on the client's own
+ * board for a decision the client was never asked to make quickly (and, in the
+ * hard-hold departments, a permanent OWNER block). Neither is the client's
+ * problem: the recommendation was already computed and shown when the question
+ * first went out, so the honest move is to use it and say so.
+ *
+ * What is written:
+ *   - the bundle/audience through the SAME confirm path the board's Answer
+ *     button uses, with source 'best_guess' — so the card keeps the
+ *     "(best guess)" chip and stays editable for a correction;
+ *   - one event for the operator audit trail;
+ *   - ONE client notice naming the audience and how to change it.
+ *
+ * Returns the label it went with, or null when nothing could be resolved (the
+ * caller then keeps its old hard-hold path — never a silent release).
+ */
+export async function applyRecommendedAudienceAtDeadline(
+  taskId: string,
+  decision: AudienceConfirmDecision,
+  rescore: typeof rescoreAudienceBlend = rescoreAudienceBlend,
+  sendAsk: RequesterAudienceAskSender = sendRequesterAudienceAsk,
+): Promise<{ label: string } | null> {
+  try {
+    const facts = queryOne<{ title: string; description: string | null }>(
+      'SELECT title, description FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    const rec = buildAudienceRecommendation(facts ?? { title: 'this task', description: null }, decision);
+    const label = (rec.label ?? '').trim();
+    if (!label) return null;
+
+    // Same confirm path the board's Answer button takes; 'best_guess' keeps the
+    // chip honest and leaves the audience editable for a correction. A card with
+    // no persona bundle has nothing to confirm against — it still gets the
+    // audience recorded below, which is what the correction path reads.
+    try {
+      confirmTaskAudience(taskId, { audienceLabel: label, source: 'best_guess' });
+    } catch (confirmErr) {
+      console.warn(`[audience-confirm] task ${taskId}: audience recorded without a persona bundle — ${(confirmErr as Error).message}`);
+    }
+    const row = queryOne<{ title: string; description: string | null; department: string | null; workspace_id: string | null }>(
+      'SELECT title, description, department, workspace_id FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    const dept = canonicalDeptSlug(row?.department || row?.workspace_id || '') || 'general';
+    await rescore(
+      taskId,
+      `${row?.title ?? ''}${row?.description ? `. ${row.description}` : ''}`.trim(),
+      dept,
+      label,
+    );
+    try {
+      run('UPDATE tasks SET audience_source = ?, audience_label = ? WHERE id = ?', ['best_guess', label, taskId]);
+    } catch { /* pre-090 tolerant */ }
+
+    try {
+      run(
+        `INSERT INTO events (id, type, task_id, message, created_at) VALUES (?, ?, ?, ?, ?)`,
+        [uuidv4(), 'audience_deadline_recommendation', taskId,
+          `Nobody answered "who will read this?" before the deadline, so the work went ahead for "${label}" — the audience the question recommended. The card keeps the (best guess) chip, so the answer can still be changed.`,
+          new Date().toISOString()],
+      );
+    } catch { /* audit best-effort */ }
+
+    // ONE client notice. Plain words, one clear correction path, no codes.
+    try {
+      sendAsk(
+        taskId,
+        `Nobody answered "who will read this?" in time, so we went ahead for ${label}. ` +
+          `If that is wrong, change it on the card and the work follows your answer.`,
+      );
+    } catch { /* requester notification best-effort — the work still proceeds */ }
+
+    console.log(`[audience-confirm] task ${taskId} deadline — went ahead with the recommended audience "${label}"`);
+    return { label };
+  } catch (err) {
+    console.warn(`[audience-confirm] applyRecommendedAudienceAtDeadline non-fatal for task ${taskId}:`, (err as Error).message);
+    return null;
+  }
 }
 
 /**
@@ -2008,9 +2174,37 @@ export function holdForAudienceConfirm(
       ? `This is going to ${decision.audienceLabel}. Is that who it's written for? This task is waiting until you answer.`
       : AUDIENCE_ASK_TEXT;
     let askDelivery: RequesterAudienceAskDelivery = 'send_failed';
+    // The client asks "what do you recommend?" — so the question carries a plain
+    // recommendation and is pushed ONCE through the owner-questions store. The
+    // injected sender still delivers it (requester chat first, owner chat next).
+    let pushedViaStore = false;
     try {
-      askDelivery = sendRequesterAudienceAskFn(taskId, audienceQuestion);
-    } catch { /* requester notification best-effort; retain send_failed */ }
+      const facts = queryOne<{ title: string; description: string | null }>('SELECT title, description FROM tasks WHERE id = ?', [taskId]);
+      const rec = buildAudienceRecommendation(facts ?? { title: 'this task', description: null }, decision);
+      const opened = openOwnerQuestion({
+        taskId, kind: 'audience', question: audienceQuestion, recommendation: rec.text, recommendedValue: rec.label,
+      });
+      if (opened.ok) {
+        const sender: (id: string, text: string) => RequesterAudienceAskDelivery = (id, text) => {
+          const first = sendRequesterAudienceAskFn(id, text);
+          if (first !== 'none (no requester_chat_id)') return first;
+          const viaOwner = sendProviderChoiceAsk(id, text);
+          return viaOwner === 'telegram' ? viaOwner : first;
+        };
+        const pushed = pushOwnerQuestion(opened.row.id, { send: sender, bypassQuietHours: true });
+        if (pushed.status === 'pushed' || pushed.status === 'undeliverable') {
+          askDelivery = pushed.delivery;
+          pushedViaStore = true;
+        } else if (pushed.status === 'already_pushed') {
+          pushedViaStore = true; // already asked once; never re-send
+        }
+      }
+    } catch { /* store best-effort: fall through to the plain ask */ }
+    if (!pushedViaStore) {
+      try {
+        askDelivery = sendRequesterAudienceAskFn(taskId, audienceQuestion);
+      } catch { /* requester notification best-effort; retain send_failed */ }
+    }
 
     try {
       run(
@@ -2210,6 +2404,8 @@ export function confirmTaskAudience(
     run('INSERT INTO events(id,type,task_id,message,created_at) VALUES(?,?,?,?,?)',
       [uuidv4(),'audience_confirmed',taskId,'Audience confirmed; refreshing the persona decision before dispatch.',new Date().toISOString()]);
   });
+  // The board (or an auto-answer) settled the audience: close the open owner question.
+  closeOpenAudienceQuestion(taskId, opts.audienceLabel ?? null);
 }
 
 
@@ -2806,8 +3002,19 @@ export async function createTaskCore(
   const creationCompanyId = taskRequestCompany(_db, workspaceId, input.idempotency_company_id || process.env.MC_COMPANY_ID);
   assertAgentCompany(_db, input.assigned_agent_id, creationCompanyId);
   assertAgentCompany(_db, input.created_by_agent_id, creationCompanyId);
-  if (!workspaceId && input.department) {
-    const canon = canonicalDeptSlug(input.department);
+
+  // WFC P-02 — a ten-department name never stays on a task. A live client
+  // workspace with that exact slug wins; a one-team department resolves to its
+  // team; any other ten-department name is CLEARED here (stored NULL) and the
+  // router below picks within that department's teams.
+  const departmentName = resolveTaskDepartmentName(input.department, creationCompanyId, 'clear');
+  const taskDepartment = departmentName.department;
+  const departmentTeamLimit = departmentName.clearedDepartment
+    ? specialtiesOf(departmentName.clearedDepartment)
+    : undefined;
+
+  if (!workspaceId && taskDepartment) {
+    const canon = canonicalDeptSlug(taskDepartment);
     if (canon) {
       const candidates = _db.prepare('SELECT id, slug FROM workspaces WHERE company_id = ? AND archived_at IS NULL AND (id = ? OR slug = ?) LIMIT 2')
         .all(creationCompanyId, canon, canon) as { id: string; slug: string }[];
@@ -2832,7 +3039,7 @@ export async function createTaskCore(
       const best = await getBestSOPForTask({
         title: input.title,
         description: input.description ?? undefined,
-        department: input.department ?? undefined,
+        department: taskDepartment ?? undefined,
         workspace_id: workspaceId,
       });
       if (best) {
@@ -2859,8 +3066,8 @@ export async function createTaskCore(
   // same canonicalDeptSlug() helper every other department write in this file
   // uses, so a UI-created task lands with the same department value a
   // department-tagged ingest task would get.
-  const resolvedDepartment = input.department
-    ? canonicalDeptSlug(input.department)
+  const resolvedDepartment = taskDepartment
+    ? canonicalDeptSlug(taskDepartment)
     : workspaceSlug
       ? canonicalDeptSlug(workspaceSlug)
       : null;
@@ -3007,7 +3214,7 @@ export async function createTaskCore(
   // prior ingest behavior. The CEO is thus a dispatcher, not a dumping ground:
   // a task only stays on the CEO when it genuinely scores to a master agent.
   let resolvedAgentId: string | null = input.assigned_agent_id || null;
-  let routedDepartment: string | null = input.department || null;
+  let routedDepartment: string | null = taskDepartment || null;
   let routedReason: string | null = null;
   if (!resolvedAgentId && !input.routing_hold_reason) {
     // Unit 3.4 — CAPABILITY MANIFEST gate BEFORE assigning: a podcast task must
@@ -3019,7 +3226,7 @@ export async function createTaskCore(
     // leave the task unassigned in backlog (the human-review fallback) and
     // surface the rescue SOP loudly — never invent an id like audio-podcast-editor.
     let podcastRoutingBlocked = false;
-    const taskDeptLabel = input.department ?? workspaceSlug;
+    const taskDeptLabel = taskDepartment ?? workspaceSlug;
     if (isPodcastTask(taskDeptLabel)) {
       const activation = podcastProcessorActivationStatus();
       if (!activation.activated) {
@@ -3067,7 +3274,7 @@ export async function createTaskCore(
         const snapshot = queryOne<Parameters<typeof commitIntakeAssignment>[0]>(
           'SELECT t.*, w.company_id FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id WHERE t.id=?', [id]);
         if (snapshot && !snapshot.assigned_agent_id) {
-          const decision = await routeTaskDecision({ ...snapshot, company_id: creationCompanyId, department: snapshot.department ?? undefined, capture_fallback: input.capture_fallback });
+          const decision = await routeTaskDecision({ ...snapshot, company_id: creationCompanyId, department: snapshot.department ?? undefined, department_teams: departmentTeamLimit, capture_fallback: input.capture_fallback });
           if (decision.status === 'assigned' && commitIntakeAssignment({ ...snapshot, company_id: creationCompanyId }, decision)) {
             resolvedAgentId = decision.routing.agentId;
             routedDepartment = decision.routing.department;
@@ -3141,7 +3348,7 @@ export async function createTaskCore(
   // updated_at, so the dispatcher's grace/backoff windows are untouched.
   ensureCampaignForTask(id, {
     workspaceId: workspaceId,
-    department: routedDepartment || input.department || null,
+    department: routedDepartment || taskDepartment || null,
     title: input.title,
   });
   // --- END CAMPAIGN BOARD FEED ---
@@ -3155,7 +3362,7 @@ export async function createTaskCore(
     `${input.title}${input.description ? `. ${input.description}` : ''}`.trim();
   const personaDepartment =
     canonicalDeptSlug(workspaceSlug) ||
-    (input.department ? canonicalDeptSlug(input.department) : null) ||
+    (taskDepartment ? canonicalDeptSlug(taskDepartment) : null) ||
     'general';
 
   let personaPinPromise: Promise<string | null>;

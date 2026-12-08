@@ -19,7 +19,7 @@ import { checkTriad, getBestSOPForTask } from '@/lib/sops';
 import { proposeDraftFromTask } from '@/lib/sop-learning';
 import { runQCOnReview } from '@/lib/qc-scorer';
 import { selectPersonaForTask, buildPersonaReason } from '@/lib/persona-selector';
-import { recordPersonaCompletions } from '@/lib/tasks';
+import { recordPersonaCompletions, resolveTaskDepartmentName } from '@/lib/tasks';
 import { recordBlockEvent } from '@/lib/block-events';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import { collectCompletionEvidence, noEvidenceMessage } from '@/lib/completion-evidence';
@@ -450,6 +450,22 @@ export async function PATCH(
     if (validatedData.sop_step_progress !== undefined) {
       updates.push('sop_step_progress = ?');
       values.push(validatedData.sop_step_progress);
+    }
+    // WFC P-02 / F-18 — the detail modal's Department picker. Only written when
+    // the key is actually present; null clears it back to "route automatically".
+    // The SAME one rule as create (resolveTaskDepartmentName): a live client
+    // workspace with that exact slug wins, a one-team department resolves to its
+    // team, any other ten-department name is cleared so no task ever carries it.
+    if (validatedData.department !== undefined) {
+      const editCompanyId = (existing as Task & { company_id?: string | null }).company_id
+        ?? queryOne<{ company_id: string | null }>(
+          'SELECT company_id FROM workspaces WHERE id = ?',
+          [(existing as Task).workspace_id ?? ''],
+        )?.company_id
+        ?? null;
+      const departmentName = resolveTaskDepartmentName(validatedData.department, editCompanyId, 'clear');
+      updates.push('department = ?');
+      values.push(departmentName.department ?? null);
     }
 
     // Blocked fields (migration 071): persist when setting status=blocked.

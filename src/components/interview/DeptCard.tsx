@@ -4,8 +4,8 @@
  * DeptCard — one department card on the Phase-5.5 decision board (P2-5).
  *
  * A PURE presentational card. It renders a single department (emoji + name +
- * one-liner), a COVERED / NOT-YET coverage badge, and the owner's YES / NO /
- * LATER choice — but it owns NO data and presses NO buttons of its own. Every
+ * one-liner), a COVERED / NOT-YET coverage badge, and the owner's YES / NO
+ * choice — but it owns NO data and presses NO buttons of its own. Every
  * decision is relayed up via `onDecide`; the parent <DepartmentBoard/> is the
  * only thing that talks to POST /api/interview/decision (the single sanctioned
  * writer → record-dept-decision.sh). Keeping this component write-free means a
@@ -13,8 +13,8 @@
  *
  * Two card shapes share this component:
  *   • kind 'core' / 'recommended' — a canonical department the client's Skill-23
- *     script knows by id. Gets the full YES / NO / LATER control. A NO becomes a
- *     provenanced, honored decline (it shows NO and is not built downstream).
+ *     script knows by id. Gets the YES / NO control. A NO becomes a provenanced,
+ *     honored decline (it shows NO and is not built downstream).
  *   • kind 'custom' — an owner-added department. It has no canonical id the
  *     recorder would accept, so it is KEPT by default (opt-out model) and offers
  *     a Remove control instead of decision buttons.
@@ -25,10 +25,10 @@
  * so the P3-4 jargon lint has nothing to flag.
  */
 
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Check,
-  Clock3,
   Loader2,
   X,
   Trash2,
@@ -42,6 +42,48 @@ import { iv, ivcx, ivStaggerChild } from './interview-theme';
 export type DeptVerb = 'yes' | 'no' | 'later';
 
 export type DeptKind = 'core' | 'recommended' | 'custom';
+
+/** The saved decision for one specialty inside a department. */
+export interface DeptSpecialty {
+  id: string;
+  name: string;
+  /** Saved keep/remove decision. This is the only field `hidden` never touches. */
+  kept: boolean;
+  /** Visibility only: a hidden specialty keeps its saved decision unchanged. */
+  hidden?: boolean;
+}
+
+/** A department card's three-state summary over its specialties. */
+export type DeptKeepState = 'all' | 'some' | 'none';
+
+export interface DeptKeepSummary {
+  state: DeptKeepState | null;
+  kept: number;
+  total: number;
+}
+
+/**
+ * Derive the card's three-state summary (all / some / none kept).
+ *
+ * Only `kept` counts. `hidden` is a view flag, so hiding a specialty must never
+ * read as a decline (or as a keep). An absent or empty list yields `state: null`.
+ */
+export function summarizeKeptSpecialties(
+  specialties?: readonly DeptSpecialty[] | null,
+): DeptKeepSummary {
+  const list = specialties ?? [];
+  const total = list.length;
+  if (total === 0) return { state: null, kept: 0, total: 0 };
+  const kept = list.reduce((count, specialty) => count + (specialty.kept ? 1 : 0), 0);
+  const state: DeptKeepState = kept === total ? 'all' : kept === 0 ? 'none' : 'some';
+  return { state, kept, total };
+}
+
+const KEEP_STATE_LABEL: Record<DeptKeepState, string> = {
+  all: 'All kept',
+  some: 'Some kept',
+  none: 'None kept',
+};
 
 export interface DeptCardProps {
   /** Canonical (or custom) department id — the value sent to the decision writer. */
@@ -66,15 +108,23 @@ export interface DeptCardProps {
   error?: string | null;
   /** Disable all controls (e.g. the catalog is still loading). */
   disabled?: boolean;
-  /** Relay a YES / NO / LATER press up to the board (core/recommended only). */
+  /** Relay a YES / NO press up to the board (core/recommended only). */
   onDecide?: (verb: DeptVerb) => void;
   /** Opt a custom department out of the workforce (custom only). */
   onRemove?: () => void;
   /**
+   * Per-specialty saved decisions. When supplied, the card renders the
+   * three-state summary (all / some / none kept) and the specialty list instead
+   * of the legacy department-level buttons. Per-specialty is what gets saved.
+   */
+  specialties?: readonly DeptSpecialty[];
+  /** Relay a specialty keep/remove press (never fired by the Hide control). */
+  onToggleSpecialty?: (specialtyId: string, nextKept: boolean) => void;
+  /**
    * AI Workforce standard-first (PHASE 6 item 6): true → the card shows the
    * THIRD state — KEEP (default, the foundation is already built) / REMOVE
    * (confirmed decline with loss warning) / TUNE (want to personalize content).
-   * Legacy boxes (false) keep the YES / NO / LATER build-from-scratch controls.
+   * Legacy boxes (false) keep the YES / NO build-from-scratch controls.
    */
   standardReady?: boolean;
 }
@@ -99,9 +149,14 @@ export default function DeptCard({
   disabled = false,
   onDecide,
   onRemove,
+  specialties,
+  onToggleSpecialty,
   standardReady = false,
 }: DeptCardProps) {
   const isCustom = kind === 'custom';
+  const [specialtiesHidden, setSpecialtiesHidden] = useState(false);
+  const hasSpecialties = (specialties?.length ?? 0) > 0;
+  const keepSummary = summarizeKeptSpecialties(specialties);
   // A custom department is kept by default, so it reads as covered even without
   // a written decision. Canonical cards are covered only on server confirmation
   // OR (PHASE 6 item 6) when the box is standard-prebuilt — the foundation is
@@ -159,7 +214,81 @@ export default function DeptCard({
       </p>
 
       {/* ── controls ───────────────────────────────────────────────────────── */}
-      {isCustom ? (
+      {hasSpecialties ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+            <span
+              data-dept-keep-state={keepSummary.state ?? undefined}
+              className={
+                keepSummary.state === 'none'
+                  ? iv.badgeDeclined
+                  : keepSummary.state === 'some'
+                    ? iv.badgePending
+                    : iv.badgeCovered
+              }
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {keepSummary.state ? KEEP_STATE_LABEL[keepSummary.state] : 'No specialties'}
+              {keepSummary.state === 'some' ? ` (${keepSummary.kept} of ${keepSummary.total})` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSpecialtiesHidden((hidden) => !hidden)}
+              className={iv.btnQuiet}
+              aria-expanded={!specialtiesHidden}
+              aria-label={specialtiesHidden ? `Show ${name} specialties` : `Hide ${name} specialties`}
+            >
+              {specialtiesHidden ? 'Show' : 'Hide'}
+            </button>
+          </div>
+          {!specialtiesHidden && (
+            <ul
+              style={{
+                listStyle: 'none',
+                margin: 0,
+                padding: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.35rem',
+              }}
+            >
+              {specialties?.map((specialty) => (
+                <li
+                  key={specialty.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
+                    fontSize: '0.85rem',
+                    color: 'var(--iv-ink-soft)',
+                  }}
+                >
+                  <span>{specialty.name}</span>
+                  {onToggleSpecialty ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleSpecialty(specialty.id, !specialty.kept)}
+                      disabled={disabled || busy}
+                      className={ivcx(iv.btnQuiet, busy && 'is-busy')}
+                      aria-pressed={specialty.kept}
+                      aria-label={
+                        specialty.kept
+                          ? `Remove ${specialty.name}`
+                          : `Keep ${specialty.name}`
+                      }
+                    >
+                      {specialty.kept ? 'Remove' : 'Keep'}
+                    </button>
+                  ) : (
+                    <span>{specialty.kept ? 'Kept' : 'Removed'}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : isCustom ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', color: 'var(--iv-accent-strong)' }}>
             <Check className="h-4 w-4" aria-hidden />
@@ -181,20 +310,34 @@ export default function DeptCard({
       ) : standardReady ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', color: 'var(--iv-accent-strong)' }}>
-            <Check className="h-4 w-4" aria-hidden />
-            In your workforce
+            {decision === 'no' ? (
+              <X className="h-4 w-4" aria-hidden />
+            ) : (
+              <Check className="h-4 w-4" aria-hidden />
+            )}
+            {decision === 'no' ? 'Will be removed' : 'In your workforce'}
           </span>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             {onDecide && (
               <button
                 type="button"
-                onClick={() => onDecide('no')}
+                onClick={() => onDecide(decision === 'no' ? 'yes' : 'no')}
                 disabled={disabled || busy}
                 className={ivcx(iv.btnQuiet, busy && 'is-busy')}
-                aria-label={`Remove ${name} from your workforce`}
+                aria-label={
+                  decision === 'no'
+                    ? `Keep ${name} in your workforce`
+                    : `Remove ${name} from your workforce`
+                }
               >
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Trash2 className="h-4 w-4" aria-hidden />}
-                Remove
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                ) : decision === 'no' ? (
+                  <Check className="h-4 w-4" aria-hidden />
+                ) : (
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                )}
+                {decision === 'no' ? 'Keep' : 'Remove'}
               </button>
             )}
           </div>
@@ -203,7 +346,7 @@ export default function DeptCard({
         <div
           role="group"
           aria-label={`Decision for ${name}`}
-          style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem' }}
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem' }}
         >
           <DecisionButton
             verb="yes"
@@ -212,14 +355,6 @@ export default function DeptCard({
             busy={busy}
             disabled={disabled}
             onClick={() => onDecide?.('yes')}
-          />
-          <DecisionButton
-            verb="later"
-            label="Decide later"
-            selected={decision === 'later'}
-            busy={busy}
-            disabled={disabled}
-            onClick={() => onDecide?.('later')}
           />
           <DecisionButton
             verb="no"
@@ -233,10 +368,12 @@ export default function DeptCard({
       )}
 
       {/* ── declined footnote (a NO shows NO and is not built) ──────────────── */}
-      {decision === 'no' && (
+      {!hasSpecialties && decision === 'no' && (
         <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--iv-ink-faint)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
           <X className="h-3.5 w-3.5" aria-hidden />
-          We won&apos;t build this — you can change your mind any time.
+          {standardReady
+            ? 'We will remove this team when your company is built. You can keep it instead.'
+            : "We won't build this — you can change your mind any time."}
         </p>
       )}
 
@@ -301,15 +438,9 @@ function CoverageBadge({
       </span>
     );
   }
-  if (later) {
-    return (
-      <span className={iv.badgePending} style={{ whiteSpace: 'nowrap' }}>
-        <Clock3 className="h-3.5 w-3.5" aria-hidden />
-        Later
-      </span>
-    );
-  }
-  if (keptByDefault) {
+  if (later || keptByDefault) {
+    // "Later" is gone from the screen (BU-15): an old record of it reads "Kept",
+    // exactly like a standard-first box's built-by-default department.
     return (
       <span className={iv.badgeCovered} style={{ whiteSpace: 'nowrap' }}>
         <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
@@ -326,7 +457,7 @@ function CoverageBadge({
 }
 
 /* -------------------------------------------------------------------------- */
-/* one YES / NO / LATER button                                                 */
+/* one YES / NO button                                                         */
 /* -------------------------------------------------------------------------- */
 
 function DecisionButton({
@@ -337,22 +468,22 @@ function DecisionButton({
   disabled,
   onClick,
 }: {
-  verb: DeptVerb;
+  verb: 'yes' | 'no';
   label: string;
   selected: boolean;
   busy: boolean;
   disabled: boolean;
   onClick: () => void;
 }) {
-  const base = verb === 'yes' && selected ? iv.btnPrimary : verb === 'later' ? iv.btnQuiet : iv.btnGhost;
-  const Icon = verb === 'yes' ? Check : verb === 'later' ? Clock3 : X;
-  // The primary variant already reads as "chosen"; give the ghost/quiet variants
-  // an explicit selected ring so a chosen NO / LATER is unmistakable on the dark
-  // panel (there is no generic .iv-btn.is-selected rule in globals.css).
+  const base = verb === 'yes' && selected ? iv.btnPrimary : iv.btnGhost;
+  const Icon = verb === 'yes' ? Check : X;
+  // The primary variant already reads as "chosen"; give the ghost variant an
+  // explicit selected ring so a chosen NO is unmistakable on the dark panel
+  // (there is no generic .iv-btn.is-selected rule in globals.css).
   const selectedRing =
-    selected && !(verb === 'yes')
+    selected && verb === 'no'
       ? {
-          borderColor: verb === 'no' ? 'var(--iv-line-strong)' : 'var(--iv-accent-ring)',
+          borderColor: 'var(--iv-line-strong)',
           boxShadow: '0 0 0 2px var(--iv-accent-wash)',
           color: 'var(--iv-ink)',
         }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHmac } from 'crypto';
 import { UpdateAdCampaignStageSchema } from '@/lib/validation';
-import { moveAdStage, getAdCampaign, AdCampaignError, TransitionError } from '@/lib/ad-campaigns';
+import { moveAdStage, getAdCampaign, listAdCardQuestions, AdCampaignError, TransitionError } from '@/lib/ad-campaigns';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -73,6 +73,9 @@ export async function PATCH(
 }
 
 // GET /api/ad-campaigns/[id] — fetch a run (campaign + cards) by job_id.
+// F10 (c) — each card's client question, answer, source and time ride along in
+// `card_questions`, so the board can show what the client was asked and what
+// they said without a second read of the question store.
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -82,5 +85,5 @@ export async function GET(
   if (!campaign) {
     return NextResponse.json({ error: 'ad campaign not found' }, { status: 404 });
   }
-  return NextResponse.json({ campaign, cards });
+  return NextResponse.json({ campaign, cards, card_questions: listAdCardQuestions(id) });
 }

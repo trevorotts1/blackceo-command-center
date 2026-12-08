@@ -6,10 +6,7 @@
  * `/api/cron/register` route without double-scheduling on Next.js hot reload
  * or repeated calls.
  *
- * Jobs:
- *   - model-refresh:  weekly, Sunday 03:00 (server local time)
- *   - usage-refresh:  every 6 hours
- *   - memory-index:   hourly, on the hour
+ * Jobs: see the JOBS array below (about forty; each entry carries its own comment).
  *
  * Each job is wrapped so a thrown error never crashes the scheduler. Errors
  * are logged and the next tick will run normally.
@@ -80,6 +77,11 @@ import {
   runHqChatReconcile,
   HQ_CHAT_RECONCILE_CRON,
 } from './hq-chat-reconcile';
+import {
+  runOwnerMorningReport,
+  OWNER_MORNING_REPORT_CRON_EXPR,
+  OWNER_MORNING_REPORT_CRON_TIMEZONE,
+} from './owner-morning-report';
 import { runEnvAudit } from '@/lib/env-auditor';
 import {
   resolveStaleTaskSweepKillFlag,
@@ -524,7 +526,8 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
     },
   },
   { name: 'dispatch-intents', expr: '*/2 * * * *', fn: runDispatchIntentSweep },
-  { name: 'execution-reconcile', expr: '*/2 * * * *', fn: runExecutionCompletionReconcile },
+  // LEASE: 5 min, not the 90s default — one run reads the gateway history of every in-progress task (see the qc-review-sweep note below for the same fault).
+  { name: 'execution-reconcile', expr: '*/2 * * * *', fn: runExecutionCompletionReconcile, timeoutMs: 300_000 },
   // provider-ledger: every 5 minutes — refresh each provider's remaining
   // balance from that vendor's OWN documented endpoint (resource-ledger.ts
   // carries a doc URL per provider). A provider that publishes no balance is
@@ -721,6 +724,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
             `sent ${result.sent}, skipped ${result.skipped}`,
         );
       }
+      return result;
     },
   },
 
@@ -745,6 +749,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
           `[cron] backlog-redispatch: scanned ${result.scanned} stuck task(s), re-dispatched ${result.dispatched}`,
         );
       }
+      return result;
     },
   },
 
@@ -774,6 +779,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
             `pinned ${result.pinned}, left ${result.leftPersonaless} personaless (mechanical)`,
         );
       }
+      return result;
     },
   },
 
@@ -792,7 +798,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
       const killFlag = resolveStaleTaskSweepKillFlag();
       if (killFlag.disabled) {
         console.log(`[cron] stale-task-sweep: ${killFlagSkipReason(killFlag)} — skipping (stale tasks NOT escalated)`);
-        return;
+        return { skippedReason: killFlagSkipReason(killFlag) };
       }
       const result = await runStaleTaskSweep();
       if (result.skippedReason) {
@@ -810,6 +816,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
           `${endStated > 0 ? ` (${(result.budgetEndStatedIds ?? []).join(', ')})` : ''}`,
         );
       }
+      return result;
     },
   },
 
@@ -819,7 +826,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
   // (execution-watcher) and the 24h stale-task-sweep never mark such a task
   // blocked nor alert the operator within a useful window — this is that missing
   // supervisor: block + free the agent + alert the operator once. Tune with
-  // STUCK_IN_PROGRESS_MINUTES (default 45); disable with
+  // STUCK_IN_PROGRESS_MINUTES (default 180); disable with
   // DISABLE_STUCK_IN_PROGRESS_SWEEP=1.
   {
     name: 'stuck-in-progress-sweep',
@@ -833,6 +840,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
           `blocked ${result.blocked}${result.blocked > 0 ? ` (${result.blockedIds.join(', ')})` : ''}`,
         );
       }
+      return result;
     },
   },
 
@@ -861,6 +869,27 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
     },
   },
 
+  // workforce-build-kick: every 15 minutes (:07/:22/:37/:52) — BU-30. Starts
+  // the agent turn a shell script cannot: reads build-state and, when the
+  // interview is complete and build-eligible and a build is WANTED, opens the
+  // gateway session and sends the ONE [WORKFORCE-RESUME] message. Bounded to
+  // one kick per 20 minutes and at most 12 per build. It never runs for a
+  // client tenant on a shared host — that, and only that, is its
+  // `skippedReason` (U-16/CC-058 reserve the field for "switched off").
+  // LEASE: 2 min, not the 90s default — a gateway connect plus send can exceed it.
+  // The module is imported dynamically so the scheduler never statically pulls
+  // the OpenClaw gateway client into every host boot path (council-outbox-pump
+  // above does the same).
+  {
+    name: 'workforce-build-kick',
+    expr: '7,22,37,52 * * * *',
+    timeoutMs: 120_000,
+    fn: async () => {
+      const { kickWorkforceBuild } = await import('./workforce-build-kick');
+      return kickWorkforceBuild('scheduled-job');
+    },
+  },
+
   // weekly-done-clear: Sunday 07:00 America/New_York — soft-archive all done
   // tasks (sets archived_at, never hard-deletes). Idempotent: a second run in
   // the same week is a no-op. Disable with DISABLE_WEEKLY_DONE_CLEAR=1.
@@ -875,6 +904,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
           ? `[cron] weekly-done-clear: skipped — ${result.skippedReason}`
           : `[cron] weekly-done-clear: archived ${result.archivedCount} done task(s)`,
       );
+      return result;
     },
   },
 
@@ -999,6 +1029,7 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
             `done-archived=${result.doneArchived}, stale-nudged=${result.staleNudged}, stale-archived=${result.staleArchived}`,
         );
       }
+      return result;
     },
   },
 
@@ -1138,7 +1169,33 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
       return result;
     },
   },
+
+  // owner-morning-report: every 10 minutes, and the job itself decides. The
+  // plan's 07:30 local send (section 10) is checked against
+  // OWNER_MORNING_REPORT_TIME; a tick before it, inside quiet hours, or after
+  // the day's one send does nothing. The claim is an `events` row keyed on the
+  // client's local date, so a restart or a double tick never sends twice.
+  // Disable with DISABLE_OWNER_MORNING_REPORT=1.
+  {
+    name: 'owner-morning-report',
+    expr: OWNER_MORNING_REPORT_CRON_EXPR,
+    fn: async () => {
+      const result = await runOwnerMorningReport();
+      if (result.skippedReason) {
+        console.log(`[cron] owner-morning-report: skipped — ${result.skippedReason}`);
+      } else {
+        console.log(`[cron] owner-morning-report: sent to ${result.sent} channel(s)`);
+      }
+      return result;
+    },
+  },
 ];
+
+/** Test-only accessor: hand back a job's `fn` so a test can call it directly
+ *  without registering any timer. Never used by the scheduler itself. */
+export function __jobFnForTests(name: string) {
+  return JOBS.find((j) => j.name === name)?.fn;
+}
 
 /**
  * Register every job. Safe to call multiple times.

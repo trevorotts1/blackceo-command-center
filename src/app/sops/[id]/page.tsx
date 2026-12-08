@@ -17,6 +17,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { homeDepartmentLabel } from './_lib';
 
 interface SopStep {
   name: string;
@@ -143,10 +144,15 @@ export default function SopDetailPage() {
             </div>
             <div className="mt-2 flex flex-wrap gap-2 text-xs text-zinc-500">
               <span className="font-mono">{sop.slug}</span>
-              {sop.department && <span>&middot; {sop.department}</span>}
               {sop.role && <span>&middot; {sop.role}</span>}
               {sop.source && <span>&middot; source: {sop.source}</span>}
               {sop.deleted_at && <span className="text-red-400">&middot; deleted</span>}
+            </div>
+            <div className="mt-1 text-xs text-zinc-500">
+              Home department:{' '}
+              <span className="font-mono text-zinc-300">
+                {homeDepartmentLabel(sop.department)}
+              </span>
             </div>
             {sop.description && (
               <p className="mt-3 text-sm leading-relaxed text-zinc-300">{sop.description}</p>

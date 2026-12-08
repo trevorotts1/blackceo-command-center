@@ -1,3 +1,181 @@
+## [v8.0.11] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.10
+
+- Merge pull request #952 from trevorotts1/batch/blackceo-command-center/20261207-214502-n1
+
+## [v8.0.10] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.9
+
+- Merge pull request #951 from trevorotts1/batch/blackceo-command-center/20261207-201030-n2
+
+## [v8.0.9] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.8
+
+- Merge pull request #950 from trevorotts1/batch/blackceo-command-center/20261207-195953-n1
+- Merge pull request #948 from trevorotts1/batch/blackceo-command-center/20261207-191806-n14
+- Merge pull request #947 from trevorotts1/batch/blackceo-command-center/20261207-190612-n13
+
+## [v8.0.8] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.7
+
+- Merge pull request #946 from trevorotts1/batch/blackceo-command-center/20261207-185417-n12
+
+## [v8.0.7] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.6
+
+- Merge pull request #945 from trevorotts1/batch/blackceo-command-center/20261207-184307-n11
+
+## [v8.0.6] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.5
+
+- Merge pull request #944 from trevorotts1/batch/blackceo-command-center/20261207-182926-n10
+
+## [v8.0.5] - 2026-12-07 - Auto-tagged: shipped changes merged since v8.0.4
+
+- Merge pull request #941 from trevorotts1/batch/blackceo-command-center/20261207-164725-n7
+
+## [v8.0.4] - 2026-12-06 - Auto-tagged: shipped changes merged since v8.0.3
+
+- Merge pull request #892 from trevorotts1/batch/blackceo-command-center/20261206-134511-n1
+- Merge pull request #890 from trevorotts1/batch/blackceo-command-center/20261206-104502-n1
+- Merge pull request #888 from trevorotts1/batch/blackceo-command-center/20261206-101514-n1
+
+## [Unreleased] - 2026-12-06 - Auto-tag on merge actually tags (pins U1)
+
+- fix(release): `scripts/bump-version.sh` read the CHANGELOG top version through `grep | head -1`, which under pipefail on Linux fails with SIGPIPE and prints a second MISSING line, so `--check` reported DRIFT and the auto-bump never tagged. It now uses `grep -m1`. `auto-bump-if-shipped-changed.sh` keeps creation date as the main tag order with a version tiebreak, and no longer hides `bump-version.sh` output, so a failure says why.
+
+## [v8.0.3] - 2026-12-06 - Auto-tagged: shipped changes merged since v8.0.2
+
+- Merge pull request #886 from trevorotts1/batch/blackceo-command-center/20261206-013026-n1
+- Merge pull request #884 from trevorotts1/batch/blackceo-command-center/20261206-001507-n1
+
+## [Unreleased] - 2026-12-05 - Live feed: a busy moment no longer loses a task_created (Create-task e2e flake)
+
+- fix(sse): `GET /api/events/stream` cross-process journal poll advanced its cursor past every row, even a row the connection could not take that tick (consumer backed up, e.g. when the journal backlog is flushed to a freshly opened stream). That row was lost for good and the board missed the new card until the next reconnect. The cursor now moves only past rows that were delivered (or deliberately skipped: own-origin, other company); a backed-up row is retried on the next tick, in order. The strike budget still drops a consumer that stays stuck.
+- Root cause of the `Create-task e2e (Playwright)` failures on main (runs 47569740497, 47587593644): in the dev server the tasks route and the stream route load separate copies of the broadcaster, so the new card travels by the journal poll, whose backlog burst hit the backed-up window and was dropped. Not caused by D-09 (#883). Test assertions unchanged; locally 0 of 5 runs fail after the fix (about 3 of 5 failed before).
+
+## [Unreleased] - 2026-12-05 - D-09: the assistant's department guess reaches the model pick (as a hint only)
+
+- `POST /api/tasks/ingest` accepts an optional `routing_hint` (the assistant's department guess). For a bare task (no `department_slug`) it is matched to a real department on the box and offered to the model pick as ONE more "may be wrong" entry in its list of earlier guesses. The decision engine, the 0.9 bar, the nearest-SOP vote, the candidate list and the rank acceptance never read it. A hint that matches no department, matches more than one, or names General Task is dropped; the raw text never reaches the prompt.
+- On by default. `ROUTING_AGENT_LEAN=0` switches it off: the request to the model is then byte-identical to before.
+- Measured offline (169 replay with the recorded model; 169 and 500 held-out sets through the real chain with a fixed stand-in model, `scripts/eval-agent-hint.ts`): accuracy and wrong-pick counts identical with no hint, the right hint and a wrong hint; nothing decided before the model step moved. How a live model reacts to the extra guess is not measured.
+- Tests: D-09 cases in `tests/unit/jev502-department-picker-accuracy.test.ts`, new `tests/unit/wfc-d09-ingest-hint-wiring.test.ts`.
+
+## [v8.0.2] - 2026-12-05 - Version bump, dual-layout proof, migration-182 wording, engineering persona hints
+
+- chore(version): ONE coherent patch bump to v8.0.2 in all five locations the version-consistency workflow checks — `version`, `package.json`, `package-lock.json` root `version`, `package-lock.json` `packages[""].version`, and this CHANGELOG's top entry — plus the two README current-release prose tokens `scripts/bump-version.sh` rolls. The annotated tag is cut by `auto-tag-on-merge.yml` after merge; a box can now be told apart before and after.
+- test(WF-08): one new case in `tests/unit/wf08-role-library-dual-layout.test.ts` — a nested tree, the relative old-path symlinks the department migration leaves behind, and a top-level custom team, imported under `pruneMissing: true`. Same keys as the old layout, each role discovered exactly once, and zero rows soft-deleted.
+- docs(QC): rubric item 7's migration-182 note now says what migration 182 actually does — it adds `workspaces.department_group` and fills only EMPTY values (NULL or ''), never overwriting an operator-set group, so a re-run is a true no-op (F-22 / #864 re-stamp is migration 183, not 182).
+- fix(seed): the three engineering persona hint ids in `src/lib/sops-seed.ts` (`martin-clean-code`, `beck-tdd`, `fowler-refactoring`) do not exist in the persona catalog (neither the repo copy nor the installed 105-entry catalog — measured). Swapped for real ids in the same engineering domain: `hunt-thomas-pragmatic-programmer`, `ries-lean-startup`, `duhigg-smarter-faster-better`. Hint-array sizes are unchanged; no SOP is added, removed, or re-slugged.
+- Migration: none. No SOP byte change. Not merged or deployed.
+## [Unreleased] — 2026-12-05 — fix(routing): a keyword tie is not a confident answer (P-06 / R-07)
+
+- fix(routing): `pickKeyword` now reads the top two ranked departments. When both score equally it returns UNSURE instead of a confident pick, so the tail (nearest-SOP vote, then model pick) decides. Sort order never decides a tie. The one exception: a strictly longer matched phrase wins (e.g. `bank statement` over `fee`), because more specific wording is evidence, not a coin flip.
+- feat(routing): Billing / Finance keywords gain `bookkeep`, `reconcil`, `bank statement`, `journal entr`, `payroll`; Legal gains `indemnif`, `clause` (it already carried `liability` and `nda`). No department rows added or removed.
+- Tests: new `tests/unit/keyword-tie-and-bookkeeping.test.ts` — legal contract request → legal, bookkeeping request → billing-finance, constructed two-way tie → method `general` from the keyword picker alone. `tests/unit/accounting-department-routing.test.ts` and `tests/unit/jev502-department-picker-accuracy.test.ts` still pass.
+- Migration: none. Not merged or deployed.
+## [v8.0.1] - 2026-11-17 - Auto-update: remove the ask flow, honor the shared update lock
+
+- feat(update): `update.sh` now honours the box's shared update lock (`/tmp/openclaw-update.lock`, override `OPENCLAW_UPDATE_LEASE`) through the onboarding helper `box-update-lock.sh`. Launched by the Tuesday/Friday/Sunday auto-update run it inherits the lock and proceeds; run by hand while another updater holds it, it changes nothing and exits 75 (deferred). A box without the helper yet gets a warning and the update still runs. The lock is released last (after any node_modules restore) on success and on failure, and its flock fd 9 is closed for atomic-deploy and every pm2 call, including the fallback reload path.
+- feat(update): `update.sh` reports its version before and after for the auto-update status beacon: one `CC_UPDATE_RESULT {json}` line on stdout and, when `CC_UPDATE_RESULT_FILE` is set, the same JSON in that file (schema `cc-update-result/1`: status CURRENT, UPDATED, DEFERRED or FAILED, versions and commits before and after).
+- fix(update): atomic-deploy exit 3 (health unknown) is reported FAILED with exit 1, never UPDATED; an unreported `set -e` abort is reported FAILED. Under the scheduled auto-update the AGENTS.md note no longer tells the agent to message the owner (manual runs unchanged).
+- fix(ci): the Playwright browser install no longer hangs a job on a slow apt mirror. New composite action `.github/actions/playwright-install` caches the browser binaries (keyed on Playwright version and browser list), downloads them with up to 3 attempts of 5 minutes each, then launches every requested browser for real; apt (the step that hangs) runs only when a launch fails, and then in up to 5 attempts of 2 minutes each (finished .deb files are kept between attempts) with apt retries, a kill of any stuck apt, a dpkg repair and a mirror rotation (the runner's `apt-mirrors.txt` list) between attempts. The interview-unlock e2e now installs only the browser its matrix project drives (WebKit for webkit-iphone, Chromium for the other two) instead of both. Used by the interview-unlock e2e, the council PDF job and both council geometry workflows. Tests are never retried. Test: `scripts/playwright-install.test.sh`.
+- remove(update): `cron-prompt.txt`, the Sunday "ask the client first" agent prompt, is deleted. Nothing in Command Center asks the client before updating; `check-updates.sh` stays a read-only version and commit check read by the deterministic auto-update script, and its comments and `docs/UPDATE-CHECK.md` now say so.
+- docs: `DEPLOYMENT.md` "Automated Sunday Update Path" is now "Automated Update Path (Tuesday, Friday, Sunday 2:30 AM Eastern)": 2:15 AM notice with cancel, 2:30 AM run with jitter, the lock, the result line and the exit codes.
+- Tests: new `scripts/update-lock-and-report.test.sh` (44 checks: free lock, current, deferred exit 75, inherited lock, helper absent, failed run, real-flock fd 9 close with a mutation proof, health unknown, owner-message suppression, lock release order, ask flow removed, docs), wired into the `Update approved-target gate` workflow. Also passes against the real onboarding helper (`ONB_LOCK_LIB`).
+- Migration: none. Not merged or deployed.
+## [v8.0.0] - 2026-11-17 - Milestone
+
+- milestone: Command Center major release. The Command Center build room closed with all 24 of 24 units complete on 2026-11-16, alongside four other build rooms.
+- This release also rolls up the changes merged to main since the v7.6.128 stamp. The four below (#821, #825, #826, #830) had no changelog line of their own until now:
+  - feat(contract) #821 (END008, landed through batch #832): the operator contract schema now carries the PD-013 pace and the default provenance reference.
+  - fix(ci) #830 (landed through batch #831): the version-locations check no longer fails at random from a broken-pipe flake, and Next.js is patched for security advisory GHSA-mfr8-8qww-v76h.
+  - fix(auth) #826 (landed through batch #829): a completed interview never locks the client out again, sign-in lasts one year, and a refused sign-in now offers to sign in again. Answers are latched only when the live read returns none.
+  - fix(images) #825 (landed through batch #827): image generation moves from GPT Image 2.5 to GPT Image 2.6 (Sunburst), including the provider discovery seed, its test, and the vendored presentation job.
+- batches #827, #829, #831 and #832 each carried one of the changes above (#825, #826, #830 and #821).
+- Also merged since the stamp: #824 (batch #828), several brand colors in one answer are accepted; it already has its own Unreleased entry below.
+- version stamped in `version`, `package.json`, `package-lock.json` (both fields), README current-release lines, and this changelog.
+## [Unreleased] — 2026-11-17 — feat(approvals): the owner can approve a spending budget from the approvals inbox
+
+- feat(approvals): `POST /api/approval-requests` accepts a third kind, `paid_asset_budget`, which must carry `cap_minor` (a positive whole number of cents) and `currency` (three-letter code). Other kinds refuse a cap (`cap_not_allowed`). A different cap for the same plan is a new request, never a replay of the old one.
+- feat(approvals): approving a budget request, on the `/approvals` page or by a chat reply through `chat-decision`, mints the launch approval with that same cap and currency. A chat approval of a budget must show the amount: the bot message the owner replied to (or the owner's own words) has to contain it, and the "only pending request" shortcut does not apply to money, so a bare "ok" never approves an amount the owner did not see (`amount_not_shown`). An inline button carries no amount, so a budget is approved by a reply or on the page, never by a button. Only that request's own amount is set aside when reading the owner's words, so "$25.00 not ok" still reads as not a yes. Before this, a budget approval could only come from the client's own signed-in session typing "APPROVE <code>", and no screen offered that, so a budget the owner had agreed to in writing had no way to be recorded.
+- feat(approvals): the approval card shows "Spending limit: $25.00 USD" for a budget request.
+- Migration 181 `approval_requests_paid_asset_budget`: adds `cap_minor` and `currency`, widens the `kind` check (whatever spacing the box stored) by copying out and back only when needed, never by `ALTER TABLE RENAME`, so a stale unrelated trigger cannot fail the boot. Every row, column, index and trigger is kept. Re-runs cleanly.
+- Amounts follow each currency's minor unit (JPY 0, USD 2, KWD 3); unknown currency codes are refused.
+- Tests: `tests/unit/approval-requests.test.ts` (budget registration and refusals, cap-aware replay, page approval minting the cap, agent token cannot decide, spending limit shown, migration 181 on a table with extra columns and on an already-upgraded table) and `tests/unit/chat-approvals.test.ts` (a Telegram "approve" mints the cap). No version bump.
+## [Unreleased] — 2026-11-17 — fix(board): the "waiting for your answer" banner shows only real owner questions
+
+- fix(board): the yellow banner and the card chip listed every task with an open audience question, including tasks blocked on the operator (dispatch cap, provider quota errors) and archived tasks, and printed the engineering error text as if it were the owner's question. New `isOwnerQuestion()` hides operator-blocked, SYSTEM and archived cards, and the banner always shows the approved plain-language audience question instead of the raw `ask` text. The task-detail "Waiting for your answer" hold uses the same rule.
+- fix(api): `POST /api/tasks/[id]/audience` on an archived or inactive task now returns 409 with a plain message instead of a 500.
+- Tests: `tests/unit/owner-question-filter.test.ts`, extended `tests/unit/audience-answered-no-ask-chip.test.tsx`. No version bump.
+- Migration: none. Not merged or deployed.
+## [Unreleased] — 2026-11-17 — feat(owner-questions): every question for the client carries a recommendation, is pushed once to their chat, and can be answered from chat
+
+- New `owner_questions` store: each audience question and each owner-blocked card gets a plain-English recommendation (never blank), a short reference code (`Q-` plus six hex), and one push to the client's main chat (requester chat first, else the registered owner chat). Claim-then-send, so it is never sent twice; quiet hours, the owner-sends hold and the test mute leave it unpushed for the next sweep; one reminder at most every 24 hours from the trust-engine sweep.
+- Opened from `holdForAudienceConfirm`, `blockForOwnerConfirm` and the OWNER branch of `stopCardPermanently`. Operator/system faults, archived cards and operator-blocked cards are never owner questions.
+- New `GET /api/owner-questions?status=open` and bearer-only `POST /api/owner-questions/[id]/chat-answer` (id or short code). Command Center re-reads the client's message from the gateway record before applying it; YES accepts the recommendation; replays are idempotent.
+- The board's audience panel shows the recommendation with a "Use my recommendation" button; a board answer closes the open question.
+- Tests: new `tests/unit/owner-questions.test.ts`; census and head-migration pins moved (migration 180, 169 mutating routes, 53 bearer patterns).
+- Safety limits: a question closes when its card no longer waits (bundle no longer pending, card running or finished, or no longer blocked on the owner); at most 3 reminders per question, then it closes as expired with one operator note; one sweep tick sends at most 3 messages; an answer is re-checked against the card at answer time.
+- Migration: 180 (`owner_questions`, additive and idempotent).
+
+## [Unreleased] — 2026-11-10 — fix(interview): several brand colors in one answer are accepted
+
+- fix(brand color): the color field accepted only one value, so typing two hex codes left Save unavailable with no way forward. The first valid code becomes the primary color and the full answer stays in the transcript.
+
+## [v7.6.128] - 2026-11-15 - Fish Audio uses the approved client voice and explicit production model
+
+- Call Mode defaults to the Skill 30 Drama-3 policy, always sent in the HTTP model header. Explicit `FISH_AUDIO_MODEL=s2.1-pro` is permitted; free, legacy, empty and unknown values are rejected without automatic downgrade.
+- Read an independently owner-approved voice fingerprint bound to the installed company. Wrong/missing voice, foreign company, missing approval and unapproved request overrides fail before synthesis. The model catalog and an API key are not voice approval.
+- Preserve saved/default Fish Audio selection while unavailable, visibly mark it blocked, and require an explicit provider change. Server/provider/proxy/network failures cannot silently substitute browser speech or another model/provider. Do not reuse a different provider's saved voice override.
+- Failed, empty or invalid provider metadata leaves Call Mode stopped instead of inventing an available browser voice.
+- Keep the immutable vendored policy under `src/lib/voice/` so the shared build inventory covers changes to policy bytes while per-client runtime `config/` stays excluded.
+- Vendor Skill 30's policy with source commit and SHA-256 pin; add cross-repository CI parity, synthetic server/client regression tests and headless Call Mode render tests.
+- Migration: each existing installation needs independent voice approval from the owner's confirmed selection, never an expected value copied from the active setting. See `docs/FISH_AUDIO_PRODUCTION.md`. No client files were changed and no live/paid synthesis or listening test was run. Not merged or deployed. Onboarding's deployment pin remains unchanged.
+
+## [Unreleased] — 2026-11-13 — ci(qc-cc): the unit-test job names the failing test, stops printing 50 MB of migration lines, and refuses a Vitest file in the Node-runner folder
+
+- ci(qc-cc) U55 job: the Node unit-test step keeps the full TAP in `unit.tap` and shows the job log without the `[Migration N]`, `[seed]`, `[reseed]` and `[DB]` lines (the log was ~51 MB, so the engine's tail-only read could not see the failure). A new last step, `if: failure()`, runs `scripts/ci-annotate-tap-failures.sh`, which prints each failing test as `::error file=tests/unit/<file>` so the check's annotations name the culprit.
+- ci(qc-cc) new guard `scripts/guard-no-vitest-in-node-unit.py`, run before the unit tests: fails in seconds if a file that `npm run test:unit` executes under Node's own runner (everything in `tests/unit/*.test.ts` except the exclusion list in package.json) imports `vitest`.
+- Source: batch-merge diagnosis 2026-11-13, section 5.3. No application code, no package version change.
+- Migration: CI only; not merged, deployed or rolled onto any client box.
+
+## [Unreleased] — 2026-11-12 — fix(rescue): the rescue page and the reference scripts stop reporting things that are not true
+
+- ci(single trigger): the workflows no longer list `batch/**` under `push`. The batch merge engine always opens a pull request for a batch, so the `pull_request` trigger already runs every check; the push trigger ran each one a second time and doubled the jobs on the account's 20-job limit. Nothing else about any workflow changed.
+
+- fix(rescue poller) RRX-014: the poller posted a placeholder as the owner's answer whenever the fetch failed, so an unreachable relay looked like a delivered reply. The HTTP code is now captured and the body must parse before anything is posted; a failed fetch is a failure, an empty agent reply is not an answer, and the empty default-tier array no longer aborts the script under `set -u` on bash 3.2.
+- fix(rescue reference copies) RRX-013: the poller, the receiver and the SLA sweep in this public repository are reference copies, not the running code, and nothing said so. Each script now opens with the same comment block saying the running copy is on the operator machine, that this copy can be behind or ahead of it, and not to deploy from it or judge live behaviour from it; `docs/RESCUE-INTEGRATION.md` carries the same statement, including that the sweep cannot start here because the ticket store module is a deliberate tombstone.
+- fix(propagate-rescue-webhook) RRX-131: the public propagation script wrote the AGENTS.md escalation section (and with it the operator's personal chat id), printed the shared secret in its verify lines, and ran the container's `openclaw.json` rewrite as root. The section builder and everything that fed it are deleted, the verify lines print only `present` or `absent`, the secret is never placed in a `grep`/`sed`/`docker exec -e` command, the container exec runs as the node user, and the secrets file and host `.env` are backed up only when the script is about to change them. The header now says the script sets the sending address and secret only; the escalation section is written by the onboarding repository's stamper and fleet roll.
+- fix(notify) RRX-017: a refused rescue alert vanished, the posted body was missing part of the field set, and a retry could duplicate an alert. A refused alert now leaves a durable record, the full set of fields is sent, and each alert carries one identifier per 15-minute window so a retry or restart does not double-post.
+- fix(rescue empty state) RRX-031: the empty-state copy said ticket data had not been created yet and would appear soon, which reads as "nothing is open" on a box that has no store by design. It now says the box has no rescue ticket store, that this is normal on a client box, that on the operator box it means the receiver has not written its ticket file or the file could not be opened, and that it does not mean there are no open tickets.
+- fix(rescue day) RRX-032: the rescue summary's "today" was a UTC day, so an evening ticket landed on the next day's headline. With no `day` parameter the route now builds `daily` from an Eastern midnight-to-midnight window (`easternDayWindow` in `src/lib/rescue/severity.ts`, `listTicketsForWindow` in `src/lib/rescue/queries.ts`) and labels it such as `Wednesday, November 11 (Eastern)`; a given `day` parameter keeps its old behaviour. The ticket store's own daily counters stay on the UTC date, because that is the key the store writes; the page says so.
+- fix(rescue times) RRX-047: `absoluteTime` and `clockTime` formatted with `date-fns` `format`, which prints in the viewer's own zone, 24-hour, with no label — so two people read two different times. Both now format with `Intl.DateTimeFormat` in `America/New_York` at `hour12: true`: `Nov 11, 2026, 8:30:05 PM Eastern` and `8:30:05 PM`. `relativeTime`, `parseStoreTime`, `durationCopy` and `humanizeToken` are unchanged.
+- fix(fix notes) RRX-129d: two notes in `fleet-heartbeat/scripts/` said `heartbeat.sh`, `remediate.sh` and `change-log.md` were untracked in this public repository, which is false for the first two. They now say the two scripts here are tracked reference copies whose running copies are on the operator machine, and that only `change-log.md` is not tracked. No package version bump: the release stamp is a separate commit (standing convention).
+
+## [Unreleased] — 2026-11-12 — feat(approvals): the owner can finally say yes, and the gateway client never gives up
+
+- fix(approvals deadlock): the Convert and Flow safety gate (Skill 44) refuses every CRM write unless `CAF_APPROVAL_ID` names an approval record minted by Command Center from the owner's own verified identity. `POST /api/launch-approvals` existed, but no screen, button, list or link called it, so a client who approved a weekly plan in chat was told to "approve in the Command Center" where nothing existed (her `launch_approvals` table stayed empty for two weeks). This release adds the missing inbox.
+- feat(request): `POST /api/approval-requests` (MC_API_TOKEN bearer only; an owner session or anonymous caller gets 403) lets the agent register "this needs the owner's yes": `kind` (`automation_write` | `publish`), `location_id`, `action`, `object_key`, `plan_sha256`, `title`, `summary`, optional `preview` (`text`, `links[{label,url}]`, `images[https url]`), `requested_by`, optional `expires_at` (default 7 days, max 30). Server-owned fields (`status`, `approval_id`, `approver`, `verification_class`, ...) are refused 403. Registering the same unexpired plan again returns the stored request. The agent can list (`GET /api/approval-requests?status=pending`) and poll (`GET /api/approval-requests/<id>`); it has no door that decides a request. The route is on the bearer-required list so a forged same-origin header cannot reach it.
+- feat(owner): `/approvals` lists pending requests with the preview rendered (text as text, never HTML; http(s) links; https images) and big Approve / Request changes buttons; `/approvals/<requestId>` is the stable deep link the agent sends to the owner. The decision is a server action that resolves identity from the session cookie or verified Access JWT. Approve mints exactly one `launch_approvals` row with `approver` = the verified owner identity and `verification_class = 'authenticated_platform_record'`, bound to the request's location, action, object and plan hash; the minted record lives 7 days from the click. Request changes stores the owner's note, readable by the agent. Approving twice mints once; an expired or already-answered request is refused; another tenant's id reads as not found.
+- feat(badge): the dashboard home header (`src/app/page.tsx`, which does not use `Header.tsx`) and the shared header show "N approvals waiting" linking to `/approvals` when any unexpired request is pending.
+- feat(approval binding): the minted `launch_approvals` row carries the Convert and Flow binding in its immutable `scope`, exactly `{"location_id":"...","action":"...","object_key":"..."}` copied from the request, with `plan_hash = "sha256:<64 hex>"`, `kind` = the request kind (`publish` | `automation_write`), `client_identity_ref` = the verified owner (the approver) and `expires_at` = the later of click + 7 days and the request's `valid_until` (max 30 days), so a whole week is covered. `launch_approvals` gets NO new columns. For records minted by the owner decision path `GET /api/launch-approvals/<id>` also returns derived `location_id`, `action`, `object_key`, `plan_sha256` (verbatim as registered), `approver`, `verification_class = authenticated_platform_record` and `request_id`; a record minted from a chat reply has free-text scope and gets none of them, so it can never satisfy the gate. A record produced by this code was accepted by the real Skill 44 `_require_approval`.
+- fix(owner-login identity): `registeredClientIdentity` now also accepts the session subject `invited-owner:<sha256(owner chat id)>` that the owner-login link issues, but only when it equals the hash of the CURRENT server-side owner chat id (`resolveOwnerChatId()`); a stale or foreign `invited-owner:` hash, or a box with no owner chat configured, is refused. Before this, an owner signed in by the login link got 403 `client_identity_required` on Approve.
+- migration 179 (`approval_requests_inbox`): creates `approval_requests` only. `QC.md` item 7 now reads `177 179`.
+- fix(header status): the Cloudflare Access row no longer reports "degraded" on an idle box. Absence of traffic is not evidence of a bypass: it is degraded only when requests that should have carried the Access header (not bearer agent calls, not loopback probes) arrived in the last 30 s without one. Every non-healthy status row in the System Status drawer now has "What does this mean for me?" (`src/lib/status-explanations.ts`): what it means, whether the owner must act, and the next step; a rejected provider key (for example Moonshot 401) says it only affects that provider's models and can be ignored if unused. The overall header word is unchanged (existing tests pin `Degraded` for auxiliary problems).
+- fix(notify): a failed owner Telegram send now logs the real cause (`describeSendFailure`): our own timeout killing the CLI (with the timeout used), CLI missing, or non-zero exit with the last stderr lines, with the message text redacted. The private sign-in link send still logs nothing (its stderr echoes the link). The repo has no gateway message-send RPC to prefer over the CLI, so transport is unchanged.
+- fix(gateway client): `OpenClawClient` no longer enters a terminal "Reconnect blocked after 5 failed attempts — giving up" state (`src/lib/openclaw/client.ts`). After the 5th failure it records the outage once and keeps retrying at the capped backoff (`RECONNECT_BACKOFF_MAX_MS`, 32 s by default) forever, recovering when the gateway returns; a successful connect still resets the counter. `isReconnectBlocked()` is kept and always returns false.
+- test: `tests/unit/approval-requests.test.ts` (21 cases, registered in `vitest.config.ts`, excluded from the Node runner) covers agent registration and idempotent replay, the agent token unable to decide or mint, owner approve minting a gate-acceptable record, request changes, expiry, tenant isolation, the deep-link and list pages rendering, owner-login identity, approval lifetime and migration 179. `tests/unit/approvals-badge.test.tsx` (6 cases, component config: badge count/link/hidden states, mounted in both headers, and a real render of the home page asserting the badge sits in its header next to the health indicator), `tests/unit/header-status-explanations.test.ts` (5 cases) covers the idle Cloudflare Access row, status explanations and send-failure wording. `tests/unit/openclaw-client-reconnect.test.ts` now proves the client keeps retrying for an hour of outage and recovers. The U052 census in `src/lib/__tests__/passthrough-write-scope.test.ts` moves by one (166 mutating routes, 51 bearer patterns). No package version bump: the release stamp is a separate commit (standing convention).
+
+## [Unreleased] — 2026-11-10 — fix(interview): the interviewer always opens, and only the interviewer's words reach the owner
+
+- fix(interview turn): the web interview created its gateway session under the owner's address alone and depended on reading the key back from the response. With no saved key, the next visit tried the same label and the gateway refused it, so the page sat on "Your interviewer is getting ready" forever. The session key is now derived from the interview id and the label is unique to that interview.
+- fix(interview turn): tool output counted as interviewer speech, so raw skill instructions could appear as the owner's next question. Only agent speech is returned now.
+
+## [Unreleased] — 2026-11-08 — feat(launch): F23 governed launch evidence across Command Center and Kanban
+
+- feat(launch admission) F23.1–F23.13: `src/lib/launch-domain.ts` (new) owns the governed launch domain — immutable run identity (`launch_run_identity`), task/run bindings (`launch_task_bindings`), evidence invalidation events (`launch_evidence_invalidations`) and the admission decision used by `checkPreconditions` in `src/lib/task-lifecycle.ts`. Launch admission runs ABOVE the `operatorOverride` bail-out, so an override can re-decide routing but cannot make launch evidence exist, re-activate a revoked scoped approval, or rebind a run to another client/installation/plan. The same-status shortcut revalidates first, so an already-`done`/`review` card whose governing proof changed is refused (`LAUNCH_COMPLETION_STALE`) instead of echoing stale completion.
+- feat(projection) F23.3/F23.4: a report overall is projected from canonical unit evidence (`projectReportOverall` / `projectStageReportOverall`); an agent-supplied `complete` with a pending unit is stored `incomplete`. A closed stage is accepted only with a `pass` receipt AND artifact hashes verified against registered deliverables (`verifyStageClose`). Dropped/unknown units never count; stage percentage is labelled separately from unit percentage.
+- fix(stage vocabulary) F23.12: `LAUNCH_STAGE_VOCABULARY_VERSION` is 2 with a declared alias table. Skill 83's `cmd_check` `check` and the registry's `checks` BOTH resolve, and the canonical spelling is stored. An unregistered stage is rejected with `unknown_stage` and appears in `delivery_failures`, never in `accepted`.
+- feat(outbox) F23.10/F23.14: `src/lib/launch-outbox.ts` (new) is a durable, idempotent event outbox. Atomic claim with a claim-token CAS under concurrent producers/consumers, ordered `(plan_version, sequence)`, retry vs dead-letter `permanently_rejected`, and an honest `outboxSyncState()` where `sent` counts accepted events only and `remote_acceptance_claimed` is always false during an outage. `/api/launch-runs` exposes `sync`.
+- feat(ui model) F23.7–F23.11: explicit card granularity (a wireframe completes as a wireframe; a subtask never closes its parent), practical states, local/preview/live evidence labels with cross-tenant refusal, and conservative legacy reconciliation that never fabricates a receipt.
+- migration 178 (`launch_governed_domain`) applies the additive contract from `src/lib/launch-domain-schema.ts`; `QC.md` item 7 tracks 175 entries through 178. No package version bump: the release stamp is a separate commit (standing convention).
+- test: `tests/unit/launch-f23-domain.test.ts` (23 cases) and `tests/unit/launch-f23-outbox.test.ts` (10 cases) are registered in `vitest.config.ts` and excluded from the Node runner; `tests/probes/f23-probes.ts` is a 14-probe parent-vs-head discriminator (0/14 on `b1f3b64b`, 14/14 on this head).
+
 ## [Unreleased] — 2026-11-04 — fix(readiness): "installed" no longer reads as "ready to run" for skills
 
 - fix(skill readiness): a client box showed Skill 83 (Black Friday Launcher) as installed and ready while a Python package it imports (`jsonschema`) was missing, so the launch build would have crashed midway. Setup readiness now has one row per installed skill whose `PREREQS.json` carries a requirement that can be decided by running something: every `pythonModule` entry that is not tied to an optional feature (`when`) gets a real import in the box's `python3` with the `>=X.Y[.Z]` floor enforced (the patch number is kept: `>=4.0.1` is not met by 4.0.0), whatever its severity, because the skill dies without it; every required `binary` entry gets a lookup, and when it names `check.minVersion` (python3 3.9, node 18, node 22.13.0 on real skills) its `--version` is read and compared. A minimum version that cannot be read is UNKNOWN, never READY on presence alone. Entries marked `when`, credentials, skill-to-skill and manual notes are not checked here.

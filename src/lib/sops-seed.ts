@@ -28,7 +28,7 @@
  * Canonical department slugs (one starter SOP each): marketing, sales,
  * billing-finance, customer-support, legal, web-development, app-development,
  * graphics, video, audio, research, communications, crm, openclaw-maintenance,
- * social-media, paid-advertisement.
+ * social-media, paid-advertisement, engineering.
  */
 
 import type Database from 'better-sqlite3';
@@ -158,7 +158,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Deploy + smoke test', checklist: ['Deploy to staging', 'Smoke check', 'Promote to prod', 'Rollback plan in PR'], success_criteria: 'No regressions in error monitoring 1h post-deploy' },
     ],
     success_criteria: 'Feature ships, error rate flat, no rollback needed',
-    persona_hints: ['martin-clean-code', 'beck-tdd', 'fowler-refactoring'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup', 'duhigg-smarter-faster-better'],
   },
 
   // 7. App Development
@@ -176,7 +176,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Phased rollout', checklist: ['1% → 10% → 50% → 100%', 'Crash rate gate at each step', 'Rollback ready'], success_criteria: 'Crash-free rate stays > 99.5%' },
     ],
     success_criteria: 'Release ships at 100%, crash-free > 99.5%, no emergency hotfix',
-    persona_hints: ['martin-clean-code', 'beck-tdd'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup'],
   },
 
   // 8. Graphics
@@ -302,7 +302,7 @@ export const STARTER_SOPS: SeedSOP[] = [
       { name: 'Document + register', checklist: ['INSTRUCTIONS.md updated', 'TOOLS.md updated if new helper added', 'Version bumped', 'Listed in update-skills.sh'], success_criteria: 'Future agents discover it without being told' },
     ],
     success_criteria: 'Skill ships, runs unattended for 7 days without intervention',
-    persona_hints: ['martin-clean-code', 'beck-tdd', 'kahneman-thinking-fast-slow'],
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup', 'kahneman-thinking-fast-and-slow'],
   },
 
   // 15. Social Media
@@ -339,6 +339,24 @@ export const STARTER_SOPS: SeedSOP[] = [
     ],
     success_criteria: 'Campaign hits target ROAS and scales without breaking it',
     persona_hints: ['godin-purple-cow', 'priestley-key-person-influence', 'bly-copywriters-handbook'],
+  },
+
+  // 17. Engineering
+  {
+    slug: 'engineering-service-change',
+    name: 'Engineering Service Change',
+    description: 'Design, build, test and ship a change to the company\'s own software and infrastructure without breaking production.',
+    department: 'engineering',
+    task_keywords: 'engineering,backend,frontend,api,database,schema,migration,infrastructure,devops,deploy,code,review,test',
+    steps: [
+      { name: 'Confirm the requirement', checklist: ['Acceptance criteria', 'Interfaces affected (API, DB, UI)', 'Rollback path'], success_criteria: 'Change is specified before code is written' },
+      { name: 'Design + risk review', checklist: ['Schema or API compatibility', 'Failure modes', 'Monitoring and alerting'], success_criteria: 'Risks named and mitigated, not deferred' },
+      { name: 'Build + test', checklist: ['Automated tests for the change', 'Existing suite green', 'No secrets in code'], success_criteria: 'CI green on the change, coverage honest' },
+      { name: 'Safe deploy', checklist: ['Deploy to staging', 'Smoke check', 'Phased promote with rollback ready'], success_criteria: 'Production healthy after deploy, rollback unused' },
+      { name: 'Post-deploy review', checklist: ['Error rate and latency checked', 'Runbook updated', 'Follow-up tickets filed'], success_criteria: 'Change is documented and observable' },
+    ],
+    success_criteria: 'Change ships with CI green, no error-rate regression, and a tested rollback path',
+    persona_hints: ['hunt-thomas-pragmatic-programmer', 'ries-lean-startup', 'duhigg-smarter-faster-better'],
   },
 ];
 

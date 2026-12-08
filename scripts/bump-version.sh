@@ -28,11 +28,11 @@ F_LOCK="$REPO_ROOT/package-lock.json"
 F_CL="$REPO_ROOT/CHANGELOG.md"
 
 read_current() {
-  V_ROOT=$(cat "$F_VERSION" 2>/dev/null | head -1 | tr -d '[:space:]' || echo "MISSING")
+  V_ROOT=$(head -1 "$F_VERSION" 2>/dev/null | tr -d '[:space:]' || echo "MISSING")
   V_PKG=$(python3 -c "import json; print(json.load(open('$F_PKG'))['version'])" 2>/dev/null || echo "MISSING")
   V_LOCK=$(python3 -c "import json; print(json.load(open('$F_LOCK'))['version'])" 2>/dev/null || echo "MISSING")
   V_LOCK_PKG=$(python3 -c "import json; print(json.load(open('$F_LOCK'))['packages'][''].get('version','MISSING'))" 2>/dev/null || echo "MISSING")
-  V_CL=$(grep -oE '## \[v[0-9]+\.[0-9]+\.[0-9]+\]' "$F_CL" 2>/dev/null | head -1 | sed -E 's/## \[(v[0-9]+\.[0-9]+\.[0-9]+)\]/\1/' || echo "MISSING")
+  V_CL=$(grep -m1 -oE '## \[v[0-9]+\.[0-9]+\.[0-9]+\]' "$F_CL" 2>/dev/null | sed -E 's/## \[(v[0-9]+\.[0-9]+\.[0-9]+)\]/\1/' || echo "MISSING")
 }
 
 norm() { echo "${1#v}"; }

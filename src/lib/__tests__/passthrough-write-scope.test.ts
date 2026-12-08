@@ -192,6 +192,13 @@
  * channel and misstate the auth. It is therefore recorded in the documented
  * residual with that verified posture, never as a blanket exemption.
  *
+ * re-derived 2026-11-12 for U-06 / CC-039: the SystemStatusDrawer's "Re-run
+ * bootstrap" admin action was deleted (it posted /api/system/bootstrap from the
+ * browser with no bearer token, so the fail-closed handler refused it every
+ * time). The mutating-route census is unchanged — no route file moved — but
+ * POST /api/system/bootstrap lost its only interface call site, so it is now
+ * recorded in the documented residual below rather than inferred as wired.
+ *
  * re-derived 2026-09-27 for ILJ-004 tenant skip marks: POST
  * /api/interview/state — the owner's browser marking one structured question
  * skipped (InterviewClient.tsx:375 with the session cookie + tenant
@@ -470,16 +477,55 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // re-derived 2026-10-30 for CTR-165 (capability snapshot ingest): POST
   // /api/council/capabilities/snapshot adds one mutating route; it is never
   // webhook-gated, so both censuses move by exactly one.
-  it('API routes exporting a mutating method: 165 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(165);
+  // re-derived 2026-11-12 for the owner approvals inbox: POST
+  // /api/approval-requests (the agent registers a request for the owner's yes)
+  // adds one mutating route; it is service-to-service (the owner decides through
+  // a server action, not an API route), so it is bearer-gated, and every census
+  // moves by exactly one (166 mutating, 159 non-webhook, 51 patterns, 55
+  // templates, 54 bearer-ONLY).
+  // re-derived 2026-11-12 for chat approvals: POST
+  // /api/approval-requests/[requestId]/chat-decision adds one more mutating,
+  // bearer-gated route: 167 mutating, 160 non-webhook, 52 patterns, 56 templates,
+  // 55 bearer-ONLY.
+  //
+  // re-derived 2026-11-14 for BU-17/BU-13 (measured on this tree at 50b5e823,
+  // independent of vitest): POST /api/interview/assist (BU-17) is a new mutating
+  // route, so the census is 168 mutating, 7 webhook-protected (unchanged),
+  // 161 non-webhook. BU-13's POST /api/interview/skip replaced the deleted POST
+  // /api/interview/state in the same window and nets to zero (state lost its
+  // POST handler as skip gained one), so it moves no count but is a new route
+  // face and is classified in the documented residual below. Neither route is
+  // bearer-gated; bearer totals therefore stand (52 patterns / 56 templates /
+  // 55 bearer-ONLY). Measuring shows 168/161, so these two literals rise by one.
+  //
+  // re-derived 2026-11-17 for owner questions: POST /api/owner-questions/[id]/chat-answer
+  // adds one mutating, bearer-gated route: 169 mutating, 162 non-webhook, 53 patterns,
+  // 57 templates, 56 bearer-ONLY.
+  //
+  // re-derived 2026-12-07 for DEC6 E5 (this tree at ec428c85, independent of
+  // vitest): POST /api/tasks/[id]/tell-support (E5's own route) is one more
+  // mutating route: 170 mutating, 163 non-webhook. It is session-authed board
+  // UI (BlockedPanel.tsx calls it with the session cookie; the interface
+  // scanner evidences it), never webhook-gated, and deliberately NOT
+  // bearer-gated (its only caller is the owner's browser; bearer-listing it
+  // would 401 that caller), so the webhook (7) and bearer (53 patterns / 57
+  // templates / 56 bearer-ONLY) totals stand.
+  // CORE-17 (same route, same counts) re-measured 2026-12-07: POST /api/tasks/[id]/tell-support adds one
+  // mutating route (the owner's Stop-card "tell support" button calls it through the
+  // browser interface, session cookie + CSRF, so it is interface-classified and adds
+  // no bearer pattern). It is not webhook-gated, so both censuses move by exactly one:
+  // 170 mutating, 7 webhook-protected (unchanged), 163 non-webhook. Measured on this
+  // tree with this file's own scanner; merge-base 45d8cc33 measures 169/162.
+  it('API routes exporting a mutating method: 170 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(170);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 158 (165 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(158);
+  it('non-webhook write routes: 163 (170 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(163);
   });
 
   it('interface call templates found by multi-line scanner', () => {
@@ -496,12 +542,12 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     expect(count).toBeGreaterThanOrEqual(40);
   });
 
-  it('bearer-ONLY-covered routes: 53 (50 patterns match 54 templates; 1 of them — UPDATE-014 /api/tasks/{id}/operator-preengine-recovery — is webhook-gated, so 54 − 1 = 53)', () => {
-    expect(bearerCoveredRoutes.size).toBe(53);
+  it('bearer-ONLY-covered routes: 56 (53 patterns match 57 templates; 1 of them — UPDATE-014 /api/tasks/{id}/operator-preengine-recovery — is webhook-gated, so 57 − 1 = 56)', () => {
+    expect(bearerCoveredRoutes.size).toBe(56);
   });
 
-  it('BEARER_REQUIRED_WRITE_ROUTES.length is 50, matching 54 route templates (checksum: 46 + 4×2 = 54; the HQ merge wave added POST /api/hq/activity, the signed producer ingest whose only browser touch is a GET of the same path; the Skill 71 wave added POST /api/skill-runs/ingest, the run-events producer ingest whose only browser touch is a GET of /api/skill-runs; the 2026-10-22 launch ingest wave (audit lane L12/UL-022 + U052 census repair) added POST /api/launch-runs/ingest, the launch producer ingest whose only browser touch is a GET of /api/launch-runs)', () => {
-    expect(BEARER_REQUIRED_WRITE_ROUTES.length).toBe(50);
+  it('BEARER_REQUIRED_WRITE_ROUTES.length is 53, matching 57 route templates (checksum: 47 + 4×2 = 55, +1 for the 2026-11-12 chat-decision route, +1 for the 2026-11-17 owner-questions chat-answer route; the 2026-11-12 owner approvals inbox added POST /api/approval-requests, the agent door whose only browser touch is a GET of the same path; the HQ merge wave added POST /api/hq/activity, the signed producer ingest whose only browser touch is a GET of the same path; the Skill 71 wave added POST /api/skill-runs/ingest, the run-events producer ingest whose only browser touch is a GET of /api/skill-runs; the 2026-10-22 launch ingest wave (audit lane L12/UL-022 + U052 census repair) added POST /api/launch-runs/ingest, the launch producer ingest whose only browser touch is a GET of /api/launch-runs)', () => {
+    expect(BEARER_REQUIRED_WRITE_ROUTES.length).toBe(53);
   });
 
   it('route-list membership: BEARER_REQUIRED_WRITE_ROUTES includes /api/weight-profiles', () => {
@@ -539,6 +585,44 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // list cannot rot into a blanket exemption. Adding a route to this
   // list is a reviewable security decision, never a convenience.
   const DOCUMENTED_UNWIRED_CONSOLE_ROUTES: string[] = [
+    // BU-14 interview gate page (POST only): /api/interview/assist and
+    // /api/interview/skip were documented residuals here until this unit. BU-14
+    // wired both to QuestionCard.tsx (skipQuestion and the "I am not sure"
+    // helper POST them with the session cookie + tenant resolution, never a
+    // bearer), so the interface scanner now evidences both and their old
+    // residual entries are removed. This unit instead removed the last
+    // interface call sites of the two routes below.
+    //
+    // BU-14 (WF-009 et al) interview turn (POST only): /api/interview/turn
+    // relays one owner message to the client's own OpenClaw agent. It
+    // authenticates through resolveInterviewTenant + refuseUnverifiedTenant
+    // (the verified tenant identity from the session cookie) and NEVER reads
+    // an Authorization bearer, so bearer-listing it would 401 the owner's own
+    // browser and misstate the auth. BU-14 removed every interface send (the
+    // page is driven by GET /api/interview/next; no text is ever sent in the
+    // owner's name), so no browser call site for this path remains in this
+    // tree outside the API tree — the interface category cannot be evidenced
+    // from source, and its designed caller is the operator's browser console,
+    // whose UI is not wired to it yet. Documented residual.
+    '/api/interview/turn',
+    // BU-05/BU-14 prior-completion attestation (POST only): POST
+    // /api/interview/prior-completion records that the interview was already
+    // done. Verified per handler in
+    // src/app/api/interview/prior-completion/route.ts: resolved tenant +
+    // refuseUnverifiedTenant; the machine principal is explicitly REFUSED
+    // (subject === 'operator:api' → 403 owner_session_required) together with
+    // any request lacking the signed CSRF cookie, a same-origin check
+    // follows, and the declaration is gated on kind === 'self' plus a
+    // non-operator:api operator: subject (→ 403 operator_required). It is
+    // therefore NOT a bearer route — listing it in
+    // BEARER_REQUIRED_WRITE_ROUTES would 403 its only legitimate caller and
+    // misstate the auth. BU-14 removed the owner-facing "I have already
+    // completed the interview" button and its fetch from
+    // src/app/interview/InterviewClient.tsx, so no interface call site
+    // remains in this tree and the interface category cannot be evidenced;
+    // its designed caller is the operator's browser console, whose UI is not
+    // wired to it yet. Documented residual.
+    '/api/interview/prior-completion',
     '/api/council/sessions/{id}', // DELETE (tombstone delete, CWE-050)
     '/api/council/sessions/{id}/archive',
     '/api/council/sessions/{id}/cancel',
@@ -583,6 +667,13 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     // which the interface scanner does not read; bearer-listing it would 401
     // the browser channel and misstate the auth.
     '/api/council/convene',
+    // U-06 (CC-039): POST /api/system/bootstrap. The drawer's "Re-run
+    // bootstrap" button and its SSE modal were deleted with the Admin Actions
+    // block: the browser sent no bearer token, so the handler refused it every
+    // time (fail-closed 503 when MC_API_TOKEN is set). The start flow runs out
+    // of band; this diagnostics drawer no longer calls any mutating route.
+    // Bearer-listing it would 401 a console channel that no longer exists.
+    '/api/system/bootstrap',
   ];
 
   it('every reachable mutating route is either in BEARER_REQUIRED_WRITE_ROUTES, called by the interface, or a documented unwired console route (exact residual enforced)', () => {

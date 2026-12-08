@@ -173,6 +173,13 @@ export async function POST(request: NextRequest) {
 
     const validatedData = validation.data;
 
+    // ── WFC P-02 — the department name rule lives in createTaskCore ──────────
+    // (resolveTaskDepartmentName, src/lib/tasks.ts) because only there is the
+    // task's company known: a live client workspace with that exact slug wins,
+    // a one-team department resolves to its team, and any other ten-department
+    // name is CLEARED so the router picks within that department's teams. The
+    // value is passed through untouched here — never refused, never stored raw.
+
     // WIR-121 (spec 16.2 A11, 12.2 UI door): the RAW-conversational shape —
     // a title-only call with NO workspace_id/department and NO overhead
     // keys (no routing destination, nothing a typed command would carry) —

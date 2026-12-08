@@ -173,18 +173,52 @@ function normalizeRoleSlug(folderName: string): string {
 }
 
 /**
- * Walk <departmentsPath>/<dept>/<NN-role>/how-to.md and collect every role's
- * how-to. Tolerant of missing folders / files — a role with no how-to.md is
- * simply skipped (not an error).
+ * Walk a departments tree and collect every role's how-to. TWO layouts are
+ * legitimate during the move to ten departments (FABLE-PLAN § WF-08):
+ *
+ *   FLAT (old)      <departments>/<specialty>/<NN-role>/how-to.md
+ *   NESTED (new)    <departments>/<department>/<specialty>/<NN-role>/how-to.md
+ *
+ * A half-migrated tree carries both at once, so each child is classified by
+ * what it actually holds: a `how-to.md` of its own makes it a ROLE; a
+ * grandchild holding one makes it a SPECIALTY under a department. A role seen
+ * in both spellings is emitted ONCE (first deterministic path wins) — the SOP
+ * key stays `role-library:<specialty>/<role>`, so the migrated tree produces
+ * exactly the same rows, ids included.
+ *
+ * Tolerant of missing folders / files — a role with no how-to.md is simply
+ * skipped (not an error).
  */
 export function discoverRoleHowTos(departmentsPath: string): RoleHowTo[] {
   const out: RoleHowTo[] = [];
   if (!isDir(departmentsPath)) return out;
 
-  for (const deptName of safeReaddirNames(departmentsPath)) {
-    const deptDir = path.join(departmentsPath, deptName);
-    if (!isDir(deptDir)) continue;
-    const department = deptName.replace(/-dept$/, '');
+  const seenSlugs = new Set<string>();
+
+  const emit = (specialty: string, roleDirName: string, howToPath: string, markdown: string) => {
+    const role = normalizeRoleSlug(roleDirName);
+    const slug = roleLibrarySlug(specialty, role);
+    if (seenSlugs.has(slug)) {
+      console.log(`[role-library-import] Skipping duplicate ${slug} (already seen in another layout)`);
+      return;
+    }
+    seenSlugs.add(slug);
+    out.push({ department: specialty, role, roleDirName, filePath: howToPath, markdown });
+  };
+
+  const readHowTo = (roleDir: string): string | null => {
+    const markdown = safeReadFileUtf8(path.join(roleDir, 'how-to.md'));
+    if (markdown == null || !markdown.trim()) return null;
+    return markdown;
+  };
+
+  // Deterministic order, so "first wins" never depends on the filesystem.
+  const names = (p: string) => safeReaddirNames(p).sort();
+
+  for (const topName of names(departmentsPath)) {
+    const topDir = path.join(departmentsPath, topName);
+    if (!isDir(topDir)) continue;
+    const topSpecialty = topName.replace(/-dept$/, '');
 
     // C8 INGEST GUARD — never ingest a leftover test/fixture department
     // DIRECTORY back into `sops`. EXACT slug match only (see ./test-residue.ts).
@@ -199,27 +233,39 @@ export function discoverRoleHowTos(departmentsPath: string): RoleHowTo[] {
     // clear, since the source is the filesystem, not the DB. A real client dept
     // ("testing-lab", "contest-dept") is never on the allowlist and ingests
     // normally.
-    if (isTestResidueIngestSlug(deptName) || isTestResidueIngestSlug(department)) {
+    if (isTestResidueIngestSlug(topName) || isTestResidueIngestSlug(topSpecialty)) {
       console.log(
-        `[role-library-import] Skipping "${deptName}/" — test/fixture residue directory (C8); never ingested into sops`,
+        `[role-library-import] Skipping "${topName}/" — test/fixture residue directory (C8); never ingested into sops`,
       );
       continue;
     }
 
-    for (const roleDirName of safeReaddirNames(deptDir)) {
-      const roleDir = path.join(deptDir, roleDirName);
-      if (!isDir(roleDir)) continue;
-      const howToPath = path.join(roleDir, 'how-to.md');
-      const markdown = safeReadFileUtf8(howToPath);
-      if (markdown == null) continue; // no how-to.md in this role folder
-      if (!markdown.trim()) continue;
-      out.push({
-        department,
-        role: normalizeRoleSlug(roleDirName),
-        roleDirName,
-        filePath: howToPath,
-        markdown,
-      });
+    for (const childName of names(topDir)) {
+      const childDir = path.join(topDir, childName);
+      if (!isDir(childDir)) continue;
+
+      // FLAT: this child IS a role of topSpecialty.
+      const direct = readHowTo(childDir);
+      if (direct != null) {
+        emit(topSpecialty, childName, path.join(childDir, 'how-to.md'), direct);
+        continue;
+      }
+
+      // NESTED: this child is a specialty whose children are roles.
+      const specialty = childName.replace(/-dept$/, '');
+      if (isTestResidueIngestSlug(childName) || isTestResidueIngestSlug(specialty)) {
+        console.log(
+          `[role-library-import] Skipping "${topName}/${childName}/" — test/fixture residue specialty (C8)`,
+        );
+        continue;
+      }
+      for (const roleName of names(childDir)) {
+        const roleDir = path.join(childDir, roleName);
+        if (!isDir(roleDir)) continue;
+        const markdown = readHowTo(roleDir);
+        if (markdown == null) continue; // no how-to.md in this role folder
+        emit(specialty, roleName, path.join(roleDir, 'how-to.md'), markdown);
+      }
     }
   }
   return out;

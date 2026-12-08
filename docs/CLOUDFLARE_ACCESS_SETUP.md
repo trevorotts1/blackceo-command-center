@@ -56,7 +56,9 @@ The setup script is at [`../scripts/cloudflare/setup-access-app.sh`](../scripts/
      - Session duration is set to `720h` (30 days). This means the client logs in once a month at most.
   5. The script prints the new App UUID, AUD, and which login methods were attached. Save the UUID into the client's row in the operator's client registry. You will need it to add more emails or revoke access later.
 
-If any step returns non-200 from the Cloudflare API, the script aborts before creating downstream resources. Re-run after fixing the failing call. The script is idempotent on the IdP, the App, its `allowed_idps`, and the Policy -- re-running it against the same subdomain never creates a duplicate resource, and re-running it against an already-existing app adds whichever of One-Time PIN / Google that app is missing. That add is a GET-merge: the script reads the app, extends only `allowed_idps`, and PUTs the same record back, so hand-set dashboard options are kept. It also turns `auto_redirect_to_identity` off when the app ends up with more than one login method (Cloudflare rejects auto-redirect with more than one, error 12130). An app with an empty `allowed_idps` already allows every login method and is left untouched.
+  6. The script also creates a **second, path-scoped access application** for the surfaces that authenticate themselves — see "Interview paths bypass" below. On a host that already had the whole-address app, that second application is added only when you re-run with `ACCESS_BYPASS_APPLY=1`.
+
+If any step returns non-200 from the Cloudflare API, the script aborts before creating downstream resources. (Exception: a failure while creating the bypass application warns loudly and finishes the rest of the run, because the whole-address provisioning is already complete at that point. Set `ACCESS_BYPASS_REQUIRED=1` to make it a hard stop.) Re-run after fixing the failing call. The script is idempotent on the IdP, the App, its `allowed_idps`, and the Policy -- re-running it against the same subdomain never creates a duplicate resource, and re-running it against an already-existing app adds whichever of One-Time PIN / Google that app is missing. That add is a GET-merge: the script reads the app, extends only `allowed_idps`, and PUTs the same record back, so hand-set dashboard options are kept. It also turns `auto_redirect_to_identity` off when the app ends up with more than one login method (Cloudflare rejects auto-redirect with more than one, error 12130). An app with an empty `allowed_idps` already allows every login method and is left untouched.
 
 ## Google login
 
@@ -74,6 +76,79 @@ Pulling this fix into the repo does not, by itself, change anything on a box who
   - **Blast radius:** every client Access app created by a pre-P1-08 checkout of this script carries the stale policy clause. Unmeasured until the P6-01 per-box probe runs; treat as "suspected on every box provisioned before this fix landed" until measured.
   - **Remediation:** re-run `./scripts/cloudflare/setup-access-app.sh <subdomain> <operator-email...>` against the affected subdomain from an updated checkout. The script is idempotent -- it detects the stale clause via a GET and issues exactly one PUT to remove it; it does not touch an app/policy that is already clean, and it does not create duplicate resources.
   - **Reversibility:** the policy PUT only removes the `require` entry; it does not touch `include` (the email allow-list) or `decision`. To revert, re-add `"require":[{"login_method":{"id":"onetimepin"}}]` to the policy via the dashboard or a direct API PUT.
+
+## Interview paths bypass (LINK-1)
+
+Problem this solves: a client arrives from Telegram holding a private interview
+ticket, and Cloudflare's whole-address login stops them at the edge before the
+Command Center can redeem the ticket. Their email is not on the allow-list, so
+they see Cloudflare's refusal page and never reach `/interview`.
+
+The fix is a second Access application on the SAME subdomain, with a single
+`bypass` / `everyone` policy, covering only:
+
+```
+/interview  /onboarding  /owner-login  /api/interview  /api/auth  /_next
+/api/logo   /favicon.svg
+```
+
+Each path is written twice — the bare path and `path/*` — because a Cloudflare
+path rule covers only what it names and a wildcard does not cover its parent.
+Cloudflare applies the more specific application, so everything outside this
+list keeps the whole-address login.
+<https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/>
+
+Each listed route authenticates itself, so bypassing the edge does not leave it
+open:
+
+| Path | Auth it performs itself | Proof |
+|---|---|---|
+| `/interview` | Page shell only; every read/write below carries the signed interview cookie or ticket | `src/middleware.ts:624-632` returns before any data read; the page is a server component that renders `InterviewClient` and nothing else (`src/app/interview/page.tsx`) |
+| `/onboarding/*` | Resume redirect + build-progress page; the progress read keeps its own tenant gate | `src/middleware.ts:318` (shell-lock exempt) and `src/app/api/onboarding/build-status/route.ts:37` (`resolveTenantContext`) |
+| `/owner-login` (GET/HEAD only) | Data-free landing; mints the signed CSRF cookie; the redemption POST is `/api/auth/owner-session` | `src/middleware.ts:657-681` (method-scoped exemption, then its own checks) |
+| `/api/interview/*` | `resolveInterviewTenant` + `refuseUnverifiedTenant` on every route (403 otherwise); `decision`/`prior-completion` additionally verify the signed `mc_csrf_token` | `src/app/api/interview/answer/route.ts:413-414`; `.../decision/route.ts:127,148-149`; `.../prior-completion/route.ts:11-17` |
+| `/api/interview/remote` | HMAC body signature (`x-interview-signature`) | `src/app/api/interview/remote/route.ts:15` |
+| `/api/auth/interview-session` | Verifies the signed enrollment ticket / session grant; refuses a wrong host, an expired ticket or a completed interview | `src/app/api/auth/interview-session/route.ts:37,56-60,84` |
+| `/api/auth/owner-session` (POST only) | One-use ten-minute signed ticket, exact Origin, CSRF cookie, host/company/installation bound | `src/app/api/auth/owner-session/route.ts:11-15` (handler performs every check itself) |
+| `/_next/*` | Static build assets only — JS, CSS, two vendored fonts | served from the build output; no data |
+| `/api/logo`, `/favicon.svg` | Public-safe: a logo URL string from a machine-local JSON file, and the favicon | `src/app/api/logo/route.ts:16-23` |
+
+`/api/interview/send-link` and `/api/auth/interview-ready`/`-invitation` under
+the same prefix are OPERATOR routes: they require `subject === 'operator:api'`
+plus the self-installation match and answer 403 otherwise
+(`src/app/api/interview/send-link/route.ts:188-193`).
+
+`/api/interview/gate-status` is the one route on a bypassed prefix with an
+internal bypass of its own (`verifyInternalGateToken`,
+`src/app/api/interview/gate-status/route.ts:78-85`) so the middleware's own
+fallback fetch can read it; every external caller still goes through
+`resolveInterviewTenant`.
+
+The bypass traffic itself is not logged by Access. That is a Cloudflare
+documented property of the Bypass action, not a gap this script introduces —
+the routes' own gates above are the control on those paths.
+<https://developers.cloudflare.com/cloudflare-one/policies/access/>
+
+### Applying it to a host that already has the whole-address app
+
+A run that CREATES the whole-address application adds the bypass application in
+the same pass. A host provisioned earlier keeps exactly its current posture
+until you explicitly ask:
+
+```bash
+ACCESS_BYPASS_APPLY=1 ./scripts/cloudflare/setup-access-app.sh acme.zerohumanworkforce.com owner@acme.com
+```
+
+The script finds the bypass application by name and path and creates it only
+when missing. Re-running again makes no call. `ACCESS_BYPASS_PATHS` overrides
+the path list for a host whose assets differ; `ACCESS_BYPASS_REQUIRED=1` makes a
+failed bypass call a hard stop.
+
+`/api/clients`, `/api/company` and `/api/council/capabilities` are page
+requests but are deliberately NOT bypassed — they are whole-address data APIs
+and the page renders without them (default brand, closed nav). The full
+captured request list and that reasoning live in
+[`../scripts/cloudflare/README.md`](../scripts/cloudflare/README.md).
 
 ## Manual setup fallback
 
@@ -169,5 +244,8 @@ The Cloudflare Tunnel does NOT need to be touched to revoke. The Tunnel is the d
   - PRD Section 7 (Authentication) for the in-app middleware that verifies the JWT.
   - Post-build-fixes Section 7.2 for the onboarding flow that invokes this script.
   - Cloudflare Zero Trust docs: https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-apps/
+  - Path matching and precedence: https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/
+  - Bypass action: https://developers.cloudflare.com/cloudflare-one/policies/access/
+  - Access application object (`destinations`, public `uri`): https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/applications/methods/create/
   - One-Time PIN IdP: https://developers.cloudflare.com/cloudflare-one/identity/one-time-pin/
   - API reference for Access Apps: https://developers.cloudflare.com/api/operations/access-applications-list-access-applications

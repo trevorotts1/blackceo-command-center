@@ -15,6 +15,9 @@
  *      from the agent's handoff synthesis (passed in as `synthesis`).
  *   2. GROUPED ANSWER LIST — every recorded answer, grouped by phase, scannable
  *      and editable side-by-side. Each row can flip into an inline editor.
+ *   2b. TEAM BY DEPARTMENT — the saved keep/remove decisions grouped under their
+ *      home department (ten departments, then "Your custom teams"). Read-only:
+ *      it shows the decisions, it never changes them.
  *   3. SKIPPED-QUESTION CIRCLE-BACK QUEUE — the questions the owner passed on
  *      (from GET /api/interview/state → resume.skippedQuestions), each with a
  *      "answer this now" affordance that hands control back to the conversation
@@ -22,22 +25,23 @@
  *   4. THE GATED BUILD — "Build my company", disabled until ALL THREE gate flags
  *      are true, exactly as in InterviewClient/DepartmentBoard. On click it POSTs
  *      /api/interview/complete (the same script the Telegram agent presses) and
- *      routes: pass → /onboarding/building, needs-review → calm holding screen,
- *      fail → drill-back list. AI Workforce standard-first (PHASE 6 item 6): on
+ *      routes: pass and needs-review → /onboarding/building (one meaning, one
+ *      destination), fail → drill-back list, 409 → the plain reasons the gate
+ *      gave plus an "Answer now" for every question still open, 429 → wait and
+ *      press again. AI Workforce standard-first (PHASE 6 item 6): on
  *      a STANDARD_READY box (the `standardReady` prop from the host's
  *      /api/interview/gate-status read) the trigger reads "Apply my
  *      customizations" — the interview EDITS the prebuilt foundation instead of
  *      building from scratch. Same three gate flags arm it; gate #3 is already
  *      relaxed server-side to declines+adds (KEEPS are implicit).
  *
- * ── Inline edit → genuine provenance (SKILL.md edge case) ─────────────────────
- * An edit does NOT rewrite history. It POSTs /api/interview/answer, which APPENDS
- * a fresh, genuine Q/A block to workforce-interview-answers.md (files are the
- * single source of truth; the transcript only ever grows). The new block carries
- * an "Updated on <date> — previous answer was: <X>" note in its answer body, so
- * the file records exactly what changed and when — the provenance the SKILL.md
- * edge case requires. We never hand-write the file, never touch build-state with
- * TS/jq, and never send a color/logo answer through here (those keep their strict
+ * ── Inline edit → the answer replaces that question's answer ─────────────────
+ * An edit POSTs /api/interview/answer with `{questionId, answer}` — the typed
+ * text IS the answer, with no "Updated on …" note and no verbatim `prompt`
+ * appended to it (the route records the registry prompt for that id itself).
+ * A row with no questionId cannot be addressed by the gate, so it is shown
+ * read-only. We never hand-write the file, never touch build-state with TS/jq,
+ * and never send a color/logo answer through here (those keep their strict
  * storeOn validation on the conversational path); free-text answers only.
  *
  * ── Data & doctrine ───────────────────────────────────────────────────────────
@@ -77,7 +81,9 @@ import {
   ivStaggerParent,
   ivStaggerChild,
 } from './interview-theme';
+import { DEPARTMENTS, departmentOf } from '@/lib/routing/department-groups';
 import { refreshInterviewGate } from '@/components/interview/gate-actions';
+import { fetchWithCsrfHeal, INTERVIEW_FINISH_LINES } from '@/lib/interview/browser-recovery';
 
 /* -------------------------------------------------------------------------- */
 /* public shapes                                                               */
@@ -121,6 +127,12 @@ export interface ReviewScreenProps {
    * the question number (or null) so the host can resume the interview there.
    */
   onCircleBack?: (questionNumber: number | null) => void;
+  /**
+   * Hand control back to the conversation for one structured question the
+   * completion gate says is still open (the "Answer now" buttons on a refusal).
+   * Receives the question id.
+   */
+  onCircleBackStructured?: (questionId: string) => void;
   /** Notified after a successful inline edit, with the updated row. */
   onEdited?: (updated: ReviewAnswer) => void;
   className?: string;
@@ -146,9 +158,22 @@ interface GateFlags {
   noUnprovenancedDeclines: boolean;
 }
 
+/**
+ * `gate` on GET /api/interview/state — the step gate's own status (BU-13).
+ * `null` when this box runs no gate (a client tenant is never served the
+ * operator's gate state) or the gate could not be read.
+ */
+interface GateSnapshot {
+  missingRequired: string[];
+  requiredTotal?: number;
+  requiredAnswered?: number;
+  percent?: number;
+}
+
 interface StateResponse {
   ok: boolean;
   flags: GateFlags;
+  gate?: GateSnapshot | null;
   resume: {
     status: string | null;
     nextQuestionNumber: number | null;
@@ -160,6 +185,10 @@ interface StateResponse {
     complete: boolean;
     missing: string[];
     rejections: string[];
+    /** Specialty ids the owner kept (`decisionCoverage.covered` on the state route). */
+    covered?: string[];
+    /** Specialty ids the owner removed (`decisionCoverage.declined` on the state route). */
+    declined?: string[];
   };
   progress: {
     lastQuestionNumber: number | null;
@@ -203,10 +232,21 @@ interface CompleteResponse {
   status?: 'pass' | 'needs-review' | 'fail';
   redirect?: string;
   reasons?: string[];
+  /** Question ids the gate says are still open — each gets an "Answer now". */
+  missingQuestionIds?: string[];
   message?: string;
   error?: string;
   missing?: CompleteMissingItem[];
   alreadyComplete?: boolean;
+}
+
+/**
+ * A 409 from /api/interview/complete: plain-sentence reasons plus the open
+ * question ids, so the screen can name what to fix and take the owner there.
+ */
+interface Refusal {
+  reasons: string[];
+  missingQuestionIds: string[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -219,10 +259,9 @@ const ALL_GATES_FALSE: GateFlags = {
   noUnprovenancedDeclines: false,
 };
 
-/** Terminal screens the /complete verdict can route us to (pass redirects away). */
-type Outcome =
-  | { kind: 'needs-review'; message: string }
-  | { kind: 'fail'; reasons: string[] };
+/** The one terminal screen the /complete verdict can route us to (pass and
+ *  needs-review both redirect away). */
+type Outcome = { kind: 'fail'; reasons: string[] };
 
 /* -------------------------------------------------------------------------- */
 /* helpers                                                                     */
@@ -235,18 +274,6 @@ function humanDate(): string {
     day: '2-digit',
     year: 'numeric',
   });
-}
-
-/**
- * Build the answer body an inline edit appends. Keeps the new answer first, then
- * an "Updated on <date> — previous answer was: <X>" provenance note, so the
- * canonical file records exactly what changed (SKILL.md edge case) without ever
- * rewriting an earlier block.
- */
-function withUpdateNote(next: string, previous: string): string {
-  const prev = previous.trim();
-  const note = `Updated on ${humanDate()} — previous answer was: ${prev ? `"${prev}"` : '(blank)'}`;
-  return `${next.trim()}\n\n${note}`;
 }
 
 /** Group answers by phase, preserving first-seen order (falls back to one group). */
@@ -308,15 +335,71 @@ function formatMissing(data: CompleteResponse): string {
 }
 
 /* -------------------------------------------------------------------------- */
+/* team decisions grouped by department (UI-03)                                */
+/* -------------------------------------------------------------------------- */
+
+/** The heading for client-created identities with no shipped home department. */
+export const CUSTOM_DEPARTMENTS_LABEL = 'Your custom teams';
+
+/** One specialty's saved decision inside the department-grouped review. */
+export interface ReviewSpecialtyDecision {
+  id: string;
+  /** True when the owner kept it, false when they removed it. */
+  kept: boolean;
+}
+
+/** A department in the review, with its saved specialty decisions beneath it. */
+export interface ReviewDepartmentGroup {
+  id: string;
+  label: string;
+  specialties: ReviewSpecialtyDecision[];
+}
+
+/**
+ * Group the saved team decisions by their home department — the ten departments
+ * in master-document order, then "Your custom teams" last.
+ *
+ * Read-only: it only reads the covered (kept) and declined (removed) id lists
+ * the state route already returns, and never changes a saved decision.
+ */
+export function groupDecisionsByDepartment(
+  covered: readonly string[],
+  declined: readonly string[],
+): ReviewDepartmentGroup[] {
+  const buckets = new Map<string, ReviewSpecialtyDecision[]>();
+  const add = (id: string, kept: boolean) => {
+    const department = departmentOf(id);
+    const bucket = buckets.get(department);
+    if (bucket) bucket.push({ id, kept });
+    else buckets.set(department, [{ id, kept }]);
+  };
+  for (const id of covered) add(id, true);
+  for (const id of declined) add(id, false);
+
+  const groups: ReviewDepartmentGroup[] = [];
+  for (const department of DEPARTMENTS) {
+    const specialties = buckets.get(department.id);
+    if (specialties && specialties.length > 0) {
+      groups.push({ id: department.id, label: department.label, specialties });
+    }
+  }
+  const custom = buckets.get('custom');
+  if (custom && custom.length > 0) {
+    groups.push({ id: 'custom', label: CUSTOM_DEPARTMENTS_LABEL, specialties: custom });
+  }
+  return groups;
+}
+
+/* -------------------------------------------------------------------------- */
 /* component                                                                   */
 /* -------------------------------------------------------------------------- */
 
 export default function ReviewScreen({
   answers = [],
   synthesis,
-  sessionId,
   autoLoad = true,
   onCircleBack,
+  onCircleBackStructured,
   onEdited,
   className,
   standardReady = false,
@@ -347,16 +430,25 @@ export default function ReviewScreen({
   // Build trigger.
   const [submitting, setSubmitting] = useState(false);
   const [completeError, setCompleteError] = useState<string | null>(null);
+  /** A 409 refusal, as plain sentences + the question ids to go back to. */
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   /** True when the server already had interviewComplete set (idempotency guard)
    *  — next press should POST with retryKick to re-fire a potentially lost kick. */
   const [needsRetryKick, setNeedsRetryKick] = useState(false);
 
   const flags = state?.flags ?? ALL_GATES_FALSE;
+  // The step gate's own list of required questions still open (BU-16). A box
+  // with no gate (a client tenant) adds no lock of its own here; whenever the
+  // gate does answer, its list is the authority — an open required question
+  // keeps the button locked even when the three legacy flags are all true.
+  const gateMissing = state?.gate?.missingRequired ?? [];
+  const gateSatisfied = !state?.gate || gateMissing.length === 0;
   const allGatesPass =
     flags.genuineTranscriptReady &&
     flags.decisionCoverageComplete &&
-    flags.noUnprovenancedDeclines;
+    flags.noUnprovenancedDeclines &&
+    gateSatisfied;
 
   // AI Workforce standard-first (PHASE 6 item 6): the third-state trigger copy.
   // On a STANDARD_READY box the interview EDITS the prebuilt foundation (apply
@@ -368,6 +460,13 @@ export default function ReviewScreen({
 
   const skipped = state?.resume?.skippedQuestions ?? [];
   const missingDepts = state?.decisionCoverage?.missing?.length ?? 0;
+
+  // The answer list is built from both reads: the recorded answers come from
+  // GET /api/interview/answers, and the questions still open come from the
+  // gate on GET /api/interview/state. A 409 refusal's own ids win while they
+  // are on screen (they are the newest answer). Each gets an "Answer now".
+  const openQuestionIds =
+    refusal?.missingQuestionIds.length ? refusal.missingQuestionIds : gateMissing;
 
   /* ---- live state (flags + skipped queue + coverage) ---- */
 
@@ -409,31 +508,29 @@ export default function ReviewScreen({
     void loadAnswers();
   }, [autoLoad, hostProvidedAnswers, loadAnswers]);
 
-  /* ---- inline edit (append genuine block + updated-on note) ---- */
+  /* ---- inline edit (the typed text becomes that question's answer) ---- */
 
   const saveEdit = useCallback(
     async (row: ReviewAnswer, nextValue: string): Promise<boolean> => {
       const trimmed = nextValue.trim();
+      if (!row.questionId) return false; // read-only: nothing to address it by
       if (!trimmed || trimmed === row.answer.trim()) return true; // no-op
 
       const res = await fetch('/api/interview/answer', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        // The answer IS the typed text: no "Updated on …" note, no `prompt`
+        // (the route records the registry prompt for this question id itself).
         body: JSON.stringify({
-          // Record the real question verbatim so the appended block is genuine.
-          prompt: row.question,
-          // New answer first, then the "Updated on … — previous answer was …" note.
-          answer: withUpdateNote(trimmed, row.answer),
-          phase: row.phase ?? undefined,
-          questionNumber:
-            typeof row.questionNumber === 'number' ? row.questionNumber : undefined,
-          sessionId: sessionId ?? undefined,
+          questionId: row.questionId,
+          answer: trimmed,
         }),
       });
 
       if (!res.ok) return false;
 
-      // Reflect the edit locally: new answer + a visible updated-on provenance.
+      // Reflect the edit locally: the new answer plus an on-screen "updated"
+      // marker. Nothing is appended to the answer body.
       const provenance = `Updated on ${humanDate()}`;
       const updated: ReviewAnswer = { ...row, answer: trimmed, provenance };
       setRows((prev) => prev.map((r) => (r.id === row.id ? updated : r)));
@@ -442,7 +539,7 @@ export default function ReviewScreen({
       void loadState();
       return true;
     },
-    [loadState, onEdited, sessionId],
+    [loadState, onEdited],
   );
 
   /* ---- the gated build trigger (same three flags as everywhere) ---- */
@@ -451,12 +548,13 @@ export default function ReviewScreen({
     if (!allGatesPass || submitting) return; // belt-and-suspenders
     setSubmitting(true);
     setCompleteError(null);
+    setRefusal(null);
     setNeedsRetryKick(false);
     try {
       // The complete route's schema accepts {retryKick?: boolean} after MR-37 —
       // when the idempotency guard returned alreadyComplete on a prior attempt,
       // we include retryKick:true so the script re-presses and re-fires the kick.
-      const res = await fetch('/api/interview/complete', {
+      const res = await fetchWithCsrfHeal('/api/interview/complete', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(needsRetryKick ? { retryKick: true } : {}),
@@ -487,12 +585,14 @@ export default function ReviewScreen({
         return;
       }
       if (res.ok && data.status === 'needs-review') {
-        setOutcome({
-          kind: 'needs-review',
-          message:
-            data.message ??
-            "Thanks — we're reviewing your answers. Your workforce will start building shortly; no action is needed from you.",
-        });
+        // needs-review means the same thing as pass for the owner: the build
+        // runs. Same refresh, same redirect — one outcome, one screen.
+        try {
+          await refreshInterviewGate();
+        } catch {
+          /* non-fatal — the layout's InterviewGateSync refreshes it too */
+        }
+        router.push(data.redirect || '/onboarding/building');
         return;
       }
       if (res.ok && data.status === 'fail') {
@@ -503,8 +603,19 @@ export default function ReviewScreen({
         // If the 409 includes alreadyComplete + the interview is indeed done, flag
         // the next submission as a retry-kick so the operator can recover a lost kick.
         if (data.alreadyComplete) setNeedsRetryKick(true);
-        setCompleteError(formatMissing(data));
+        const reasons = data.reasons ?? [];
+        if (reasons.length > 0) {
+          // Name what to fix: one plain sentence per reason, plus an "Answer now"
+          // for every question the gate says is still open.
+          setRefusal({ reasons, missingQuestionIds: data.missingQuestionIds ?? [] });
+        } else {
+          setCompleteError(formatMissing(data));
+        }
         void loadState();
+        return;
+      }
+      if (res.status === 429) {
+        setCompleteError(data.message ?? 'Please wait a few minutes and press the button again.');
         return;
       }
       // Catch-all: flag alreadyComplete so the next press retries with a kick.
@@ -532,13 +643,17 @@ export default function ReviewScreen({
       />
     );
   }
-  if (outcome?.kind === 'needs-review') {
-    return <NeedsReviewScreen message={outcome.message} />;
-  }
 
   // Plain computation (not a hook) — it sits after the conditional terminal
   // returns above, so it must not be a useMemo (rules of hooks).
   const grouped = groupByPhase(rows);
+
+  // The saved team decisions, grouped under their home department. Read-only:
+  // this only displays what was already decided; it never changes a decision.
+  const departmentDecisions = groupDecisionsByDepartment(
+    state?.decisionCoverage?.covered ?? [],
+    state?.decisionCoverage?.declined ?? [],
+  );
 
   return (
     <div className={ivcx(iv.root, className)}>
@@ -610,6 +725,93 @@ export default function ReviewScreen({
           ))
         )}
 
+        {/* ── team decisions, grouped by department ──────────────────────
+            Each saved keep/remove shows under its home department, so the
+            read-back mirrors the team screen. Read-only — nothing here changes
+            a decision the owner already made. */}
+        {departmentDecisions.length > 0 && (
+          <motion.section
+            aria-label="Your team, by department"
+            variants={ivStaggerParent}
+            initial="initial"
+            animate="animate"
+            style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}
+          >
+            <h2
+              style={{
+                margin: 0,
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                color: 'var(--iv-ink-faint)',
+              }}
+            >
+              Your team, by department
+            </h2>
+            {departmentDecisions.map((department) => (
+              <motion.div
+                key={department.id}
+                variants={ivStaggerChild}
+                className={iv.card}
+                style={{ padding: '0.9rem 1rem' }}
+              >
+                <h3
+                  style={{
+                    margin: 0,
+                    fontSize: '0.95rem',
+                    fontWeight: 600,
+                    color: 'var(--iv-ink)',
+                  }}
+                >
+                  {department.label}
+                </h3>
+                <ul
+                  style={{
+                    listStyle: 'none',
+                    margin: '0.45rem 0 0',
+                    padding: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.3rem',
+                  }}
+                >
+                  {department.specialties.map((specialty) => (
+                    <li
+                      key={specialty.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.45rem',
+                        fontSize: '0.9rem',
+                        color: 'var(--iv-ink-soft)',
+                      }}
+                    >
+                      {specialty.kept ? (
+                        <CheckCircle2
+                          className="h-4 w-4"
+                          aria-hidden
+                          style={{ color: 'var(--iv-accent-strong)', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <X
+                          className="h-4 w-4"
+                          aria-hidden
+                          style={{ color: 'var(--iv-ink-faint)', flexShrink: 0 }}
+                        />
+                      )}
+                      <span>{specialty.id}</span>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--iv-ink-faint)' }}>
+                        {specialty.kept ? 'Kept' : 'Removed'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </motion.div>
+            ))}
+          </motion.section>
+        )}
+
         {/* ── keep a copy: the durable questions-and-answers document ──────
             A byte-faithful download of the canonical answers file (every
             question asked + every answer given), served read-only by
@@ -640,6 +842,9 @@ export default function ReviewScreen({
           missingDepts={missingDepts}
           submitting={submitting}
           completeError={completeError}
+          refusal={refusal}
+          openQuestionIds={openQuestionIds}
+          onAnswerNow={onCircleBackStructured}
           onBuild={() => void submitComplete()}
           standardReady={standardReady}
         />
@@ -659,7 +864,9 @@ function AnswerRow({
   row: ReviewAnswer;
   onSave: (next: string) => Promise<boolean>;
 }) {
-  const editable = row.editable !== false;
+  // A row with no question id is read-only: an edit posts {questionId, answer},
+  // and there is no id to address the answer by.
+  const editable = row.editable !== false && Boolean(row.questionId);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(row.answer);
   const [saving, setSaving] = useState(false);
@@ -857,6 +1064,9 @@ function BuildGate({
   missingDepts,
   submitting,
   completeError,
+  refusal,
+  openQuestionIds,
+  onAnswerNow,
   onBuild,
   standardReady,
 }: {
@@ -865,6 +1075,12 @@ function BuildGate({
   missingDepts: number;
   submitting: boolean;
   completeError: string | null;
+  /** A 409 refusal: plain reasons + the question ids still open. */
+  refusal: Refusal | null;
+  /** Required questions the gate says are still open (or a refusal's ids). */
+  openQuestionIds: string[];
+  /** Hands one open structured question back to the conversation. */
+  onAnswerNow?: (questionId: string) => void;
   onBuild: () => void;
   /** AI Workforce standard-first (PHASE 6 item 6): the third-state copy — the
    *  trigger reads "Apply my customizations" and the checklist heading speaks
@@ -887,6 +1103,19 @@ function BuildGate({
         <ShieldCheck className="h-4 w-4" aria-hidden style={{ color: 'var(--iv-accent-strong)' }} />
         {standardReady ? 'Before we apply your customizations' : 'Before we can build'}
       </h2>
+      {/* UX-A: what pressing the trigger really does — three short lines, no
+          minute promise and no message that a blocked finalization may never
+          send. The live progress lives on the next page and the dashboard. */}
+      <ul
+        data-testid="interview-finish-lines"
+        style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '0.3rem' }}
+      >
+        {INTERVIEW_FINISH_LINES.map((line) => (
+          <li key={line} style={{ fontSize: '0.85rem', color: 'var(--iv-ink-soft)' }}>
+            {line}
+          </li>
+        ))}
+      </ul>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
         <GateRow done={flags.genuineTranscriptReady} label="Interview recorded" />
         <GateRow
@@ -917,6 +1146,71 @@ function BuildGate({
         >
           <AlertTriangle className="h-4 w-4" aria-hidden style={{ flexShrink: 0, marginTop: '0.1rem' }} />
           <p style={{ margin: 0 }}>{completeError}</p>
+        </div>
+      )}
+
+      {/* A refusal names what to fix, in plain sentences. */}
+      {refusal && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.6rem',
+            borderRadius: 'var(--iv-radius-sm)',
+            border: '1px solid #e5c07a',
+            background: '#fdf6e3',
+            padding: '0.7rem 0.8rem',
+            fontSize: '0.85rem',
+            color: '#8a6d1f',
+          }}
+        >
+          <p style={{ margin: 0 }}>
+            Almost there. One more thing we need:
+          </p>
+          <ul
+            style={{
+              listStyle: 'none',
+              margin: 0,
+              padding: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.4rem',
+            }}
+          >
+            {refusal.reasons.map((reason, i) => (
+              <li
+                key={i}
+                style={{ display: 'flex', alignItems: 'flex-start', gap: '0.45rem' }}
+              >
+                <AlertTriangle
+                  className="h-4 w-4"
+                  aria-hidden
+                  style={{ flexShrink: 0, marginTop: '0.1rem' }}
+                />
+                <span>{reason}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* The gate's own open required questions are listed here even before the
+          trigger is pressed, so a locked button always says what is missing. */}
+      {openQuestionIds.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+          {openQuestionIds.map((questionId) => (
+            <button
+              key={questionId}
+              type="button"
+              onClick={() => onAnswerNow?.(questionId)}
+              disabled={!onAnswerNow}
+              className={iv.btnGhost}
+              style={{ padding: '0.3rem 0.6rem', fontSize: '0.8rem' }}
+            >
+              Answer now
+            </button>
+          ))}
         </div>
       )}
 
@@ -975,36 +1269,6 @@ function GateRow({ done, label }: { done: boolean; label: string }) {
 /* -------------------------------------------------------------------------- */
 /* terminal screens: needs-review + fail (distinct renders)                    */
 /* -------------------------------------------------------------------------- */
-
-function NeedsReviewScreen({ message }: { message: string }) {
-  return (
-    <div className={iv.root}>
-      <div className={iv.stage} style={{ alignItems: 'center', textAlign: 'center', maxWidth: '32rem' }}>
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            height: '4rem',
-            width: '4rem',
-            borderRadius: 'var(--iv-radius)',
-            background: 'var(--iv-accent-wash)',
-            marginBottom: '0.5rem',
-          }}
-        >
-          <ClipboardList className="h-8 w-8" aria-hidden style={{ color: 'var(--iv-accent-strong)' }} />
-        </div>
-        <h1 className={iv.question} style={{ fontSize: '1.6rem' }}>
-          Thanks — we&apos;re reviewing your answers
-        </h1>
-        <p className={iv.lede}>{message}</p>
-        <p style={{ fontSize: '0.82rem', color: 'var(--iv-ink-faint)', marginTop: '0.5rem' }}>
-          You can close this tab. We&apos;ll be in touch shortly — no action needed.
-        </p>
-      </div>
-    </div>
-  );
-}
 
 function FailScreen({ reasons, onReview }: { reasons: string[]; onReview: () => void }) {
   return (

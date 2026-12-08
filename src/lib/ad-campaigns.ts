@@ -47,6 +47,7 @@ import { broadcast } from '@/lib/events';
 import { transition, TransitionError } from '@/lib/task-lifecycle';
 import { recordBlockEvent } from '@/lib/block-events';
 import { stopCardPermanently } from '@/lib/stop-card';
+import { openOwnerQuestion, buildOwnerBlockRecommendation, claimPush } from '@/lib/owner-questions';
 import { isBlankAsk } from '@/lib/blocked-ask';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
 import { normalizeRequesterSessionKey } from '@/lib/requester-session';
@@ -71,6 +72,18 @@ import type { Task } from '@/lib/types';
 // ---------------------------------------------------------------------------
 
 export type AdCardStatus = 'backlog' | 'in_progress' | 'review' | 'blocked' | 'done';
+
+/**
+ * F9 (report 2.4 G) — EVERY card this producer creates carries its own
+ * `tasks.source`. Ad cards are inserted straight into Backlog, unassigned, and
+ * used to carry no source at all, so every board advancer selected them like
+ * ordinary queued work: the intake sweep routed each stage card and dispatched
+ * it as a SECOND executor beside the live Skill 75/48 run, with its own
+ * audience-confirm hold, review-evidence gate and owner-question reminders.
+ * The value joins ENGINE_OWNED_SOURCES below, so the sweeps exclude these cards
+ * in their SELECTs and the dispatcher's GUARD 4d refuses them on a direct call.
+ */
+export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
 
 export interface AdStageInput {
   slug: string;
@@ -114,6 +127,14 @@ export interface MoveAdStageInput {
   blocked_reason?: 'decision' | 'approval' | 'credential' | 'payment' | null;
   blocked_on_human?: 'owner' | 'operator' | null;
   ask?: string | null;
+  /**
+   * F10 (a) — the producer ALREADY asked this question in the client's chat.
+   * The Command Center still opens the owner question on the card (one shared
+   * record, so an answer on either side lands somewhere real) but sends NO
+   * second message: the client has been asked once, in the chat where the work
+   * lives. Without this, every Skill 75 approval stop asked twice.
+   */
+  asked_in_chat?: boolean;
   /** D14 — what proves this move's work landed (required on Skill 75 review/done). */
   evidence?: string | null;
   /** D14 — the INDEPENDENT reviewer for a done move (never the actor). */
@@ -595,7 +616,11 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
   // Epic title/description use the optional title_prefix; 'FB Ad Run' default
   // keeps Skill 48 payloads (no title_prefix) byte-identical to before.
   const epicTitle = `${input.title_prefix ?? 'FB Ad Run'} — ${input.show_name}`;
-  const epicDescription = `${input.owner ? `Skill 48 Facebook ad run. owner=${input.owner}` : 'Skill 48 Facebook ad run.'}\n${contractMarker}`;
+  // The board says what actually ran: a Skill 75 drama campaign names itself;
+  // every other producer keeps the exact pre-D14 wording, byte for byte.
+  const epicRunLabel =
+    contract.kind === 'skill75' ? 'Drama song ad run (Skill 75).' : 'Skill 48 Facebook ad run.';
+  const epicDescription = `${input.owner ? `${epicRunLabel} owner=${input.owner}` : epicRunLabel}\n${contractMarker}`;
 
   // Build the card list: epic parent first, then one card per stage.
   const stageList = input.stages && input.stages.length > 0 ? input.stages : DEFAULT_AD_STAGES;
@@ -640,8 +665,8 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
     //    return to the recorded requester conversation.
     for (const card of cardsToInsert) {
       run(
-        `INSERT INTO tasks (id, title, description, status, priority, assigned_agent_id, created_by_agent_id, workspace_id, business_id, department, campaign_id, stage_slug, requester_channel, requester_chat_id, requester_session_key, created_at, updated_at)
-         VALUES (?, ?, ?, 'backlog', 'medium', NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, title, description, status, priority, assigned_agent_id, created_by_agent_id, workspace_id, business_id, department, campaign_id, stage_slug, requester_channel, requester_chat_id, requester_session_key, source, created_at, updated_at)
+         VALUES (?, ?, ?, 'backlog', 'medium', NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           card.id,
           card.title,
@@ -655,6 +680,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
           requesterChannel,
           requesterChatId,
           requesterSessionKey,
+          AD_CAMPAIGN_SOURCE,
           now,
           now,
         ],
@@ -664,7 +690,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
       run(
         `INSERT INTO events (id, type, agent_id, task_id, message, created_at)
          VALUES (?, 'task_created', NULL, ?, ?, ?)`,
-        [uuidv4(), card.id, `FB ad card created: ${card.title}`, now],
+        [uuidv4(), card.id, `Ad card created: ${card.title}`, now],
       );
 
       const taskRow = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [card.id]);
@@ -690,8 +716,8 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
   const actor = input.actor || 'skill48';
   const reason = input.reason ?? undefined;
 
-  const card = queryOne<{ id: string; status: string }>(
-    'SELECT id, status FROM tasks WHERE campaign_id = ? AND stage_slug = ?',
+  const card = queryOne<{ id: string; status: string; title: string }>(
+    'SELECT id, status, title FROM tasks WHERE campaign_id = ? AND stage_slug = ?',
     [jobId, input.stage_slug],
   );
   if (!card) {
@@ -724,6 +750,26 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
       'UPDATE tasks SET blocked_reason = ?, blocked_on_human = ?, ask = ?, last_progress_at = ? WHERE id = ?',
       [input.blocked_reason, input.blocked_on_human || 'operator', input.ask, now, card.id],
     );
+
+    // F10 (a) — the producer already asked this in the client's chat. Open the
+    // question on the card so an answer on EITHER side lands on a real record,
+    // and CLAIM the push up front so the chokepoint below (which opens-or-finds
+    // this same row and then pushes it) finds it already claimed and sends
+    // nothing. Without this the client was asked twice for every Skill 75 stop.
+    // Refused for operator faults/archived cards (openOwnerQuestion says no) —
+    // those fall through to the chokepoint's own SYSTEM lane, exactly as before.
+    if (input.asked_in_chat) {
+      const opened = openOwnerQuestion({
+        taskId: card.id,
+        kind: 'owner_block',
+        question: input.ask!,
+        recommendation: buildOwnerBlockRecommendation(input.ask, card.title),
+      });
+      if (opened.ok && claimPush(opened.row.id, now)) {
+        run('UPDATE owner_questions SET push_delivery = ? WHERE id = ?', ['asked_in_chat', opened.row.id]);
+      }
+    }
+
     const updated = await transition(card.id, 'blocked', { actor, reason, operatorOverride: true });
     // NO-SILENT-STOP: a stage card parked on a named human is a card that will not
     // move again until that human acts — a permanent stop by any definition, and
@@ -788,17 +834,41 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
   // Durable decision/evidence records — the board is only a view of these.
   persistMoveEnvelopes(card.id, input, actor);
 
+  // F10 (b) — the card left blocked WITH an approval record: the client
+  // approved in chat (or on the card, which is the same decision recorded in
+  // the same place), so its owner question is answered. Closing it here stops
+  // the 24-hour reminder ladder from nagging about a question already answered
+  // (the exact defect Fable named in the Skill 75 report, section 2.4 item 4).
+  // answer_source='chat': the approval arrives from the producer's chat lane,
+  // which is where the client actually said yes. Same claim as
+  // closeOpenOwnerBlockQuestion, minus the 'board' attribution.
+  if (card.status === 'blocked' && input.approval) {
+    const a = input.approval;
+    run(
+      `UPDATE owner_questions
+          SET answered_at = ?, answer = ?, answer_source = 'chat'
+        WHERE task_id = ? AND kind = 'owner_block' AND answered_at IS NULL`,
+      [
+        now,
+        `${a.decision} in chat: ${a.artifact_kind} rev ${a.revision} by ${a.approver}`,
+        card.id,
+      ],
+    );
+  }
+
   // Epic done ⇒ the whole run is complete; reflect it on the campaign row.
   //
-  // D14 — THE COMPLETION BOUNDARY. The epic card's own transition follows the
-  // unchanged lifecycle rules (legal map, FIX 25 reachable-evidence gate); what
-  // the Skill 75 contract gates is the CAMPAIGN completion claim. "An epic
-  // marked done can never complete the campaign while required child stages are
-  // incomplete or failed": the card may read done, the campaign row may only
-  // read complete after the full evidence proof below. A refusal is loud (422
-  // with every missing item named) AND durable (an activity record on the epic),
-  // and a later replay of the same move re-runs this gate, so completing after
-  // the evidence lands needs no manual database edit.
+  // D14 — THE COMPLETION BOUNDARY, amended by F10 (d). The epic card's own
+  // transition follows the unchanged lifecycle rules (legal map, FIX 25
+  // reachable-evidence gate). What changed here: the CAMPAIGN completion claim
+  // for a Skill 75 run NO LONGER refuses with 422 when the five-proof evidence
+  // set is incomplete. A Skill 75 client approves in the chat the run lives in
+  // — delivery already happened there — so demanding the Command Center's own
+  // completion contract would refuse a finished order (Fable: "Do not make
+  // Skill 75 satisfy the five-proof completion contract"). Every missing item
+  // is still computed and still lands on the card, as a WARNING anyone reading
+  // the board can see. A malformed contract marker stays a hard refusal: that
+  // is a corrupt record, not missing proof.
   if (input.stage_slug === EPIC_SLUG && input.status === 'done') {
     if (resolution.markerError) {
       recordCompletionRefusal(card.id, resolution.markerError);
@@ -810,16 +880,36 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
     }
     if (isSkill75) {
       const report = checkSkill75Completion(jobId, { actor, reviewer: reviewerText });
-      if (!report.ok) {
-        const detail = `campaign completion refused: ${report.missing.join(' | ')}`;
-        recordCompletionRefusal(card.id, detail);
-        throw new AdCampaignError(422, 'SKILL75_COMPLETION_INCOMPLETE', detail);
-      }
+      if (!report.ok) recordCompletionWarning(card.id, report.missing);
     }
     run('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?', ['complete', now, jobId]);
   }
 
   return updated;
+}
+
+/**
+ * F10 (d) — the durable WARNING a Skill 75 completion lands when the board's
+ * own proof set is incomplete. Same row shape as the refusal (so anything that
+ * reads completion records keeps working), `comment` instead of `error` (this
+ * is not a failure), and a metadata tag the board and tests can key on.
+ */
+function recordCompletionWarning(taskId: string, missing: string[]): void {
+  try {
+    run(
+      `INSERT INTO task_activities (id, task_id, agent_id, activity_type, message, metadata, created_at)
+       VALUES (?, ?, NULL, 'comment', ?, ?, ?)`,
+      [
+        uuidv4(),
+        taskId,
+        `skill75 completion warning — the run completed with proof missing from the board: ${missing.join(' | ')}`,
+        JSON.stringify({ skill75_completion_warning: true, missing }),
+        new Date().toISOString(),
+      ],
+    );
+  } catch {
+    /* best-effort: the completion itself already landed */
+  }
 }
 
 /** Durable record of a refused campaign completion (the board shows WHY). */
@@ -846,6 +936,41 @@ export function getAdCampaign(jobId: string): { campaign: unknown | null; cards:
     [jobId],
   );
   return { campaign, cards };
+}
+
+/**
+ * F10 (c) — each campaign card's client question, answer, source and time.
+ *
+ * The card is where a Skill 75 client's question lives once the producer has
+ * parked it (F11), so the board has to be able to READ it, not just the
+ * question store. One read, scoped to this campaign, newest first per card.
+ * Empty for a campaign with no questions — never an error.
+ */
+export interface AdCardQuestion {
+  card_id: string;
+  stage_slug: string | null;
+  kind: string;
+  question: string;
+  answer: string | null;
+  answer_source: string | null;
+  asked_at: string;
+  answered_at: string | null;
+}
+
+export function listAdCardQuestions(jobId: string): AdCardQuestion[] {
+  try {
+    return queryAll<AdCardQuestion>(
+      `SELECT q.task_id AS card_id, t.stage_slug AS stage_slug, q.kind, q.question,
+              q.answer, q.answer_source, q.asked_at, q.answered_at
+         FROM owner_questions q
+         JOIN tasks t ON t.id = q.task_id
+        WHERE t.campaign_id = ?
+        ORDER BY q.asked_at DESC`,
+      [jobId],
+    );
+  } catch {
+    return []; // pre-migration box: no question store means no questions, not a 500
+  }
 }
 
 export { TransitionError };
