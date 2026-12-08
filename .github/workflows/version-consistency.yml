@@ -124,6 +124,10 @@ jobs:
         shell: bash
         run: bash tests/unit/workflows-manually-runnable.test.sh
 
+      - name: Pin follower is dispatched on every new tag
+        shell: bash
+        run: bash tests/unit/cc-pin-follower-trigger.test.sh
+
       - name: Verify annotated tag exists for current version
         # Tag is minted by auto-tag-on-merge.yml, which runs on main pushes only; on
         # batch/** pushes the tag can never appear, so this stays main-scoped for push.
