@@ -24,10 +24,19 @@
 
 import { queryAll, queryOne, run } from '@/lib/db';
 import { v4 as uuidv4 } from 'uuid';
+import path from 'path';
 import { runtimeConfigPath } from '@/lib/runtime-config';
 import { checkPlainMessage, type PlainMessageCheck } from '@/lib/plain-message';
 import { listAttention, plainTitle, type AttentionRow } from '@/lib/attention';
 import { parseCompletionReport } from '@/lib/completion-report';
+import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
+import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
+import {
+  DEPARTMENTS,
+  GENERAL_DEPARTMENT,
+  departmentHeadRuntimeId,
+  departmentOf,
+} from '@/lib/routing/department-groups';
 import {
   isQuietHour,
   type FanoutChannel,
@@ -153,8 +162,55 @@ function departmentLabel(raw: string | null | undefined): string {
   return dept.charAt(0).toUpperCase() + dept.slice(1);
 }
 
-/** Yesterday's finished cards, with CORE-16's WHERE and NEXT lines when present. */
+/**
+ * DEC8 WS18 Step 2 — the owner reads the ELEVEN departments, never one of the
+ * ~70 specialty names. `tasks.department` stores a specialty (`marketing`,
+ * `paid-advertisement`), so both report sections resolve it to its home
+ * department first (department-groups.json, the same table the board uses).
+ * A client's own department keeps exactly the name it was given.
+ */
+function homeDepartmentOf(raw: string | null | undefined): { id: string; label: string } {
+  const clean = safe(raw, 'General');
+  const id = departmentOf(clean);
+  if (id === 'custom') return { id: 'custom', label: departmentLabel(clean) };
+  if (id === 'general') return { id, label: GENERAL_DEPARTMENT.label };
+  const dept = DEPARTMENTS.find((d) => d.id === id);
+  return { id, label: dept ? dept.label : departmentLabel(clean) };
+}
+
+/**
+ * The head's name for a department, read from the box's own roster
+ * (`openclaw.json`, the table `/api/departments` also reads) so the owner sees
+ * "Head Of Marketing & Growth - Tom" when a name was set, and the plain
+ * "Head Of Marketing & Growth" otherwise. Unreadable roster: the fallback.
+ */
+function rosterHeadNames(): Map<string, string> {
+  const names = new Map<string, string>();
+  try {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(resolveOpenClawRuntimeRoot(), 'openclaw.json'), 'utf8'),
+    );
+    for (const entry of runtimeRegistryEntries(config)) {
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      if (name) names.set(entry.id, name);
+    }
+  } catch {
+    /* no readable roster: every department falls back below */
+  }
+  return names;
+}
+
+function headLabelOf(department: { id: string; label: string }, roster: Map<string, string>): string {
+  const runtimeId = departmentHeadRuntimeId(department.id);
+  const named = runtimeId ? roster.get(runtimeId)?.trim() : '';
+  return named || `Head Of ${department.label}`;
+}
+
+/** Yesterday's finished cards, grouped by the department (and its head) that did the work. */
 interface DoneRow {
+  /** The home department id, for grouping. Absent on a caller-built row: group by label. */
+  departmentId?: string;
+  /** The head's display name exactly as the owner should read it. */
   department: string;
   summary: string;
   where: string | null;
@@ -172,6 +228,7 @@ function doneYesterday(localYesterday: string): DoneRow[] {
   } catch {
     return [];
   }
+  const roster = rosterHeadNames();
   const out: DoneRow[] = [];
   for (const t of tasks) {
     if (localDateOf(t.completed_at) !== localYesterday) continue;
@@ -187,8 +244,10 @@ function doneYesterday(localYesterday: string): DoneRow[] {
       message = '';
     }
     const report = parseCompletionReport(message);
+    const department = homeDepartmentOf(t.department);
     out.push({
-      department: departmentLabel(t.department),
+      departmentId: department.id,
+      department: headLabelOf(department, roster),
       summary: safe(report?.summary ?? t.title, 'One task on your board'),
       where: report?.where ? safe(report.where, '') : null,
       next: report?.next ? safe(report.next, '') : null,
@@ -233,11 +292,16 @@ function stuckCount(): number {
 
 function workingNow(): Array<{ department: string; title: string }> {
   try {
-    return queryAll<{ department: string | null; title: string }>(
+    const rows = queryAll<{ department: string | null; title: string }>(
       `SELECT department, title FROM tasks
         WHERE status = 'in_progress' AND archived_at IS NULL
         ORDER BY updated_at DESC LIMIT ${MAX_WORKING}`,
-    ).map((r) => ({ department: departmentLabel(r.department), title: safe(r.title, 'One task on your board') }));
+    );
+    const roster = rosterHeadNames();
+    return rows.map((r) => ({
+      department: headLabelOf(homeDepartmentOf(r.department), roster),
+      title: safe(r.title, 'One task on your board'),
+    }));
   } catch {
     return [];
   }
@@ -257,6 +321,65 @@ export interface ComposeInput {
 
 function recommendationBlock(lines: string[] | undefined): string {
   return lines && lines.length > 0 ? ['IDEAS FROM YOUR CEO', ...lines].join('\n') : '';
+}
+
+/** E1's hard limit the line builder must never cross (plain-message.ts). */
+const MAX_SENTENCE_WORDS = 15;
+
+/** Cut a fragment to `words` words, so one long head name never breaks a sentence. */
+function fitWords(text: string, words: number): string {
+  const parts = text.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= words) return text.trim();
+  return `${parts.slice(0, words).join(' ')}…`;
+}
+
+/**
+ * DONE YESTERDAY lines, one per home department: the head's name and the
+ * department's count; a department with one finished card keeps its WHERE line.
+ * DELEGATION (WS18 Step 2): a department with several cards reads
+ * "Head Of Marketing & Growth: 4 done", never four specialty spellings.
+ */
+function doneLines(done: DoneRow[], limit: number): string[] {
+  // Group the producer's rows by home department. A caller-built row carrying
+  // no `departmentId` is already the owner's final line and stays its own row.
+  const groups = new Map<string, { label: string; rows: DoneRow[] }>();
+  const order: Array<{ label: string; rows: DoneRow[] }> = [];
+  for (const row of done) {
+    if (!row.departmentId) {
+      const single = { label: row.department, rows: [row] };
+      order.push(single);
+      continue;
+    }
+    const existing = groups.get(row.departmentId);
+    if (existing) {
+      existing.rows.push(row);
+      continue;
+    }
+    const group = { label: row.department, rows: [row] };
+    groups.set(row.departmentId, group);
+    order.push(group);
+  }
+  const shown = order.slice(0, Math.max(limit, 1));
+  const lines: string[] = [];
+  for (const group of shown) {
+    if (group.rows.length > 1) {
+      lines.push(`- ${group.label}: ${group.rows.length} done.`);
+      continue;
+    }
+    const row = group.rows[0];
+    const find = row.where ? ` Find it: ${row.where.replace(/[.\s]+$/, '')}.` : '';
+    const headWords = group.label.split(/\s+/).filter(Boolean).length;
+    const summary = fitWords(
+      row.summary.replace(/[.\s]+$/, ''),
+      Math.max(4, MAX_SENTENCE_WORDS - headWords - 1),
+    );
+    lines.push(`- ${group.label}: ${summary}.${find}`);
+  }
+  // A group on screen hides nothing: a multi-card department shows its own
+  // count. Only what fell off the end is "more".
+  const left = order.slice(shown.length).reduce((n, group) => n + group.rows.length, 0);
+  if (left > 0) lines.push(`- And ${left} more on your dashboard.`);
+  return lines;
 }
 
 /** One plain numbered line per kept recommendation (CORE-19), at most three. */
@@ -338,12 +461,7 @@ export function composeMorningReportUntruncated(input: ComposeInput, limits: Ite
   const blocks: string[] = [`${hello} Here is ${safe(config.companyName, 'your company')} for ${local.weekday}, ${local.monthDay}.`];
 
   if (input.done.length > 0) {
-    const lines = input.done.slice(0, limits.done).map((d) => {
-      const find = d.where ? ` Find it: ${d.where.replace(/[.\s]+$/, '')}.` : '';
-      return `- ${d.department}: ${d.summary.replace(/[.\s]+$/, '')}.${find}`;
-    });
-    const more = input.done.length - limits.done;
-    if (more > 0) lines.push(`- And ${more} more on your dashboard.`);
+    const lines = doneLines(input.done, limits.done);
     blocks.push([`DONE YESTERDAY (${input.done.length})`, ...lines].join('\n'));
   }
 

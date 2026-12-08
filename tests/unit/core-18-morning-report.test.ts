@@ -99,10 +99,12 @@ test('seeded tasks: the text matches the template and passes E1', async () => {
   const text = sent[0];
   assert.match(text, /^Good morning\. Here is Fixture Co for Monday, December 7\./);
   assert.match(text, /DONE YESTERDAY \(1\)/);
-  assert.match(text, /- Marketing: Sent the welcome email series\./);
+  // DEC8 WS18 Step 2: the owner reads the ELEVEN departments and the head's
+  // name, never the ~70 specialty spellings the router stores.
+  assert.match(text, /- Head Of Marketing & Growth: Sent the welcome email series\./);
   assert.match(text, /Find it: the shared drive\./);
   assert.match(text, /WORKING ON NOW \(1\)/);
-  assert.match(text, /- Sales: Draft the proposal/);
+  assert.match(text, /- Head Of Sales & Partnerships: Draft the proposal/);
   assert.match(text, /IDEAS FOR TODAY/);
   assert.match(text, /1\. Write the follow-up email\./);
   assert.ok(text.includes(`Code: ${CODE}`));
