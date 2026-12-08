@@ -509,6 +509,16 @@ test('replay-safe: re-sending epic done completes the campaign and drops the war
   )!.n;
   const report = checkSkill75Completion(jobId, { actor: 'builder-bot', reviewer: 'qc-bot' });
   assert.equal(report.ok, true, `full evidence clears the contract: ${report.missing.join(' | ')}`);
+  assert.equal(before, 1, 'exactly one warning row exists from the first done move');
+  // Re-send the IDENTICAL epic done move now that the approvals have landed.
+  const replay = await moveAdStage(jobId, {
+    stage_slug: 'epic',
+    status: 'done',
+    actor: 'builder-bot',
+    reviewer: 'qc-bot',
+    evidence: 'final delivery recorded',
+  });
+  assert.equal(replay.status, 'done', 'the replayed done move is accepted');
   const after = queryOne<{ n: number }>(
     `SELECT COUNT(*) AS n FROM task_activities
       WHERE task_id = ? AND activity_type = 'comment' AND metadata LIKE '%skill75_completion_warning%'`,
