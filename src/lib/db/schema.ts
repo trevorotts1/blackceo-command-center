@@ -917,10 +917,14 @@ CREATE TABLE IF NOT EXISTS skill71_ingest_tokens (
 
 -- Owner questions (migration 180): what the Command Center asks the client,
 -- with a plain-English recommendation, one chat push, and the answer.
+-- E10 (migration 185): two social kinds — a failed connection and a parked
+-- campaign post — plus the target each points at.
 CREATE TABLE IF NOT EXISTS owner_questions (
   id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('audience','owner_block')),
+  kind TEXT NOT NULL CHECK (kind IN ('audience','owner_block','account_reconnect','campaign_approval')),
+  company_id TEXT,
+  target_ref TEXT,
   short_code TEXT NOT NULL UNIQUE,
   question TEXT NOT NULL,
   recommendation TEXT NOT NULL,

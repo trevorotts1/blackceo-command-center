@@ -173,6 +173,25 @@ export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = LOCAL_DEPARTMENT_ORD
 });
 
 /**
+ * DEC6 CORE-03: General is the eleventh department (one specialty, General
+ * Task). It is NOT one of the ten `REAL_DEPARTMENTS` the task screens list, but
+ * it is a real home: the build-state sync (Python) reads it from the same
+ * vendored file, so this registry carries it too and the two stay identical.
+ */
+const GENERAL_DEPARTMENT_GROUP: DepartmentGroup = (() => {
+  const dept = GROUPS.departments.general;
+  return {
+    slug: 'general',
+    label: dept.label,
+    charter: dept.charter,
+    specialties: dept.specialties,
+    industry: dept.industry,
+    libraryOnly: dept.library_only,
+    compatibility: dept.compatibility,
+  };
+})();
+
+/**
  * Identifier -> department id, for EVERY identity that ships: specialties,
  * industry-only, library-only, compatibility references, and the ten
  * department ids themselves. The two verified aliases resolve first.
@@ -181,7 +200,7 @@ export const REAL_DEPARTMENTS: readonly DepartmentGroup[] = LOCAL_DEPARTMENT_ORD
 export const SPECIALTY_TO_DEPARTMENT: Readonly<Record<string, string>> = Object.freeze(
   (() => {
     const map: Record<string, string> = {};
-    for (const dept of REAL_DEPARTMENTS) {
+    for (const dept of [...REAL_DEPARTMENTS, GENERAL_DEPARTMENT_GROUP]) {
       map[dept.slug] = dept.slug;
       for (const id of [...dept.specialties, ...dept.industry, ...dept.libraryOnly, ...dept.compatibility]) {
         map[id] = dept.slug;
@@ -194,8 +213,8 @@ export const SPECIALTY_TO_DEPARTMENT: Readonly<Record<string, string>> = Object.
   })(),
 );
 
-/** The ten department ids, for the one place a self-reference is not membership. */
-const DEPARTMENT_IDS = new Set(REAL_DEPARTMENTS.map((d) => d.slug));
+/** The ten department ids plus `general`, for the one place a self-reference is not membership. */
+const DEPARTMENT_IDS = new Set([...REAL_DEPARTMENTS, GENERAL_DEPARTMENT_GROUP].map((d) => d.slug));
 
 /** Normalize an identifier the way the on-disk folders are named. */
 function normalizeGroupIdentifier(identifier: string): string {

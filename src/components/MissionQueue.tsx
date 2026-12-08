@@ -37,7 +37,7 @@ import { visibleRange, thumbMetrics, trackClickToScrollLeft, hasOverflow } from 
 import { taskToColumnId, columnIdToStatus, STALE_COLUMN_ID } from '@/lib/board-projection';
 import { canonicalDeptFromAnyLabel, canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import {
-  departmentOf,
+  screenDepartmentOf,
   DEPARTMENTS,
   groupedDepartments,
   type DepartmentListing,
@@ -266,7 +266,7 @@ const DEPARTMENT_LABELS: Record<string, string> = Object.fromEntries(
  *  unit test asserts THIS implementation, not a re-declared copy. */
 export function departmentLabelOf(identity: string | null | undefined): string | null {
   if (!identity) return null;
-  const departmentId = departmentOf(canonicalDeptSlug(identity));
+  const departmentId = screenDepartmentOf(canonicalDeptSlug(identity));
   if (departmentId === 'custom') return null;
   return DEPARTMENT_LABELS[departmentId] ?? null;
 }
@@ -291,11 +291,11 @@ export function isDepartmentCardId(value: string | null | undefined): boolean {
 }
 
 /** F-20 — does a task belong to the selected department CARD? The task carries
- *  a specialty ('marketing', 'video', …); departmentOf() gives that specialty
+ *  a specialty ('marketing', 'video', …); screenDepartmentOf() gives that specialty
  *  its one home among the ten. Exported so the unit test proves THIS predicate,
  *  never a re-declared copy. */
 export function taskMatchesDepartmentCard(task: Task, cardId: string): boolean {
-  return departmentOf(canonicalDeptSlug(task.department)) === cardId;
+  return screenDepartmentOf(canonicalDeptSlug(task.department)) === cardId;
 }
 
 export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task', loadError, onRetry, dueDateWindowDays = 7, departmentCards = 'filter' }: MissionQueueProps) {

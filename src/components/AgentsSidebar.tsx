@@ -7,7 +7,7 @@ import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
 import {
   DEPARTMENTS,
-  departmentOf,
+  screenDepartmentOf,
   groupedDepartments,
   type DepartmentListing,
 } from '@/lib/routing/department-groups';
@@ -66,6 +66,20 @@ interface Department {
   openTaskCount: number;
 }
 
+/**
+ * CORE-20 — the group header's head line: the department head's display name
+ * from /api/departments (the roster entry its tasks would resolve to), else
+ * "Head Of <label>". Pure so the header and the test agree on one rule.
+ */
+export function departmentHeadLabel(
+  rows: { department?: string | null; headTitle?: string | null }[],
+  departmentId: string,
+  label: string,
+): string {
+  const name = rows.find((r) => r.department === departmentId)?.headTitle?.trim();
+  return name || `Head Of ${label}`;
+}
+
 /** A canonical department and the sidebar entries whose identity it homes. */
 export interface DepartmentGroup<T extends { id: string } = { id: string }> {
   id: string;
@@ -76,7 +90,7 @@ export interface DepartmentGroup<T extends { id: string } = { id: string }> {
 /**
  * UI-05 — group sidebar entries by canonical home department.
  *
- * `departmentOf()` resolves each entry's slug to one of the ten departments
+ * `screenDepartmentOf()` resolves each entry's slug to one of the ten departments
  * (CC-01); entries it cannot resolve are client-created identities and collect
  * under a final "Your custom teams" group. Groups follow the canonical
  * department order and only appear when they hold at least one entry.
@@ -84,7 +98,7 @@ export interface DepartmentGroup<T extends { id: string } = { id: string }> {
 export function groupByDepartment<T extends { id: string }>(items: T[]): DepartmentGroup<T>[] {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const department = departmentOf(canonicalDeptSlug(item.id));
+    const department = screenDepartmentOf(canonicalDeptSlug(item.id));
     const bucket = buckets.get(department);
     if (bucket) bucket.push(item);
     else buckets.set(department, [item]);
@@ -293,6 +307,26 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     // Poll every 30 seconds
     const interval = setInterval(loadSubAgentCount, 30000);
     return () => clearInterval(interval);
+  }, []);
+
+  // CORE-20: the head each department's tasks resolve to, from /api/departments
+  // (roster name, else "Head Of <label>"). Rendered on the group header.
+  const [headRows, setHeadRows] = useState<{ department?: string | null; headTitle?: string | null }[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/departments', { cache: 'no-store' });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (!cancelled && Array.isArray(body?.departments)) setHeadRows(body.departments);
+      } catch {
+        // Non-fatal: the header falls back to "Head Of <label>".
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const filteredDepartments = departments.filter((dept) => {
@@ -541,6 +575,12 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
               <>
                 <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                   {group.label}
+                </div>
+                <div
+                  data-testid={`dept-head-${group.id}`}
+                  className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                >
+                  {departmentHeadLabel(headRows, group.id, group.label)}
                 </div>
                 {group.specialties && (
                   <div

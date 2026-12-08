@@ -22,7 +22,7 @@ test('[R9-BOARDS] CEO board roll-up reads the routing helper listing verbatim', 
     departments.map((d) => ({ id: d.id, label: d.label, specialties: d.specialties })),
     helper,
   );
-  assert.equal(standardSpecialties().length, 30);
+  assert.equal(standardSpecialties().length, 29); // DEC6 CORE-03: General Task, the 30th, sits in `general`
 });
 
 test('[R9-BOARDS] by-department groups carry the helper specialties (roll-up)', () => {

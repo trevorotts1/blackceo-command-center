@@ -21,6 +21,7 @@ import type { Task } from '@/lib/types';
 // /api/tasks/[id]/status, so the 403 gate and this panel's honest empty-copy
 // can never drift apart again. The panel adds only the human LABELS on top.
 import { RECOGNIZED_BOARD_SOURCES, normalizeBoardSource, BOARD_SOURCE_LABELS } from '@/lib/board-sources';
+import { explainBlock, whoFixesText } from '@/lib/block-explanations';
 // U42 (C-11) — reuse the EXACT card-face chip components for the modal's
 // multi-persona plan + per-page/per-part scoped-blend rows. Single source: the
 // modal must never re-derive or restate what the board card already renders,
@@ -478,7 +479,15 @@ export function BlockedReasonPanel({ task }: { task: Task }) {
   const isBlocked = task.status === 'blocked';
 
   const isOwner = task.block_audience === 'OWNER';
-  const heading = isOwner ? 'NEEDS YOUR DECISION' : 'Blocked — action needed';
+  // E2: an "our side" stop says so. "Blocked — action needed" told a client to
+  // act on something only an operator can do (every-channel report, A1–A11).
+  // The raw reason code stays on the task row, the events row and the activity
+  // trail — that is the operator's view; this panel is the client's.
+  const heading = isOwner ? 'NEEDS YOUR DECISION' : 'Paused. A problem on our side.';
+  // E2: a machine reason is translated through the one table. A plain-sentence
+  // reason (QC stop, campaign hold, audience timeout) has no entry and keeps
+  // rendering exactly as stored.
+  const explained = explainBlock(task.block_reason);
 
   // block_gaps is a JSON-encoded string[] when present.
   let gaps: string[] = [];
@@ -671,7 +680,13 @@ export function BlockedReasonPanel({ task }: { task: Task }) {
             <p className={`text-xs ${isOwner ? 'text-red-800' : 'text-amber-800'}`}
               data-testid="blocked-panel-reason">
               <span className="font-semibold">Reason: </span>
-              {task.block_reason}
+              {explained ? explained.happened : task.block_reason}
+            </p>
+          )}
+          {explained && (
+            <p className={`text-xs ${isOwner ? 'text-red-800' : 'text-amber-800'}`}
+              data-testid="blocked-panel-explained-why">
+              {explained.why}
             </p>
           )}
           {(gaps.length > 0 || gapsMalformed) && (
@@ -689,12 +704,25 @@ export function BlockedReasonPanel({ task }: { task: Task }) {
               )}
             </div>
           )}
-          {task.block_needs && (
-            <p className={`text-xs font-medium ${isOwner ? 'text-red-900' : 'text-amber-900'}`}
+          {explained ? (
+            <div className={`text-xs font-medium ${isOwner ? 'text-red-900' : 'text-amber-900'}`}
               data-testid="blocked-panel-needs">
-              <span className="font-semibold">Next step: </span>
-              {task.block_needs}
-            </p>
+              {explained.best && (
+                <p><span className="font-semibold">Best next step: </span>{explained.best}</p>
+              )}
+              {(explained.others ?? []).map((other, i) => (
+                <p key={i}><span className="font-semibold">Or: </span>{other}</p>
+              ))}
+              <p data-testid="blocked-panel-who">{whoFixesText(explained.who)}</p>
+            </div>
+          ) : (
+            task.block_needs && (
+              <p className={`text-xs font-medium ${isOwner ? 'text-red-900' : 'text-amber-900'}`}
+                data-testid="blocked-panel-needs">
+                <span className="font-semibold">Next step: </span>
+                {task.block_needs}
+              </p>
+            )
           )}
         </div>
       ) : (

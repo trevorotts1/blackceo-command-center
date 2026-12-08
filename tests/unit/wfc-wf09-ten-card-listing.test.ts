@@ -43,7 +43,7 @@ test('[WF-09] the CEO board rolls up ten cards, each carrying its specialties', 
 
 test('[WF-09] every standard specialty sits under exactly one of the ten on every screen', () => {
   const standard = standardSpecialties();
-  assert.equal(standard.length, 30);
+  assert.equal(standard.length, 29); // DEC6 CORE-03: General Task, the 30th, sits in `general`
 
   const rollUp = rollUpDepartments(standard);
   assert.equal(rollUp.custom.length, 0);

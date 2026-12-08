@@ -81,7 +81,9 @@ import {
 } from './interview-theme';
 import DeptCard, { type DeptVerb } from './DeptCard';
 import { fetchWithCsrfHeal } from '@/lib/interview/browser-recovery';
-import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, INTERVIEW_DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
+import { buildAnswerPayload } from '@/lib/interview/answer-payload';
+import registryRaw from '@/lib/interview-questions.v2.json';
 
 /* -------------------------------------------------------------------------- */
 /* JSON shapes (mirror the API routes; no Node import leaks into the bundle)   */
@@ -136,6 +138,80 @@ interface CustomDept {
 interface MergePrompt {
   name: string;
   matchName: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* custom departments live on the SERVER (DEC6 CUST-B, fixes CUST-2 / UX-2)    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The registry question the owner's own list is answered under (CUST-A adds it,
+ * `askedWith: department_review`). One question, so the list is stored exactly
+ * like every other answer: in the transcript, under
+ * `canonicalReconciliation.customDepartments`.
+ */
+const CUSTOM_DEPARTMENTS_QID = 'custom_departments';
+
+/**
+ * The list's line format, byte-identical to the registry's own example:
+ * "Name: one sentence". The question asks for a name plus a sentence, the build
+ * reads the same shape, and `titleRequired` is satisfied for two or more.
+ */
+function customLine(dept: CustomDept): string {
+  return `${dept.name}: ${dept.oneLiner}`;
+}
+
+/**
+ * What is saved when the owner removes every added department.
+ *
+ * The answer route never stores an empty answer (the gate refuses an empty
+ * text, and the transcript is append-only), so "I removed them all" needs a
+ * value. It reads as a plain answer to the question the owner was asked, and
+ * the parser below maps it back to an empty list — so a reload shows no custom
+ * cards, which is what the owner chose.
+ */
+const CUSTOM_NONE_ANSWER = 'No custom teams';
+
+/** True for the saved "there are none" answer (and the plain words for it). */
+function isNoneAnswer(answer: string): boolean {
+  return /^(no custom teams|none|n\/a)\.?$/i.test(answer.trim());
+}
+
+/**
+ * Parse the saved answer back into cards. Tolerant on purpose: the owner may
+ * have typed the lines by hand into a chat, so a line with no colon is still a
+ * department (its sentence is then the standard one). Empty/blank/"none" → no
+ * cards.
+ */
+function parseCustomList(answer: string | null | undefined): CustomDept[] {
+  if (!answer) return [];
+  const out: CustomDept[] = [];
+  const seen = new Set<string>();
+  for (const raw of answer.split(/\r?\n|\s\|\s/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (isNoneAnswer(line)) continue;
+    const colon = line.indexOf(':');
+    const name = (colon > 0 ? line.slice(0, colon) : line).trim();
+    if (!name) continue;
+    const oneLiner =
+      (colon > 0 ? line.slice(colon + 1) : '').trim() || 'A department specific to your business.';
+    const id = slugId(name);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, oneLiner });
+  }
+  return out;
+}
+
+/** The prompt the transcript records for the list answer (registry wording). */
+function customDepartmentsPrompt(): string {
+  const questions = (registryRaw as { questions?: Array<{ id?: string; prompt?: string }> })
+    .questions ?? [];
+  return (
+    questions.find((q) => q.id === CUSTOM_DEPARTMENTS_QID)?.prompt ??
+    'Is there a team you need that is not on this list?'
+  );
 }
 
 export interface DepartmentBoardProps {
@@ -275,15 +351,28 @@ function nameFromId(id: string): string {
 }
 
 /**
- * Build the board's ten department cards from the vendored group map. Every
- * shipped specialty appears under exactly one card; a saved decision is read
- * per specialty and rolls up to the card's three-state summary.
+ * General is the eleventh department and every box has it (DEC6 plan section
+ * 11), so it cannot be removed in the interview — like the CEO. This is the one
+ * predicate the board and its card use to decide whether a remove control is
+ * rendered; it is exported so a test can pin the rule without a DOM.
+ */
+export function isRemovableDepartment(id: string): boolean {
+  return id !== 'general';
+}
+
+/**
+ * Build the board's cards from the vendored group map. The ten departments come
+ * first in master order; General is last (DEC6 CORE-03). Every shipped
+ * specialty appears under exactly one card; a saved decision is read per
+ * specialty and rolls up to the card's three-state summary.
  */
 export function buildDepartmentBoard(
   saved: SavedDecisionMap = {},
   names: Record<string, string> = {},
+  { includeGeneral = false }: { includeGeneral?: boolean } = {},
 ): BoardDepartment[] {
-  return DEPARTMENTS.map(({ id, label }) => {
+  const departments = includeGeneral ? INTERVIEW_DEPARTMENTS : DEPARTMENTS;
+  return departments.map(({ id, label }) => {
     const specialties = specialtiesOf(id).map((specialtyId) => ({
       id: specialtyId,
       name: names[specialtyId] ?? nameFromId(specialtyId),
@@ -335,7 +424,12 @@ export default function DepartmentBoard({
   const [localDecisions, setLocalDecisions] = useState<Record<string, DeptVerb>>({});
 
   // Owner-added departments (kept by default; passed to /state as implicit-YES).
+  // DEC6 CUST-B: the list is SERVER state. It is loaded from the answers read
+  // and every change is saved through the normal answer route — page memory is
+  // a display cache only, never the record.
   const [customs, setCustoms] = useState<CustomDept[]>([]);
+  const [customsBusy, setCustomsBusy] = useState(false);
+  const [customsError, setCustomsError] = useState<string | null>(null);
 
   // Per-card write state.
   const [busyDept, setBusyDept] = useState<string | null>(null);
@@ -408,13 +502,77 @@ export default function DepartmentBoard({
     }
   }, []);
 
+  /* ---- the saved custom list (server truth, read back from the answers) ---- */
+
+  /**
+   * Read the owner's saved list from GET /api/interview/answers — the existing
+   * read-back that parses the canonical transcript. A transport failure is NOT
+   * "you have none": it leaves the cards as they are and reports, so a network
+   * hiccup can never silently wipe what the owner saved.
+   */
+  const loadCustoms = useCallback(async () => {
+    try {
+      const res = await fetch('/api/interview/answers', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { groups?: Array<{ answers?: Array<{ questionId?: string; answer?: string }> }> };
+      const rows = (data.groups ?? []).flatMap((group) => group.answers ?? []);
+      const saved = rows.filter((row) => row.questionId === CUSTOM_DEPARTMENTS_QID);
+      const merged = parseCustomList(saved.map((row) => row.answer ?? '').join('\n'));
+      setCustoms(merged);
+    } catch {
+      // Keep what is on screen; the next successful read reconciles it.
+    }
+  }, []);
+
+  /**
+   * Save the whole list through the normal answer route, then re-read the saved
+   * list so the screen shows SERVER truth (never the optimistic guess). The
+   * gate refuses (`409`) when the team screen is not the current question; that
+   * is normal (the owner came back later) and never breaks the page.
+   */
+  const saveCustoms = useCallback(
+    async (next: CustomDept[]): Promise<boolean> => {
+      setCustomsBusy(true);
+      setCustomsError(null);
+      try {
+        const answer = next.length > 0 ? next.map(customLine).join('\n') : CUSTOM_NONE_ANSWER;
+        const body = buildAnswerPayload({
+          question: { id: CUSTOM_DEPARTMENTS_QID, prompt: customDepartmentsPrompt(), section: 'team' },
+          value: answer,
+          sessionId,
+        });
+        const res = await fetch('/api/interview/answer', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...body, sessionId: sessionId ?? undefined }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { message?: string };
+          setCustomsError(
+            data.message ?? 'That didn’t save — please try again.',
+          );
+          return false;
+        }
+        await loadCustoms();
+        return true;
+      } catch {
+        setCustomsError('Network error — please try again.');
+        return false;
+      } finally {
+        setCustomsBusy(false);
+      }
+    },
+    [loadCustoms, sessionId],
+  );
+
   /* ---- initial + custom-change loads ---- */
 
   useEffect(() => {
     if (!autoLoad) return;
     void loadCatalog();
     void loadState();
-  }, [autoLoad, loadCatalog, loadState]);
+    void loadCustoms();
+  }, [autoLoad, loadCatalog, loadState, loadCustoms]);
 
   // Re-read coverage whenever the custom set changes (its ids alter the query).
   const customKey = customs.map((c) => c.id).join(',');
@@ -676,19 +834,28 @@ export default function DepartmentBoard({
     return names;
   }, [catalog, customs]);
 
-  const commitCustom = useCallback((name: string) => {
-    const clean = name.trim();
-    if (!clean) return;
-    const id = slugId(clean);
-    setCustoms((prev) =>
-      prev.some((c) => c.id === id)
-        ? prev
-        : [...prev, { id, name: clean, oneLiner: 'A department specific to your business.' }],
-    );
-    setNewName('');
-    setAdding(false);
-    setMergePrompt(null);
-  }, []);
+  const commitCustom = useCallback(
+    async (name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const id = slugId(clean);
+      if (customs.some((c) => c.id === id)) {
+        setNewName('');
+        setAdding(false);
+        setMergePrompt(null);
+        return;
+      }
+      const next = [
+        ...customs,
+        { id, name: clean, oneLiner: 'A department specific to your business.' },
+      ];
+      setNewName('');
+      setAdding(false);
+      setMergePrompt(null);
+      await saveCustoms(next);
+    },
+    [customs, saveCustoms],
+  );
 
   const tryAddCustom = useCallback(() => {
     const clean = newName.trim();
@@ -699,21 +866,24 @@ export default function DepartmentBoard({
       setMergePrompt({ name: clean, matchName: collision });
       return;
     }
-    commitCustom(clean);
+    void commitCustom(clean);
   }, [newName, existingNames, commitCustom]);
 
-  const removeCustom = useCallback((id: string) => {
-    setCustoms((prev) => prev.filter((c) => c.id !== id));
-  }, []);
+  const removeCustom = useCallback(
+    (id: string) => {
+      void saveCustoms(customs.filter((c) => c.id !== id));
+    },
+    [customs, saveCustoms],
+  );
 
-  /* ---- the ten department cards, specialties rolled up underneath ---- */
+  /* ---- the department cards, specialties rolled up underneath ---- */
 
   const departmentCards = useMemo(() => {
     const names: Record<string, string> = {};
     for (const entry of catalog?.mandatory ?? []) names[entry.id] = entry.display_name;
     for (const entry of catalog?.universal_primary_vertical ?? []) names[entry.id] = entry.display_name;
     const saved: SavedDecisionMap = {};
-    for (const { id } of DEPARTMENTS) {
+    for (const { id } of INTERVIEW_DEPARTMENTS) {
       for (const specialtyId of specialtiesOf(id)) {
         const local = localDecisions[specialtyId];
         if (local) {
@@ -725,7 +895,7 @@ export default function DepartmentBoard({
         else if (coveredSet.has(key)) saved[specialtyId] = { decision: 'yes' };
       }
     }
-    return buildDepartmentBoard(saved, names);
+    return buildDepartmentBoard(saved, names, { includeGeneral: true });
   }, [catalog, localDecisions, declinedSet, coveredSet]);
 
   /* ---- derived counts (never a hardcoded total) ---- */
@@ -832,13 +1002,13 @@ export default function DepartmentBoard({
           </div>
         )}
 
-        {/* ── ten departments; specialties expand underneath ──────────────── */}
+        {/* ── every department; specialties expand underneath ──────────────── */}
         <Section
           title="Your departments"
           subtitle={
             standardReady
-              ? 'Ten departments, already built. Open one to keep or remove each specialty.'
-              : 'Ten departments. Open one to keep or remove each specialty.'
+              ? 'The ten departments plus General, already built. Open one to keep or remove each specialty.'
+              : 'The ten departments plus General. Open one to keep or remove each specialty.'
           }
         >
           <CardGrid>
@@ -865,8 +1035,10 @@ export default function DepartmentBoard({
                   error={error}
                   disabled={busyDept !== null && !busySpecialty}
                   specialties={department.specialties}
-                  onToggleSpecialty={(specialtyId, nextKept) =>
-                    void decide(specialtyId, nextKept ? 'yes' : 'no')
+                  onToggleSpecialty={
+                    isRemovableDepartment(department.id)
+                      ? (specialtyId, nextKept) => void decide(specialtyId, nextKept ? 'yes' : 'no')
+                      : undefined
                   }
                   standardReady={standardReady}
                 />
@@ -892,8 +1064,8 @@ export default function DepartmentBoard({
                   kind="custom"
                   decision="yes"
                   covered
-                  busy={false}
-                  disabled={busyDept !== null}
+                  busy={customsBusy}
+                  disabled={busyDept !== null || customsBusy}
                   onRemove={() => removeCustom(c.id)}
                 />
               ))}
@@ -908,9 +1080,18 @@ export default function DepartmentBoard({
               }}
               onChange={setNewName}
               onSubmit={tryAddCustom}
-              disabled={busyDept !== null}
+              disabled={busyDept !== null || customsBusy}
             />
           </CardGrid>
+          {customsError && (
+            <p
+              role="alert"
+              style={{ margin: 0, fontSize: '0.85rem', color: '#F0B429', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+            >
+              <AlertTriangle className="h-4 w-4" aria-hidden />
+              {customsError}
+            </p>
+          )}
         </Section>
       </div>
 
@@ -920,7 +1101,7 @@ export default function DepartmentBoard({
           <MergeKeepDialog
             prompt={mergePrompt}
             onMerge={() => setMergePrompt(null)}
-            onKeep={() => commitCustom(mergePrompt.name)}
+            onKeep={() => void commitCustom(mergePrompt.name)}
             onCancel={() => setMergePrompt(null)}
           />
         )}

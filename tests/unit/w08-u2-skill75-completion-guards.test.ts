@@ -310,29 +310,57 @@ test('legacy campaign: epic done still completes without Skill 75 evidence', asy
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3. Completion refusals (each evidence class, named in the refusal)
+// 3. Completion warnings (F10 d: each evidence class is still named — as a
+//    durable WARNING on the epic card, never a 422 refusal. The client approved
+//    in the chat the run lives in; refusing a finished order was the defect.)
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('skill75 epic done is refused while required child stages are incomplete or failed', async () => {
+/** Completes the epic, then asserts the durable F10 (d) warning names `needle`. */
+async function expectCompletionWarning(jobId: string, needle: string): Promise<void> {
+  const done = await moveAdStage(jobId, {
+    stage_slug: 'epic',
+    status: 'done',
+    actor: 'builder-bot',
+    reviewer: 'qc-bot',
+    evidence: 'final delivery recorded',
+  });
+  assert.equal(done.status, 'done', 'the epic card reaches done');
+
+  const epic = cardId(jobId, 'epic');
+  const warning = queryOne<{ message: string; metadata: string | null }>(
+    `SELECT message, metadata FROM task_activities
+      WHERE task_id = ? AND activity_type = 'comment' AND metadata LIKE '%skill75_completion_warning%'
+      ORDER BY created_at DESC LIMIT 1`,
+    [epic],
+  );
+  assert.ok(warning, 'the completion warning is recorded on the epic card');
+  const meta = JSON.parse(warning!.metadata!) as { missing: string[] };
+  assert.ok(
+    meta.missing.some((m) => m.includes(needle)),
+    `warning must name "${needle}": ${meta.missing.join(' | ')}`,
+  );
+}
+
+test('skill75 epic done COMPLETES the campaign, naming incomplete child stages as a warning', async () => {
   const jobId = newJobId();
   await driveSkill75ToBrink(jobId);
   // Re-open one stage: the run now has an incomplete required child.
   await moveAdStage(jobId, { stage_slug: 'music', status: 'backlog', actor: 'qc-bot' });
 
   await openEpic(jobId, { deliverable: false });
-  await expectCompletionRefusal(jobId, 'required stage(s) incomplete or failed: music=backlog');
+  await expectCompletionWarning(jobId, 'required stage(s) incomplete or failed: music=backlog');
 
-  // The campaign row must NOT be complete while children are incomplete.
+  // F10 (d): the campaign DOES complete — delivery already happened in chat.
   const { campaign } = getAdCampaign(jobId);
-  assert.notEqual((campaign as { status: string }).status, 'complete');
+  assert.equal((campaign as { status: string }).status, 'complete');
 });
 
-test('skill75 completion is refused without revision-bound approvals for every required kind', async () => {
+test('skill75 completion warns without revision-bound approvals for every required kind', async () => {
   const jobId = newJobId();
   await driveSkill75ToBrink(jobId, { approvals: false });
   await openEpic(jobId, { deliverable: false });
 
-  // checkSkill75Completion names every missing kind; the move refusal carries them.
+  // checkSkill75Completion names every missing kind; the move warning carries them.
   const report = checkSkill75Completion(jobId, { actor: 'builder-bot', reviewer: 'qc-bot' });
   assert.equal(report.ok, false);
   for (const kind of SKILL75_REQUIRED_APPROVAL_KINDS) {
@@ -341,7 +369,7 @@ test('skill75 completion is refused without revision-bound approvals for every r
       `must name missing approval for ${kind}`,
     );
   }
-  await expectCompletionRefusal(jobId, "revision-bound approval missing for artifact kind 'script'");
+  await expectCompletionWarning(jobId, "revision-bound approval missing for artifact kind 'script'");
 });
 
 test('a changed artifact invalidates its approval (approval must cover the CURRENT revision)', async () => {
@@ -356,7 +384,13 @@ test('a changed artifact invalidates its approval (approval must cover the CURRE
   recordEnvelope(jobId, 'epic', approval('music', 2, 'revised'));
 
   await openEpic(jobId, { deliverable: false });
-  await expectCompletionRefusal(jobId, "artifact 'music' revision 2 is 'revised', not approved");
+  // F10 (d): the stale approval is still computed and named — as a warning.
+  const pre = checkSkill75Completion(jobId, { actor: 'builder-bot', reviewer: 'qc-bot' });
+  assert.ok(
+    pre.missing.some((m) => m.includes("artifact 'music' revision 2 is 'revised', not approved")),
+    `the stale approval is computed: ${pre.missing.join(' | ')}`,
+  );
+  await expectCompletionWarning(jobId, "artifact 'music' revision 2 is 'revised', not approved");
 
   // Approving the CURRENT revision clears exactly that refusal.
   recordEnvelope(jobId, 'epic', approval('music', 2, 'approved'));
@@ -386,22 +420,27 @@ test('self-approval is rejected at the completion boundary and never counts as r
   );
 
   await openEpic(jobId, { deliverable: false });
-  // The COMPLETING move itself is self-approved → refused, named.
-  await assert.rejects(
-    () =>
-      moveAdStage(jobId, {
-        stage_slug: 'epic',
-        status: 'done',
-        actor: 'builder-bot',
-        reviewer: 'Builder-Bot',
-        evidence: 'final delivery recorded',
-      }),
-    (err: unknown) => {
-      assert.ok(err instanceof AdCampaignError);
-      assert.equal(err.code, 'SKILL75_COMPLETION_INCOMPLETE');
-      assert.ok(err.message.includes('actor may not approve own done'));
-      return true;
-    },
+  // The COMPLETING move itself is self-approved → still named, as a warning
+  // (F10 d: completion lands; the self-approval is never quiet).
+  const done = await moveAdStage(jobId, {
+    stage_slug: 'epic',
+    status: 'done',
+    actor: 'builder-bot',
+    reviewer: 'Builder-Bot',
+    evidence: 'final delivery recorded',
+  });
+  assert.equal(done.status, 'done');
+  const warning = queryOne<{ metadata: string | null }>(
+    `SELECT metadata FROM task_activities
+      WHERE task_id = ? AND activity_type = 'comment' AND metadata LIKE '%skill75_completion_warning%'
+      ORDER BY created_at DESC LIMIT 1`,
+    [cardId(jobId, 'epic')],
+  );
+  assert.ok(warning, 'the completion warning is recorded on the epic card');
+  const meta = JSON.parse(warning!.metadata!) as { missing: string[] };
+  assert.ok(
+    meta.missing.some((m) => m.includes('actor may not approve own done')),
+    `self-approval named in the warning: ${meta.missing.join(' | ')}`,
   );
 
   // An INDEPENDENT completing reviewer clears both reviewer refusals.
@@ -449,12 +488,12 @@ test('final delivery evidence must be registered and reachable — the reachabil
   assert.notEqual((campaign as { status: string }).status, 'complete');
 });
 
-test('replay-safe: re-sending epic done completes the campaign once the evidence lands', async () => {
+test('replay-safe: re-sending epic done completes the campaign and drops the warning once the evidence lands', async () => {
   const jobId = newJobId();
   await driveSkill75ToBrink(jobId, { approvals: false });
   await openEpic(jobId, { deliverable: false });
 
-  await expectCompletionRefusal(jobId, 'revision-bound approval missing');
+  await expectCompletionWarning(jobId, 'revision-bound approval missing');
 
   // The missing approvals arrive (recorded as durable evidence — no manual
   // database edits, the board is never the only copy)…
@@ -462,16 +501,31 @@ test('replay-safe: re-sending epic done completes the campaign once the evidence
     recordEnvelope(jobId, 'epic', approval(kind, 1, 'approved'));
   }
 
-  // …and the IDENTICAL completing move replays: the same-state transition is a
-  // no-op, the completion gate re-runs, and the campaign completes.
-  const done = await moveAdStage(jobId, {
+  // …and a later epic done finds the proof complete: no NEW warning row.
+  const before = queryOne<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM task_activities
+      WHERE task_id = ? AND activity_type = 'comment' AND metadata LIKE '%skill75_completion_warning%'`,
+    [cardId(jobId, 'epic')],
+  )!.n;
+  const report = checkSkill75Completion(jobId, { actor: 'builder-bot', reviewer: 'qc-bot' });
+  assert.equal(report.ok, true, `full evidence clears the contract: ${report.missing.join(' | ')}`);
+  assert.equal(before, 1, 'exactly one warning row exists from the first done move');
+  // Re-send the IDENTICAL epic done move now that the approvals have landed.
+  const replay = await moveAdStage(jobId, {
     stage_slug: 'epic',
     status: 'done',
     actor: 'builder-bot',
     reviewer: 'qc-bot',
     evidence: 'final delivery recorded',
   });
-  assert.equal(done.status, 'done');
+  assert.equal(replay.status, 'done', 'the replayed done move is accepted');
+  const after = queryOne<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM task_activities
+      WHERE task_id = ? AND activity_type = 'comment' AND metadata LIKE '%skill75_completion_warning%'`,
+    [cardId(jobId, 'epic')],
+  )!.n;
+  assert.equal(after, before, 'a complete proof set adds no warning');
+
   const { campaign } = getAdCampaign(jobId);
   assert.equal((campaign as { status: string }).status, 'complete');
 });
@@ -490,15 +544,20 @@ test('board counts reconcile to the native workflow census — unknown is NOT ze
   assert.ok(unknown.differences.some((d) => d.includes('unknown, not zero')));
 
   await openEpic(jobId, { deliverable: false });
-  await expectCompletionRefusal(jobId, 'native workflow census unknown');
+  await expectCompletionWarning(jobId, 'native workflow census unknown');
 
-  // Mismatch: board claims 2 agents, native census says 1 — refused with both
-  // raw numbers (never clamped).
+  // Mismatch: board claims 2 agents, native census says 1 — named with both
+  // raw numbers (never clamped). F10 (d): computed + warned, the campaign
+  // already completed on the move above, so re-check the predicate directly.
   recordCensus(jobId, 1);
   const mismatch = reconcileBoardAgentRows(jobId);
   assert.equal(mismatch.status, 'mismatch');
   assert.ok(mismatch.differences.some((d) => d.includes('board self-reported agent rows: 2') && d.includes('agents_total: 1')));
-  await expectCompletionRefusal(jobId, 'board/native counts disagree');
+  const report = checkSkill75Completion(jobId, { actor: 'builder-bot', reviewer: 'qc-bot' });
+  assert.ok(
+    report.missing.some((m) => m.includes('board/native counts disagree')),
+    `count mismatch named: ${report.missing.join(' | ')}`,
+  );
 
   // Agreement: census reports the same raw count — reconciled.
   recordCensus(jobId, 2);

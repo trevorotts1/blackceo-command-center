@@ -147,6 +147,11 @@ export function invitationPrerequisites(context: { kind: TenantContext['kind']; 
   const reasons: string[] = [];
   if (context.kind !== 'self') reasons.push('dedicated_self_registration');
   if (context.installationId !== process.env.MC_INSTALLATION_ID) reasons.push('installation_id');
+  // The Access triple (issuer + audience + subjects) is an issuance
+  // prerequisite, not merely an edge-login one: readiness and issuance must
+  // answer the SAME question the same way (items 07 + 13), so a host whose
+  // registry cannot verify the owner who opens a link is refused BY NAME here
+  // rather than promised a ticket it will never mint.
   let registration: TenantRegistration | null = null;
   try {
     registration = tenantRegistration(context.host);
@@ -162,6 +167,20 @@ export function tenantSecretIsFallback(): boolean {
 }
 async function signature(payload: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(payload)));
+}
+/** LINK-9: every secret a signature MAY have been made with, in preference
+ *  order — the dedicated tenant secret first, then the MC_API_TOKEN fallback.
+ *  Signing still uses secret() (dedicated when present); verification tries
+ *  each, so provisioning a dedicated secret later never kills grants signed
+ *  with the main token earlier. Empty entries are skipped; never printed. */
+function verificationSecrets(): string[] {
+  const dedicated = (process.env.MC_TENANT_SESSION_SECRET || process.env.MC_INTERVIEW_COOKIE_SECRET || '').trim();
+  const fallback = (process.env.MC_API_TOKEN || '').trim();
+  return [dedicated, fallback].filter((s, i, all) => s && all.indexOf(s) === i);
+}
+async function signatureWith(secretValue: string, payload: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secretValue), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(payload)));
 }
 function equal(a: Uint8Array, b: Uint8Array): boolean { let diff = a.length ^ b.length; for (let i = 0; i < a.length; i++) diff |= a[i] ^ (b[i] ?? 0); return diff === 0; }
@@ -196,7 +215,16 @@ async function verifyGrant(token: string | null, host: string, purpose: TenantGr
   try {
     if (!token) return null;
     const [payload, sig, extra] = token.split('.');
-    if (!payload || !sig || extra || !equal(bytes(sig), await signature(payload))) return null;
+    if (!payload || !sig || extra) return null;
+    // LINK-9: accept a signature made with ANY configured secret — dedicated
+    // first, then the main API token — so a grant signed before a dedicated
+    // secret existed (or after it was rotated away) keeps verifying.
+    const given = bytes(sig);
+    let signed = false;
+    for (const candidate of verificationSecrets()) {
+      if (equal(given, await signatureWith(candidate, payload))) { signed = true; break; }
+    }
+    if (!signed) return null;
     const grant = json(payload) as TenantGrant;
     const reg = tenantRegistration(host);
     if (grant.purpose !== purpose || grant.host !== host || grant.tenantId !== reg.tenantId || grant.companyId !== reg.companyId || grant.installationId !== reg.installationId || !grant.subject || !grant.nonce || !Number.isFinite(grant.exp) || grantExpired(grant)) return null;
@@ -292,7 +320,18 @@ export async function resolveTenantContext(request: { headers: Headers }): Promi
   // and fall through to the refusal below. Only exact-registered subjects
   // verify: the Access `sub`, or the owner email matched against the signed claim.
   if (!subject) {
-    const verified = await verifyAccessJwt(request.headers.get('cf-access-jwt-assertion') || '', reg);
+    // Item (5): a Cloudflare Bypass policy removes the edge-injected
+    // `cf-access-jwt-assertion` header on the matching path, so read the same
+    // Access token from the `CF_Authorization` cookie and verify it IDENTICALLY
+    // (signature, issuer, audience, expiry, identity). Confirmed in Cloudflare's
+    // docs: the application cookie is domain/subdomain-scoped unless the opt-in
+    // Cookie Path Attribute is enabled, so a browser that already authenticated
+    // still sends it on a bypassed path. The header stays preferred; the cookie
+    // is only a fallback and never widens what a token may claim.
+    const accessToken = request.headers.get('cf-access-jwt-assertion')
+      || request.headers.get('cookie')?.split(';').map(s => s.trim())
+        .find(s => s.startsWith('CF_Authorization='))?.slice('CF_Authorization='.length) || '';
+    const verified = await verifyAccessJwt(accessToken, reg);
     if (verified) { subject = verified.sub; email = verified.email; }
   }
   if (!subject && process.env.NODE_ENV !== 'production' && process.env.INTERVIEW_TENANT_TRUST_LOCAL === 'true' && ['localhost','127.0.0.1'].includes(host)) subject = 'development:local';

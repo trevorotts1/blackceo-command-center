@@ -153,7 +153,7 @@ test('F-20 — every one of the ten department cards matches at least one specia
     );
     matched += hits.length;
   }
-  assert.equal(matched, 30, 'all 30 standard specialties home to the card that lists them');
+  assert.equal(matched, 29, 'all 29 ten-card specialties home to the card that lists them (General Task sits in `general`, DEC6 CORE-03)');
 });
 
 test('F-20 — the pre-fix comparison (card id vs specialty label) still matches nothing; the new one matches everything', () => {

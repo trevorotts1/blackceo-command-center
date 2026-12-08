@@ -25,7 +25,7 @@
 
 import { useInterviewDraft } from './useInterviewDraft';
 import { INTERVIEW_SIGN_IN_HELP } from '@/lib/interview/browser-recovery';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { HelpCircle, ShieldCheck } from 'lucide-react';
 import {
@@ -43,6 +43,7 @@ import LogoDropCard from '@/components/interview/LogoDropCard';
 import DictateAnswerButton from '@/components/interview/DictateAnswerButton';
 import IDontKnowButton, { RecommendationCard } from '@/components/interview/IDontKnowButton';
 import DepartmentBoard from '@/components/interview/DepartmentBoard';
+import registryRaw from '@/lib/interview-questions.v2.json';
 
 /* -------------------------------------------------------------------------- */
 /* the gate's `next` payload (GET /api/interview/next)                         */
@@ -64,6 +65,16 @@ export interface NextQuestion {
   allowOther?: boolean;
   minChars?: number | null;
   minWords?: number | null;
+  /** Registry `maxItems`: this question takes a LIST (one per line), up to N. */
+  maxItems?: number | null;
+  /** Registry `titleRequired`: with two or more lines, each starts "Title: …". */
+  titleRequired?: boolean;
+  /**
+   * Questions asked INSIDE this one (registry `askedWith`), published by the
+   * step gate on its `next` payload. The board's add-a-department field IS this
+   * question's control, so the card shows its prompt, help and example.
+   */
+  inlineQuestions?: NextQuestion[] | null;
   knownValue?: string | null;
   knownSource?: string | null;
   attempt?: number;
@@ -325,13 +336,25 @@ export default function QuestionCard({
     >
       <Header question={question} />
       {kind === 'board' ? (
-        <BoardControl
-          question={question}
-          sessionId={sessionId}
-          standardReady={standardReady}
-          onAccepted={onAnswered}
-          onOutOfOrder={onOutOfOrder}
-        />
+        <>
+          <BoardControl
+            question={question}
+            sessionId={sessionId}
+            standardReady={standardReady}
+            onAccepted={onAnswered}
+            onOutOfOrder={onOutOfOrder}
+          />
+          {/* DEC6 CORE-12: the names question as a panel of one line per kept
+              department and the CEO, empty boxes and Skip. */}
+          {AGENT_NAMES_QUESTION && (
+            <NamesPanel
+              question={AGENT_NAMES_QUESTION}
+              sessionId={sessionId}
+              onSkipped={onSkipped}
+              onOutOfOrder={onOutOfOrder}
+            />
+          )}
+        </>
       ) : kind === 'choice' ? (
         <ChoiceControl
           question={question}
@@ -972,6 +995,250 @@ function MultiControl({
 }
 
 /* -------------------------------------------------------------------------- */
+/* list questions asked inside a carrier (registry `askedWith`)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The list questions the step gate says are asked INSIDE this screen. They are
+ * optional, so they render as a plain note — never as a blocking step: the
+ * board's own Add control is where the owner answers them, and Continue stays
+ * governed by the board's completeness.
+ */
+function InlineQuestionNote({ questions }: { questions?: NextQuestion[] | null }) {
+  // agent_names has its own panel (NamesPanel) — never also show it as a note.
+  const list = (questions ?? []).filter((q) => q && q.id && q.id !== AGENT_NAMES_QID);
+  if (list.length === 0) return null;
+  return (
+    <div className="iv-field-block" data-inline-questions="true">
+      {list.map((q) => (
+        <div key={q.id} data-inline-question-id={q.id}>
+          <p className="iv-help" style={{ fontWeight: 600 }}>
+            {q.prompt}
+            {q.maxItems ? ` (up to ${q.maxItems})` : ''}
+          </p>
+          {q.help && <p className="iv-help">{q.help}</p>}
+          {q.example && (
+            <p className="iv-help" style={{ fontStyle: 'italic' }}>
+              For example: {q.example}
+            </p>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* names panel — DEC6 CORE-12: one line per kept department and the CEO        */
+/* -------------------------------------------------------------------------- */
+
+/** The registry question CORE-11 adds (`askedWith: department_review`). */
+const AGENT_NAMES_QID = 'agent_names';
+
+/**
+ * The names question as the registry states it. Read from the vendored copy,
+ * not only from the gate's inline list: the gate stops publishing a question
+ * once it is answered, and the panel must still show the saved names on reload.
+ */
+const AGENT_NAMES_QUESTION: NextQuestion | null = (() => {
+  const q = ((registryRaw as { questions?: Array<Record<string, unknown>> }).questions ?? []).find(
+    (entry) => entry.id === AGENT_NAMES_QID,
+  );
+  if (!q) return null;
+  return {
+    id: AGENT_NAMES_QID,
+    prompt: String(q.prompt ?? ''),
+    help: (q.help as string | null) ?? null,
+    section: (q.section as string) ?? 'team',
+    required: false,
+    allowSkip: true,
+  };
+})();
+
+/** "Marketing & Growth: Tom, Sales & Partnerships: Ana" — the shape the gate reads. */
+export function namesAnswer(entries: { label: string; name: string }[]): string {
+  return entries
+    .filter((e) => e.name.trim())
+    .map((e) => `${e.label}: ${e.name.trim()}`)
+    .join(', ');
+}
+
+/** Parse a saved names answer back into label → name (display only, tolerant). */
+export function parseNamesAnswer(answer: string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const piece of (answer ?? '').split(/[,\n]/)) {
+    const colon = piece.indexOf(':');
+    if (colon <= 0) continue;
+    const label = piece.slice(0, colon).trim();
+    const name = piece.slice(colon + 1).trim();
+    if (label && name) out[label] = name;
+  }
+  return out;
+}
+
+/**
+ * The team screen's names question, AS A PANEL: one labelled box per kept
+ * department (the same canonical list the board renders, minus whatever the
+ * owner removed) and one for the CEO. Continue saves the whole list through the
+ * normal answer route; Skip is the existing skip route, which stores nothing.
+ */
+function NamesPanel({
+  question,
+  sessionId,
+  onSkipped,
+  onOutOfOrder,
+}: {
+  question: NextQuestion;
+  sessionId?: string;
+  onSkipped: (next: GateNext | null) => void;
+  onOutOfOrder: () => void;
+}) {
+  const [labels, setLabels] = useState<string[] | null>(null);
+  const [declinedKeys, setDeclinedKeys] = useState<Set<string>>(new Set());
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [catalogRes, stateRes, answersRes] = await Promise.all([
+        fetch('/api/interview/canonical-departments', { cache: 'no-store' }),
+        fetch('/api/interview/state', { cache: 'no-store' }),
+        fetch('/api/interview/answers', { cache: 'no-store' }),
+      ]);
+      const catalog = (await catalogRes.json().catch(() => ({}))) as {
+        groups?: { id?: string; label?: string }[];
+        mandatory?: { id?: string; display_name?: string }[];
+      };
+      const state = (await stateRes.json().catch(() => ({}))) as {
+        decisionCoverage?: { declined?: string[] };
+      };
+      const answers = (await answersRes.json().catch(() => ({}))) as {
+        groups?: { answers?: { questionId?: string; answer?: string }[] }[];
+      };
+      // The board decides a department by its canonical id, so the names panel
+      // reads the same two lists: the catalog for labels, /state for removals.
+      const declinedIds = new Set(state.decisionCoverage?.declined ?? []);
+      const catalogRows = (catalog.groups ?? []).length
+        ? (catalog.groups ?? []).map((d) => ({ id: d.id ?? '', label: d.label ?? '' }))
+        : (catalog.mandatory ?? []).map((d) => ({ id: d.id ?? '', label: d.display_name ?? '' }));
+      setDeclinedKeys(new Set([...declinedIds].map((id) => id.toLowerCase().replace(/[^a-z0-9]/g, ''))));
+      setLabels(catalogRows.filter((r) => r.label).map((r) => r.label));
+      const saved = (answers.groups ?? [])
+        .flatMap((g) => g.answers ?? [])
+        .filter((a) => a.questionId === AGENT_NAMES_QID)
+        .map((a) => a.answer ?? '')
+        .join(', ');
+      setNames(parseNamesAnswer(saved));
+    } catch {
+      setLabels([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // A removed department gets no line; the CEO always does (reporting-only).
+  const keptLabels = useMemo(
+    () => (labels ?? []).filter((l) => !declinedKeys.has(l.toLowerCase().replace(/[^a-z0-9]/g, ''))),
+    [declinedKeys, labels],
+  );
+  const lines = useMemo(() => [...keptLabels, 'CEO'], [keptLabels]);
+
+  const save = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const value = namesAnswer(lines.map((label) => ({ label, name: names[label] ?? '' })));
+    if (!value.trim()) {
+      setBusy(false);
+      setError('Type a name in at least one box, or tap Skip and they keep their titles.');
+      return;
+    }
+    const result = await submitInterviewAnswer({
+      question: { id: question.id, prompt: question.prompt, section: question.section },
+      value,
+      sessionId,
+    });
+    setBusy(false);
+    if (!result.ok) {
+      if (result.status === 409) {
+        onOutOfOrder();
+        return;
+      }
+      setError(result.message);
+      return;
+    }
+    if (result.data.accepted === false) {
+      setError(result.data.followUp ?? 'Please shorten a name, then save again.');
+      return;
+    }
+    setDone(true);
+  }, [busy, lines, names, onOutOfOrder, question, sessionId]);
+
+  if (labels === null) {
+    return (
+      <p className="iv-help" role="status">
+        Loading your team…
+      </p>
+    );
+  }
+
+  return (
+    <div className="iv-field-block" data-agent-names="true">
+      <p className="iv-help" style={{ fontWeight: 600 }}>
+        {question.prompt}
+      </p>
+      {question.help && <p className="iv-help">{question.help}</p>}
+      <div style={{ display: 'grid', gap: '0.5rem' }}>
+        {lines.map((label) => (
+          <label key={label} style={{ display: 'grid', gap: '0.25rem' }}>
+            <span className="iv-help">{label}</span>
+            <input
+              type="text"
+              className={iv.input}
+              value={names[label] ?? ''}
+              onChange={(e) => {
+                setNames((prev) => ({ ...prev, [label]: e.target.value }));
+                if (error) setError(null);
+              }}
+              placeholder="Leave empty to keep the title"
+              aria-label={`Name for ${label}`}
+              maxLength={24}
+            />
+          </label>
+        ))}
+      </div>
+      {error && (
+        <p className="iv-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="iv-actions">
+        <button
+          type="button"
+          className={ivcx(iv.btnPrimary, busy && 'is-busy')}
+          onClick={() => void save()}
+          disabled={busy}
+        >
+          {busy ? 'Saving…' : done ? 'Saved' : 'Save names'}
+        </button>
+        <button
+          type="button"
+          className={iv.btnQuiet}
+          onClick={() => void skipQuestion(question.id, onSkipped)}
+          disabled={busy}
+        >
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /* board control — the existing team screen, then one Continue                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1018,6 +1285,11 @@ function BoardControl({
 
   return (
     <div>
+      {/* DEC6 CUST-B: the list question(s) asked inside the team screen show
+          here, above the board's Add control — prompt, help and example, so the
+          owner sees "Is there a team you need that is not on this list?" in the
+          registry's own words instead of guessing what Add is for. */}
+      <InlineQuestionNote questions={question.inlineQuestions} />
       <DepartmentBoard
         sessionId={sessionId}
         onCoverageChange={setComplete}

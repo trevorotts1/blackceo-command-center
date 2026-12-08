@@ -61,6 +61,8 @@ import { throwIfJobLeaseLost } from '@/lib/jobs/job-lease';
 import { broadcast } from '@/lib/events';
 import { notifySystem } from '@/lib/notify';
 import { loadCampaignApprovalSnapshot } from '@/lib/campaigns/approval-store';
+import { getMissionControlUrl } from '@/lib/config';
+import { openOwnerQuestion, pushOwnerQuestion } from '@/lib/owner-questions';
 import {
   placementGateFromSnapshot,
   unapprovedPlacementError,
@@ -249,9 +251,39 @@ export function requeueInvalidatedCampaignRows(nowIso: string = new Date().toISO
         type: `publish_state:${row.company_id}`,
         payload: { id: row.id, status: 'awaiting_approval' },
       });
+      // E10 (b) — the client is told, with the campaign link, instead of the
+      // row sitting parked where only an operator could find it.
+      if (campaignId) askCampaignApproval(campaignId, row.company_id, row.topic);
     }
   }
   return parked;
+}
+
+/**
+ * E10 (b) — a campaign post that is parked for approval, or failed, asks the
+ * client ONE question that carries the campaign link. A YES in chat approves
+ * the campaign at its current revision through the existing approve command
+ * (see answerOwnerQuestion); approving authorizes only — publishing keeps its
+ * own gate. One open question per campaign, never one per post.
+ */
+export function askCampaignApproval(campaignId: string, companyId: string, topic: string): void {
+  try {
+    const link = `${getMissionControlUrl().replace(/\/+$/, '')}/campaigns/${encodeURIComponent(campaignId)}/approval`;
+    const opened = openOwnerQuestion({
+      taskId: `social-campaign:${campaignId}`.slice(0, 200),
+      kind: 'campaign_approval',
+      companyId,
+      targetRef: campaignId,
+      question:
+        `Your post "${topic.slice(0, 120)}" is waiting for your OK. Review the plan here: ${link}. ` +
+        `Reply YES in this chat to approve the whole plan, or open the link to change it. ` +
+        `Approving does not publish anything by itself — you still get the normal publish check.`,
+      recommendation: `Approve the plan at ${link}. Replying YES in chat approves it.`,
+    });
+    if (opened.ok && opened.created) pushOwnerQuestion(opened.row.id, { bypassQuietHours: true });
+  } catch {
+    // Best-effort: the queue row and its error remain the record.
+  }
 }
 
 /**
@@ -368,6 +400,9 @@ export async function runSocialPublishDispatcherSweep(): Promise<{
               { agent: 'social-publish-dispatcher', action: 'publish_unapproved' },
             );
           } catch { /* best-effort */ }
+          // E10 (b) — a post that failed because it is not approved asks the
+          // client once, with the campaign link, and YES in chat approves it.
+          if (row.campaign_id) askCampaignApproval(row.campaign_id, row.company_id, row.topic);
           continue;
         }
       }
@@ -519,6 +554,8 @@ export async function runSocialPublishDispatcherSweep(): Promise<{
             { agent: 'social-publish-dispatcher', action: 'publish_failed' },
           );
         } catch { /* best-effort */ }
+        // E10 (b) — a failed campaign post asks the client once, with the link.
+        if (row.campaign_id) askCampaignApproval(row.campaign_id, row.company_id, row.topic);
         continue;
       }
       const retryAt = new Date(Date.now() + backoffSeconds(attemptCount) * 1000).toISOString();

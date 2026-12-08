@@ -81,3 +81,10 @@ jobs:
             ARGS+=(--dry-run)
           fi
           bash scripts/auto-bump-if-shipped-changed.sh "${ARGS[@]}"
+
+      - name: Tell Onboarding to follow the new tag now (never fails main)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PIN_FOLLOW_DISPATCH_TOKEN }}
+        run: bash scripts/dispatch-cc-pin-follower.sh

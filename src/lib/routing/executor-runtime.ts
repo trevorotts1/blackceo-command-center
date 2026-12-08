@@ -3,8 +3,70 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { queryOne } from '@/lib/db';
 import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
+import { buildStatePath } from '@/lib/interview/paths';
 import { canonicalDeptSlug, expandDeptSlugAliases } from '@/lib/routing/canonical-slug';
 import type { Agent } from '@/lib/types';
+
+/**
+ * CORE-01 — marker constant. The fleet converter looks for this exact string in
+ * the installed Command Center's executor-runtime.ts before it retires anything:
+ * no marker on the box, no retire. Do not rename.
+ */
+export const DEPARTMENT_HEAD_FALLBACK = 'core-v1';
+
+/**
+ * CORE-01 — is this box on the core roster?
+ *
+ * The retire proof requires BOTH halves: this file carries the marker constant
+ * (proven by the converter reading this file) AND the box's build state records
+ * `rosterModel: "core-v1"`. Only then do the roster-gated lookups and the
+ * department-head fallback below apply. A box with no marker behaves exactly as
+ * before this change — same lookups, same order, same null.
+ */
+function coreRosterModel(): boolean {
+  try {
+    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as { rosterModel?: unknown };
+    return state?.rosterModel === DEPARTMENT_HEAD_FALLBACK;
+  } catch {
+    return false;
+  }
+}
+
+/** The runtime ids this installation's registry lists, or null when unreadable. */
+function registeredRuntimeIds(): Set<string> | null {
+  try {
+    const configPath = path.join(resolveOpenClawRuntimeRoot(), 'openclaw.json');
+    if (fs.statSync(configPath).size > 1024 * 1024) return null;
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    return new Set(runtimeRegistryEntries(config).map((entry) => entry.id));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * CORE-01 — the department head's runtime id for a workspace, from the
+ * workspace's own `department_group` (migration 182/183). General Task is the
+ * one exception: its department id is `general` but its head agent has kept the
+ * id `dept-general-task` on every box, so it is never moved or renamed.
+ * A custom workspace has no department group (the `custom` rule: never
+ * force-filed), so it resolves to no head here and keeps its own agent.
+ */
+function departmentHeadRuntimeId(workspaceId: string | undefined): string | null {
+  if (!workspaceId) return null;
+  try {
+    const ws = queryOne<{ department_group: string | null }>(
+      'SELECT department_group FROM workspaces WHERE id = ? LIMIT 1',
+      [workspaceId],
+    );
+    const dept = (ws?.department_group ?? '').trim().toLowerCase();
+    if (!dept) return null;
+    if (dept === 'general' || dept === 'general-task') return 'dept-general-task';
+    return `dept-${dept}`;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * LOG DEDUPE — one "no runtime dir" warning per distinct miss per window.
@@ -70,6 +132,22 @@ export function resolveSpecialistSessionKey(
   try { AGENTS_ROOT = path.join(resolveOpenClawRuntimeRoot(), 'agents'); }
   catch { return null; }
 
+  // CORE-01: on a core-roster box every folder lookup below ALSO requires the
+  // runtime to be on the roster. A retired agent's folder is kept on disk on
+  // purpose, so folder-exists alone would keep dispatching to an agent that is
+  // gone. Off a core-roster box `roster` is null and every check is skipped —
+  // byte-for-byte today's behaviour.
+  const core = coreRosterModel();
+  const registry = core ? registeredRuntimeIds() : null;
+  /**
+   * Folder found is not enough on a core box: the runtime must also be on the
+   * roster. A core box whose registry cannot be read denies every folder
+   * lookup (held as today's no_specialist_runtime) rather than risk sending
+   * work to a retired agent. Off a core box this is always false.
+   */
+  const skipNotOnRoster = (runtimeId: string): boolean =>
+    core && (registry === null || !registry.has(runtimeId));
+
   // A runtime binding must exist in this installation's registry and on disk.
   // Never infer `main` from an absent specialist runtime or an agent's name.
   const binding = queryOne<{openclaw_agent_id: string | null}>(
@@ -104,12 +182,12 @@ export function resolveSpecialistSessionKey(
         const deptPrefixedSlug = `dept-${candidateSlug}`;
         const deptPrefixedDir = path.join(AGENTS_ROOT, deptPrefixedSlug);
         const bareDir = path.join(AGENTS_ROOT, candidateSlug);
-        if (fs.existsSync(deptPrefixedDir)) {
+        if (fs.existsSync(deptPrefixedDir) && !skipNotOnRoster(deptPrefixedSlug)) {
           const key = `agent:${deptPrefixedSlug}:${openclawSessionId}`;
           console.log(`[${context}] resolveSpecialistSessionKey: workspace slug "${candidateSlug}" → dept-prefixed runtime found → key ${key}`);
           return key;
         }
-        if (fs.existsSync(bareDir)) {
+        if (fs.existsSync(bareDir) && !skipNotOnRoster(candidateSlug)) {
           const key = `agent:${candidateSlug}:${openclawSessionId}`;
           console.log(`[${context}] resolveSpecialistSessionKey: workspace slug "${candidateSlug}" → bare runtime found → key ${key}`);
           return key;
@@ -143,12 +221,12 @@ export function resolveSpecialistSessionKey(
           for (const alias of aliasSlugs) {
             const aliasDeptDir = path.join(AGENTS_ROOT, `dept-${alias}`);
             const aliasBareDir = path.join(AGENTS_ROOT, alias);
-            if (fs.existsSync(aliasDeptDir)) {
+            if (fs.existsSync(aliasDeptDir) && !skipNotOnRoster(`dept-${alias}`)) {
               const key = `agent:dept-${alias}:${openclawSessionId}`;
               console.log(`[${context}] resolveSpecialistSessionKey: slug "${candidateSlug}" (canonical "${canonicalSlug}") → alias "${alias}" → dept-prefixed runtime → key ${key}`);
               return key;
             }
-            if (fs.existsSync(aliasBareDir)) {
+            if (fs.existsSync(aliasBareDir) && !skipNotOnRoster(alias)) {
               const key = `agent:${alias}:${openclawSessionId}`;
               console.log(`[${context}] resolveSpecialistSessionKey: slug "${candidateSlug}" (canonical "${canonicalSlug}") → alias "${alias}" → bare runtime → key ${key}`);
               return key;
@@ -168,7 +246,7 @@ export function resolveSpecialistSessionKey(
   if (agent.role) {
     const roleSlug = `dept-${agent.role.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')}`;
     const runtimeDir = path.join(AGENTS_ROOT, roleSlug);
-    if (fs.existsSync(runtimeDir)) {
+    if (fs.existsSync(runtimeDir) && !skipNotOnRoster(roleSlug)) {
       const key = `agent:${roleSlug}:${openclawSessionId}`;
       console.log(`[${context}] resolveSpecialistSessionKey: role slug "${roleSlug}" → runtime found → key ${key}`);
       return key;
@@ -179,9 +257,23 @@ export function resolveSpecialistSessionKey(
   const nameSlug = agent.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
   if (nameSlug && nameSlug !== 'main') {
     const runtimeDir = path.join(AGENTS_ROOT, nameSlug);
-    if (fs.existsSync(runtimeDir)) {
+    if (fs.existsSync(runtimeDir) && !skipNotOnRoster(nameSlug)) {
       const key = `agent:${nameSlug}:${openclawSessionId}`;
       console.log(`[${context}] resolveSpecialistSessionKey: name slug "${nameSlug}" → runtime found → key ${key}`);
+      return key;
+    }
+  }
+
+  // CORE-01: DEPARTMENT-HEAD FALLBACK. After the specialty lookups and before
+  // giving up, resolve the workspace's own `department_group` to its head
+  // (`dept-<department>`; General is `dept-general-task`). A custom workspace
+  // has no group and is never force-filed, so it finds no head here and is
+  // held exactly as before. Same roster rule as every other folder lookup.
+  if (core) {
+    const headId = departmentHeadRuntimeId(workspaceId);
+    if (headId && fs.existsSync(path.join(AGENTS_ROOT, headId)) && !skipNotOnRoster(headId)) {
+      const key = `agent:${headId}:${openclawSessionId}`;
+      console.log(`[${context}] resolveSpecialistSessionKey: no specialty runtime → department head "${headId}" (${DEPARTMENT_HEAD_FALLBACK}) → key ${key}`);
       return key;
     }
   }
