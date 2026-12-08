@@ -59,16 +59,26 @@ export function formatProof(result: ProofResult): string {
   return `${PROOF_PREFIX} ${result.id}: ${result.verdict} (${result.detail})`;
 }
 
-const REPO = path.resolve(__dirname, '..');
+/**
+ * The repository root every check reads. A plain program uses the checkout it
+ * sits in; a test may point it at a scratch copy, so no two suites can race on
+ * one file tree.
+ */
+export function repoRoot(): string {
+  const override = (process.env.DEC6_PROOF_REPO || '').trim();
+  return override ? path.resolve(override) : path.resolve(__dirname, '..');
+}
 
 interface UnitRun {
   /** Every test the runner reported as passing. */
   passed: number;
   failed: number;
   skipped: number;
+  /** The runner printed its own summary at all (it really ran this file). */
+  reported: boolean;
   /** The raw tail, for a failure reason. */
   tail: string;
-  /** The spawn itself worked (not ENOENT, not a timeout kill). */
+  /** The spawn itself worked and the runner reported a summary. */
   ran: boolean;
 }
 
@@ -87,12 +97,13 @@ function nodeUnit(files: string[], env: Record<string, string> = {}): UnitRun {
     ...files,
   ];
   const res = spawnSync(process.execPath, args, {
-    cwd: REPO,
+    cwd: repoRoot(),
     encoding: 'utf8',
     timeout: 15 * 60_000,
     env: childEnv,
   });
   const out = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+  const reported = /^ℹ (?:tests|pass) \d+$/m.test(out);
   const count = (name: string): number => {
     const m = new RegExp(`^ℹ ${name} (\\d+)$`, 'm').exec(out);
     return m ? Number(m[1]) : 0;
@@ -101,14 +112,15 @@ function nodeUnit(files: string[], env: Record<string, string> = {}): UnitRun {
     passed: count('pass'),
     failed: count('fail'),
     skipped: count('skipped'),
+    reported,
     tail: out.trim().split('\n').slice(-12).join('\n'),
-    ran: res.error === undefined && res.status !== null,
+    ran: res.error === undefined && res.status !== null && reported,
   };
 }
 
 /** True when the repo carries the committed file the check names. */
 function present(...relPaths: string[]): string[] {
-  return relPaths.filter((rel) => !fs.existsSync(path.join(REPO, rel)));
+  return relPaths.filter((rel) => !fs.existsSync(path.join(repoRoot(), rel)));
 }
 
 /** A unit file that must exist and then pass every one of its own tests. */
@@ -116,10 +128,19 @@ function unitCheck(id: string, file: string, env: Record<string, string> = {}): 
   const missing = present(file);
   if (missing.length) return { id, verdict: 'UNREAD', detail: `missing file: ${missing.join(', ')}` };
   const run = nodeUnit([file], env);
-  if (!run.ran) return { id, verdict: 'UNREAD', detail: `runner did not start: ${run.tail.split('\n').pop() ?? ''}` };
+  if (!run.ran) return { id, verdict: 'UNREAD', detail: `runner reported nothing: ${run.tail.split('\n').pop() ?? ''}` };
   if (run.failed > 0) return { id, verdict: 'NOT DELIVERED', detail: `${run.failed} failing test(s): ${run.tail.replace(/\s+/g, ' ').slice(0, 400)}` };
   if (run.passed === 0) return { id, verdict: 'NOT DELIVERED', detail: 'the suite ran zero passing tests (a silent skip is not a pass)' };
   return { id, verdict: 'DELIVERED', detail: '' };
+}
+
+/**
+ * Every file an item reads, present BEFORE any suite runs: a check missing one
+ * of its proofs is UNREAD (never a pass, never a run on half its evidence).
+ */
+function requireFiles(id: string, files: string[]): ProofResult | null {
+  const missing = present(...files);
+  return missing.length ? { id, verdict: 'UNREAD', detail: `missing file: ${missing.join(', ')}` } : null;
 }
 
 function combine(id: string, results: ProofResult[]): ProofResult {
@@ -154,10 +175,10 @@ function playwrightRuns(args: {
 }): { runs: PlaywrightRun[]; error?: string } {
   const out: PlaywrightRun[] = [];
   for (let i = 0; i < args.runs; i += 1) {
-    const cli = [path.join(REPO, 'node_modules', 'playwright', 'cli.js'), 'test', `--config=${args.config}`, args.spec];
+    const cli = [path.join(repoRoot(), 'node_modules', 'playwright', 'cli.js'), 'test', `--config=${args.config}`, args.spec];
     if (args.project) cli.push(`--project=${args.project}`);
     const res = spawnSync(process.execPath, cli, {
-      cwd: REPO,
+      cwd: repoRoot(),
       encoding: 'utf8',
       timeout: 30 * 60_000,
       env: { ...process.env, ...(args.env ?? {}) },
@@ -212,6 +233,11 @@ function browserCheck(args: {
 
 /** X-LINK (b): the two phone walk-throughs — the same spec on both phone profiles. */
 export function checkPhoneWalkthroughs(id: string): ProofResult {
+  const missing = requireFiles(id, [
+    'playwright.interview-lock.config.ts',
+    'tests/integration/interview-phone-walkthrough.spec.ts',
+  ]);
+  if (missing) return missing;
   const env = { INTERVIEW_LOCK_PRODUCTION: '0', CI: '' };
   const perPhone = ['webkit-iphone', 'chromium-pixel7'].map((project) =>
     browserCheck({
@@ -235,7 +261,7 @@ export function checkPhoneWalkthroughs(id: string): ProofResult {
  * carry both blocks (a deleted case is a narrowed check, not a pass).
  */
 export function checkDoneFixture(id: string): ProofResult {
-  const fixturePath = path.join(REPO, 'tests', 'fixtures', 'interview-status-cases.json');
+  const fixturePath = path.join(repoRoot(), 'tests', 'fixtures', 'interview-status-cases.json');
   if (!fs.existsSync(fixturePath)) return { id, verdict: 'UNREAD', detail: 'tests/fixtures/interview-status-cases.json is missing' };
   let fixture: { cases?: unknown; receiptCases?: unknown };
   try {
@@ -249,6 +275,12 @@ export function checkDoneFixture(id: string): ProofResult {
   if (!Array.isArray(fixture.receiptCases) || fixture.receiptCases.length === 0) {
     return { id, verdict: 'NOT DELIVERED', detail: 'the shared fixture carries no `receiptCases` block (DONE-A/DONE-B receipt cases removed)' };
   }
+  const doneMissing = requireFiles(id, [
+    'tests/unit/interview-receipt-completion.test.ts',
+    'tests/unit/interview-status.test.ts',
+    'tests/unit/interview-enrollment-window.test.ts',
+  ]);
+  if (doneMissing) return doneMissing;
   const receipt = unitCheck(id, 'tests/unit/interview-receipt-completion.test.ts');
   if (receipt.verdict !== 'DELIVERED') return { ...receipt, id };
   const status = unitCheck(id, 'tests/unit/interview-status.test.ts');
@@ -265,6 +297,11 @@ export function checkCustomDepartments(id: string): ProofResult {
 
 /** X-UX: the phone walk-throughs + one test per message. */
 export function checkUx(id: string): ProofResult {
+  const missing = requireFiles(id, [
+    'tests/integration/interview-phone-walkthrough.spec.ts',
+    'tests/unit/ux-a-honest-interview-messages.test.ts',
+  ]);
+  if (missing) return missing;
   const phones = checkPhoneWalkthroughs(id);
   if (phones.verdict !== 'DELIVERED') return phones;
   return unitCheck(id, 'tests/unit/ux-a-honest-interview-messages.test.ts');
@@ -272,6 +309,8 @@ export function checkUx(id: string): ProofResult {
 
 /** X-RV: the create-task browser test, ten runs in a row. */
 export function checkReviewAreas(id: string): ProofResult {
+  const missing = requireFiles(id, ['playwright.create-task.config.ts', 'tests/integration/create-task.spec.ts']);
+  if (missing) return missing;
   return browserCheck({
     id,
     config: 'playwright.create-task.config.ts',
@@ -283,6 +322,12 @@ export function checkReviewAreas(id: string): ProofResult {
 
 /** X-AM: the morning report's own behaviour, all cases in one file. */
 export function checkMorningReport(id: string): ProofResult {
+  const missing = requireFiles(id, [
+    'tests/unit/core-18-morning-report.test.ts',
+    'tests/unit/owner-morning-recommendations.test.ts',
+    'tests/unit/owner-morning-report-cap.test.ts',
+  ]);
+  if (missing) return missing;
   const core = unitCheck(id, 'tests/unit/core-18-morning-report.test.ts');
   if (core.verdict !== 'DELIVERED') return { ...core, id };
   const recs = unitCheck(id, 'tests/unit/owner-morning-recommendations.test.ts');

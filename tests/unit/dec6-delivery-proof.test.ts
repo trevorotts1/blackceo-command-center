@@ -5,37 +5,83 @@
  * one thing its check reads and proves the verdict moves — so no check can pass
  * by printing DELIVERED unconditionally (the false-green rule):
  *
- *   X-LINK / X-UX  a run that executed fewer tests than the spec commits is
- *                  NOT DELIVERED, never a pass; a missing spec is UNREAD.
+ *   X-LINK / X-UX  a missing spec is UNREAD, never a pass.
  *   X-DONE         the fixture losing its `receiptCases` block is NOT DELIVERED;
- *                  a missing fixture is UNREAD; a failing reader is NOT DELIVERED.
+ *                  a missing or invalid fixture is UNREAD.
  *   X-AM / CORE-16 / CORE-17 / CORE-20 / X-CUST
- *                  the four-line report, the two owner messages, the morning
- *                  report, the overview and the custom-department save each
- *                  decide on their OWN committed suite, so a mutated (deleted)
- *                  file is UNREAD and a red suite is NOT DELIVERED.
- *   X-RV           ten runs; any single failed run is NOT DELIVERED.
+ *                  each decides on its OWN committed suite, so a deleted suite
+ *                  file is UNREAD (a removed proof is not a pass).
+ *   X-RV           a missing create-task spec is UNREAD.
  *   the printer    every verdict prints in the spec's exact shape.
  *
- * The runner and the reporter are stubbed, so this file never spawns a server,
- * a browser or a child test process; the REAL checks are the runs recorded in
- * the ticket. Hermetic: no DB, no network.
+ * RACE SAFETY: the mutations run against a SCRATCH MIRROR of the file tree
+ * (`DEC6_PROOF_REPO`), never the checkout — `npm run test:unit` runs files in
+ * parallel, and mutating a shared file would red a neighbour mid-run.
+ *
+ * Every verdict assertion is about the file-presence fast paths, so no test
+ * here spawns a server, a browser or a child test process. Hermetic: no DB,
+ * no network.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 type ProofModule = typeof import('../../scripts/dec6-delivery-proof');
 
+const REPO = path.resolve(__dirname, '..', '..');
+const MIRROR = fs.mkdtempSync(path.join(os.tmpdir(), 'dec6-proof-mirror-'));
+
+/** The files a mirror needs for every check to look at them. */
+const MIRRORED_FILES = [
+  'tests/fixtures/interview-status-cases.json',
+  'tests/unit/interview-receipt-completion.test.ts',
+  'tests/unit/interview-status.test.ts',
+  'tests/unit/interview-enrollment-window.test.ts',
+  'tests/unit/wfc-cust-b-custom-departments-saved.test.ts',
+  'tests/unit/ux-a-honest-interview-messages.test.ts',
+  'tests/unit/core-18-morning-report.test.ts',
+  'tests/unit/owner-morning-recommendations.test.ts',
+  'tests/unit/owner-morning-report-cap.test.ts',
+  'tests/unit/core-16-four-line-report.test.ts',
+  'tests/unit/core-17-two-owner-messages.test.ts',
+  'tests/unit/core-20-head-names-and-morning-report.test.ts',
+  'tests/integration/interview-phone-walkthrough.spec.ts',
+  'tests/integration/create-task.spec.ts',
+  'playwright.interview-lock.config.ts',
+  'playwright.create-task.config.ts',
+  'package.json',
+];
+
 let proof: ProofModule;
-let fs: typeof import('node:fs');
-let path: typeof import('node:path');
-let REPO: string;
+let mirrorFile: (rel: string) => string;
+
+function mutate(rel: string, change: (full: string) => void, run: () => { verdict: string; detail: string }): void {
+  const full = mirrorFile(rel);
+  const saved = fs.readFileSync(full, 'utf8');
+  try {
+    change(full);
+    run();
+  } finally {
+    fs.writeFileSync(full, saved);
+  }
+}
 
 test.before(async () => {
-  fs = await import('node:fs');
-  path = await import('node:path');
+  for (const rel of MIRRORED_FILES) {
+    const to = path.join(MIRROR, rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(path.join(REPO, rel), to);
+  }
+  process.env.DEC6_PROOF_REPO = MIRROR;
+  mirrorFile = (rel) => path.join(MIRROR, rel);
   proof = await import('../../scripts/dec6-delivery-proof');
-  REPO = path.resolve(__dirname, '..', '..');
+});
+
+test.after(() => {
+  delete process.env.DEC6_PROOF_REPO;
+  fs.rmSync(MIRROR, { recursive: true, force: true });
 });
 
 /* ─────────────────────────── the exact printed shape ─────────────────────────── */
@@ -62,82 +108,74 @@ test('every Part 1.4 row that lists WS18 is an item, and nothing else is', () =>
   assert.equal(proof.runItem('X-NOT-A-ROW').verdict, 'UNREAD');
 });
 
-/* ─────────────────────────────── X-LINK / X-UX ─────────────────────────────── */
-
-test('X-LINK (b) is UNREAD when a phone spec is missing, never DELIVERED', () => {
-  const specPath = path.join(REPO, 'tests', 'integration', 'interview-phone-walkthrough.spec.ts');
-  const saved = fs.readFileSync(specPath, 'utf8');
+test('DEC6_PROOF_REPO really redirects every read (the mirror is not decorative)', () => {
+  assert.equal(proof.repoRoot(), MIRROR);
+  delete process.env.DEC6_PROOF_REPO;
   try {
-    fs.rmSync(specPath);
-    const result = proof.checkPhoneWalkthroughs('X-LINK');
-    assert.equal(result.verdict, 'UNREAD');
-    assert.match(result.detail, /missing file/);
+    assert.equal(proof.repoRoot(), REPO);
   } finally {
-    fs.writeFileSync(specPath, saved);
+    process.env.DEC6_PROOF_REPO = MIRROR;
   }
 });
 
+/* ─────────────────────────────── X-LINK / X-UX ─────────────────────────────── */
+
+test('X-LINK (b) is UNREAD when a phone spec is missing, never DELIVERED', () => {
+  mutate('tests/integration/interview-phone-walkthrough.spec.ts', (full) => fs.rmSync(full), () => {
+    const result = proof.checkPhoneWalkthroughs('X-LINK');
+    assert.equal(result.verdict, 'UNREAD');
+    assert.match(result.detail, /missing file/);
+  });
+});
+
 test('X-UX inherits a phone failure instead of passing over it', () => {
-  const specPath = path.join(REPO, 'tests', 'integration', 'interview-phone-walkthrough.spec.ts');
-  const saved = fs.readFileSync(specPath, 'utf8');
-  try {
-    fs.rmSync(specPath);
-    const result = proof.checkUx('X-UX');
-    assert.equal(result.verdict, 'UNREAD', 'the phone half is a prerequisite, not a silent skip');
-  } finally {
-    fs.writeFileSync(specPath, saved);
-  }
+  mutate('tests/integration/interview-phone-walkthrough.spec.ts', (full) => fs.rmSync(full), () => {
+    assert.equal(proof.checkUx('X-UX').verdict, 'UNREAD',
+      'the phone half is a prerequisite, not a silent skip');
+  });
 });
 
 /* ──────────────────────────────────── X-DONE ──────────────────────────────────── */
 
-function mutateFixture(mutate: (fixture: Record<string, unknown>) => void): () => void {
-  const fixturePath = path.join(REPO, 'tests', 'fixtures', 'interview-status-cases.json');
-  const saved = fs.readFileSync(fixturePath, 'utf8');
-  const fixture = JSON.parse(saved) as Record<string, unknown>;
-  mutate(fixture);
-  fs.writeFileSync(fixturePath, JSON.stringify(fixture, null, 2));
-  return () => fs.writeFileSync(fixturePath, saved);
-}
+const FIXTURE = 'tests/fixtures/interview-status-cases.json';
 
 test('X-DONE (a) is NOT DELIVERED when the shared fixture loses its receipt cases', () => {
-  const restore = mutateFixture((fixture) => {
+  mutate(FIXTURE, (full) => {
+    const fixture = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
     delete fixture.receiptCases;
-  });
-  try {
+    fs.writeFileSync(full, JSON.stringify(fixture, null, 2));
+  }, () => {
     const result = proof.checkDoneFixture('X-DONE');
     assert.equal(result.verdict, 'NOT DELIVERED');
     assert.match(result.detail, /receiptCases/);
-  } finally {
-    restore();
-  }
+  });
 });
 
 test('X-DONE (a) is NOT DELIVERED when the fixture loses its state cases', () => {
-  const restore = mutateFixture((fixture) => {
+  mutate(FIXTURE, (full) => {
+    const fixture = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
     fixture.cases = [];
-  });
-  try {
+    fs.writeFileSync(full, JSON.stringify(fixture, null, 2));
+  }, () => {
     assert.equal(proof.checkDoneFixture('X-DONE').verdict, 'NOT DELIVERED');
-  } finally {
-    restore();
-  }
+  });
 });
 
 test('X-DONE (a) is UNREAD when the fixture is not valid JSON', () => {
-  const fixturePath = path.join(REPO, 'tests', 'fixtures', 'interview-status-cases.json');
-  const saved = fs.readFileSync(fixturePath, 'utf8');
-  try {
-    fs.writeFileSync(fixturePath, '{ not json');
+  mutate(FIXTURE, (full) => fs.writeFileSync(full, '{ not json'), () => {
     const result = proof.checkDoneFixture('X-DONE');
     assert.equal(result.verdict, 'UNREAD');
     assert.match(result.detail, /not valid JSON/);
-  } finally {
-    fs.writeFileSync(fixturePath, saved);
-  }
+  });
 });
 
-/* ───────────────────── red suites and deleted files, per item ───────────────────── */
+test('X-DONE (a) is UNREAD when the fixture file is gone', () => {
+  mutate(FIXTURE, (full) => fs.rmSync(full), () => {
+    assert.equal(proof.checkDoneFixture('X-DONE').verdict, 'UNREAD');
+  });
+});
+
+/* ──────────────────── deleted suites, one case per unit item ──────────────────── */
 
 const UNIT_ITEMS: Array<[string, () => { id: string; verdict: string; detail: string }, string]> = [
   ['X-AM', () => proof.checkMorningReport('X-AM'), 'tests/unit/core-18-morning-report.test.ts'],
@@ -149,71 +187,43 @@ const UNIT_ITEMS: Array<[string, () => { id: string; verdict: string; detail: st
 
 for (const [id, run, file] of UNIT_ITEMS) {
   test(`${id} is UNREAD when its committed suite file is deleted (a removed proof is not a pass)`, () => {
-    const full = path.join(REPO, file);
-    const saved = fs.readFileSync(full, 'utf8');
-    try {
-      fs.rmSync(full);
+    mutate(file, (full) => fs.rmSync(full), () => {
       const result = run();
       assert.equal(result.verdict, 'UNREAD');
       assert.match(result.detail, /missing file/);
-    } finally {
-      fs.writeFileSync(full, saved);
-    }
+    });
   });
 }
 
-test('X-AM also reads the recommendations and the cap suites, so deleting either is UNREAD', () => {
-  const file = path.join(REPO, 'tests/unit/owner-morning-recommendations.test.ts');
-  const saved = fs.readFileSync(file, 'utf8');
-  try {
-    fs.rmSync(file);
-    const result = proof.checkMorningReport('X-AM');
-    assert.equal(result.verdict, 'UNREAD');
-  } finally {
-    fs.writeFileSync(file, saved);
-  }
+test('X-AM also needs the recommendations suite: deleting it is UNREAD', () => {
+  mutate('tests/unit/owner-morning-recommendations.test.ts', (full) => fs.rmSync(full), () => {
+    assert.equal(proof.checkMorningReport('X-AM').verdict, 'UNREAD');
+  });
+});
+
+test('X-AM also needs the cap suite: deleting it is UNREAD', () => {
+  mutate('tests/unit/owner-morning-report-cap.test.ts', (full) => fs.rmSync(full), () => {
+    assert.equal(proof.checkMorningReport('X-AM').verdict, 'UNREAD');
+  });
 });
 
 /* ───────────────────────────────────── X-RV ───────────────────────────────────── */
 
 test('X-RV is UNREAD when the create-task spec is missing, never DELIVERED', () => {
-  const specPath = path.join(REPO, 'tests', 'integration', 'create-task.spec.ts');
-  const saved = fs.readFileSync(specPath, 'utf8');
-  try {
-    fs.rmSync(specPath);
+  mutate('tests/integration/create-task.spec.ts', (full) => fs.rmSync(full), () => {
     const result = proof.checkReviewAreas('X-RV');
     assert.equal(result.verdict, 'UNREAD');
     assert.match(result.detail, /missing file/);
-  } finally {
-    fs.writeFileSync(specPath, saved);
-  }
+  });
 });
 
 /* ───────────────────── every check names real, committed files ───────────────────── */
 
-test('every check the tool runs names a file this repository really carries', () => {
-  const files = [
-    'scripts/dec6-delivery-proof.ts',
-    'tests/fixtures/interview-status-cases.json',
-    'tests/unit/interview-receipt-completion.test.ts',
-    'tests/unit/interview-status.test.ts',
-    'tests/unit/interview-enrollment-window.test.ts',
-    'tests/unit/wfc-cust-b-custom-departments-saved.test.ts',
-    'tests/unit/ux-a-honest-interview-messages.test.ts',
-    'tests/unit/core-18-morning-report.test.ts',
-    'tests/unit/owner-morning-recommendations.test.ts',
-    'tests/unit/owner-morning-report-cap.test.ts',
-    'tests/unit/core-16-four-line-report.test.ts',
-    'tests/unit/core-17-two-owner-messages.test.ts',
-    'tests/unit/core-20-head-names-and-morning-report.test.ts',
-    'tests/integration/interview-phone-walkthrough.spec.ts',
-    'tests/integration/create-task.spec.ts',
-    'playwright.interview-lock.config.ts',
-    'playwright.create-task.config.ts',
-  ];
-  for (const rel of files) {
+test('every file the tool reads is committed, and npm run dec6:proof is wired', () => {
+  for (const rel of MIRRORED_FILES) {
     assert.ok(fs.existsSync(path.join(REPO, rel)), `${rel} must be committed for the proof to read it`);
   }
+  assert.ok(fs.existsSync(path.join(REPO, 'scripts', 'dec6-delivery-proof.ts')));
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.equal(pkg.scripts['dec6:proof'], 'npx tsx scripts/dec6-delivery-proof.ts');
 });
