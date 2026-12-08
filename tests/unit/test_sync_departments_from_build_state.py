@@ -280,7 +280,7 @@ def _make_db(tmp_path):
             description TEXT, icon TEXT, company_id TEXT DEFAULT 'default'
         );
         CREATE TABLE tasks (
-            id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_id TEXT
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_id TEXT, status TEXT
         );
         """
     )
@@ -295,6 +295,15 @@ def _workspaces(db_path):
         "SELECT id, company_id FROM workspaces ORDER BY id").fetchall()
     conn.close()
     return dict(rows)
+
+
+def _archived_ids(db_path):
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute(
+        "SELECT id FROM workspaces WHERE archived_at IS NOT NULL AND archived_at<>''"
+    ).fetchall()
+    conn.close()
+    return {r[0] for r in rows}
 
 
 def _companies(db_path):
@@ -360,8 +369,9 @@ def test_adopt_workspace_seeded_under_default_company_id(_clean_env):
     assert ws == {"marketing": "acme-corp"}
 
 
-def test_prune_deletes_stale_empty_workspace(_clean_env):
-    """--prune deletes a workspace that is no longer in the build and has no tasks."""
+def test_prune_archives_stale_empty_workspace(_clean_env):
+    """--prune ARCHIVES (never deletes) a workspace that is no longer in the build
+    and has no tasks; the script never hard-deletes a workspace row."""
     home = _clean_env
     db_path = _make_db(home)
     conn = sqlite3.connect(db_path)
@@ -376,8 +386,10 @@ def test_prune_deletes_stale_empty_workspace(_clean_env):
     mod.reseed_workspaces(db_path, depts, dict(_COMPANY_INFO), prune=True)
 
     ws = _workspaces(db_path)
-    assert "legacy-dept" not in ws          # pruned
-    assert "marketing" in ws                # current build present
+    assert "legacy-dept" in ws                          # never deleted
+    assert "legacy-dept" in _archived_ids(db_path)      # archived (pruned)
+    assert "marketing" in ws                            # current build present
+    assert "marketing" not in _archived_ids(db_path)
 
 
 def test_prune_keeps_workspace_with_tasks(_clean_env, capsys):
@@ -473,9 +485,9 @@ def test_reseed_prune_no_tasks_table_does_not_crash(_clean_env):
     conn.close()
 
     depts = [{"id": "dept-marketing", "name": "Marketing", "emoji": "\U0001f4e2"}]
-    # No tasks table -> treated as zero tasks -> stale row pruned, no crash.
+    # No tasks table -> treated as zero tasks -> stale row archived, no crash.
     mod.reseed_workspaces(db_path, depts, dict(_COMPANY_INFO), prune=True)
-    assert "legacy-dept" not in _workspaces(db_path)
+    assert "legacy-dept" in _archived_ids(db_path)
 
 
 # ---------------------------------------------------------------------------

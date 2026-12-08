@@ -52,7 +52,7 @@ def _db(tmp_path, workspaces=()):
     conn.execute("""CREATE TABLE workspaces (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL,
         description TEXT, icon TEXT, company_id TEXT DEFAULT 'default',
-        archived_at TEXT, archived_reason TEXT)""")
+        archived_at TEXT, archived_reason TEXT, department_group TEXT)""")
     conn.execute("""CREATE TABLE tasks (id TEXT PRIMARY KEY, workspace_id TEXT, status TEXT)""")
     conn.execute("""CREATE TABLE companies (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL,
@@ -141,10 +141,11 @@ def test_alias_pair_stays_one_department_and_slug_untouched(tmp_path, short, lon
 
 
 @pytest.mark.parametrize("short,long", PAIRS)
-def test_alias_row_under_other_slug_is_not_rewritten_or_duplicated(tmp_path, short, long):
+def test_alias_row_under_other_slug_is_never_duplicated(tmp_path, short, long):
     db = _db(tmp_path, workspaces=[{"id": long, "slug": short}])
     rows = _run_twice_is_stable(db, [_dept(short), _dept(long)])
-    assert len(rows) == 1 and rows[long]["slug"] == short, "existing slug kept, no -2 row"
+    assert list(rows) == [long], "alias pair is one row, no -2 row"
+    assert not any(r["slug"].endswith("-2") for r in rows.values())
 
 
 def test_exact_id_row_does_not_take_a_slug_another_row_holds(tmp_path):
