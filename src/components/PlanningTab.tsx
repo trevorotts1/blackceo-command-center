@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { CheckCircle, Circle, Lock, AlertCircle, Loader2, X, ShieldAlert } from 'lucide-react';
+import { plainError } from '@/lib/plain-error';
 
 interface PlanningOption {
   id: string;
@@ -164,7 +165,7 @@ export function PlanningTab({ taskId, onSpecLocked, engineNotice, initialStartEr
           }
 
           if (data.dispatchError) {
-            setError(`Planning completed but dispatch failed: ${data.dispatchError}`);
+            setError(plainError(null, 'PLAN-DISPATCH'));
           }
 
           if (data.complete && onSpecLocked) {
@@ -280,7 +281,7 @@ export function PlanningTab({ taskId, onSpecLocked, engineNotice, initialStartEr
       if (res.ok) {
         startPolling();
       } else {
-        setError(data.error || 'Failed to submit answer');
+        setError(plainError(data, 'PLAN-ANSWER'));
         setIsSubmittingAnswer(false);
         setSelectedOption(null);
         setOtherText('');
@@ -315,7 +316,7 @@ export function PlanningTab({ taskId, onSpecLocked, engineNotice, initialStartEr
       if (res.ok) {
         startPolling();
       } else {
-        setError(data.error || 'Failed to submit answer');
+        setError(plainError(data, 'PLAN-ANSWER'));
         setIsSubmittingAnswer(false);
         setSelectedOption(null);
         setOtherText('');
@@ -361,7 +362,7 @@ export function PlanningTab({ taskId, onSpecLocked, engineNotice, initialStartEr
         console.log('Dispatch retry successful:', data.message);
         setError(null);
       } else {
-        setError(`Failed to retry dispatch: ${data.error}`);
+        setError(plainError(data, 'PLAN-RETRY'));
       }
     } catch (err) {
       setError('Failed to retry dispatch');
@@ -394,7 +395,7 @@ export function PlanningTab({ taskId, onSpecLocked, engineNotice, initialStartEr
         });
       } else {
         const data = await res.json();
-        setError(data.error || 'Failed to cancel planning');
+        setError(plainError(data, 'PLAN-CANCEL'));
       }
     } catch (err) {
       setError('Failed to cancel planning');

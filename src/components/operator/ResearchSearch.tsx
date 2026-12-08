@@ -12,6 +12,7 @@
 
 import { useState, FormEvent } from 'react';
 import { Search, Loader2 } from 'lucide-react';
+import { plainError } from '@/lib/plain-error';
 
 export interface ResearchSearchResult {
   search_id: string;
@@ -55,13 +56,13 @@ export default function ResearchSearch({ onResult, defaultDepth = 'shallow' }: R
       // Honest empty-state: the box has no search-provider key. Surface the
       // message rather than routing to an empty result.
       if (json.empty_state) {
-        setError(json.message || 'Research is not enabled. Add a Perplexity, OpenAI, Ollama, or xAI key.');
+        setError(plainError(json, 'RESEARCH-SETUP'));
         return;
       }
       onResult?.(json);
       setQuery('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'unknown error');
+      setError(plainError(err, 'RESEARCH-RUN'));
     } finally {
       setBusy(false);
     }

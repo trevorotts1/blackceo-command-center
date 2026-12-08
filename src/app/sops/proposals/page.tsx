@@ -11,6 +11,7 @@
  * every task that referenced v1.
  */
 import { useEffect, useState, useCallback } from 'react';
+import { showPlainError } from '@/lib/plain-error';
 
 type ProposalStatus =
   | 'pending'
@@ -122,7 +123,7 @@ export default function SOPProposalsPage() {
       body: JSON.stringify({ action: 'approve' }),
     });
     if (r.ok) load();
-    else alert(`Approve failed: ${(await r.json()).error}`);
+    else showPlainError(r, 'SOP-APPROVE');
   }
 
   async function reject(id: string) {
@@ -136,7 +137,7 @@ export default function SOPProposalsPage() {
       setRejectReason('');
       load();
     } else {
-      alert(`Reject failed: ${(await r.json()).error}`);
+      showPlainError(r, 'SOP-REJECT');
     }
   }
 
