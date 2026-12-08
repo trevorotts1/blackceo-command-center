@@ -7,6 +7,7 @@ on:
       - "scripts/sync-departments-from-build-state.py"
       - "scripts/test_sync_departments_*.py"
       - "scripts/test_sync_never_deletes.py"
+      - "tests/unit/test_sync_departments_from_build_state.py"
       - ".github/workflows/sync-departments-contract.yml"
   workflow_dispatch:
 
@@ -28,5 +29,5 @@ jobs:
           python-version: "3.12"
       - name: Install pytest
         run: python -m pip install "pytest==8.3.4"
-      - name: Slug collisions, never-delete and dedupe contracts (billing / billing-finance)
-        run: python -m pytest scripts/test_sync_departments_slug_collision.py scripts/test_sync_never_deletes.py scripts/test_sync_departments_dedupe.py -v
+      - name: Archived-row, alias, never-delete, dedupe and reseed contracts
+        run: python -m pytest scripts/test_sync_departments_slug_collision.py scripts/test_sync_never_deletes.py scripts/test_sync_departments_dedupe.py tests/unit/test_sync_departments_from_build_state.py -v

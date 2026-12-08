@@ -858,38 +858,43 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
         for r in live_rows if not r[1] or r[1] in ("default", slug)
     ]
 
-    # Every slug / id on the board, ARCHIVED rows included: UNIQUE(slug) and the
-    # primary key span the whole table, so an archived or other-company row still
-    # blocks a new row from taking the same value (2026-12-08 phase 6c crash:
-    # sqlite3.IntegrityError UNIQUE constraint failed: workspaces.slug).
-    slug_owner = {}
-    for _wid, _wslug in cur.execute("SELECT id, slug FROM workspaces").fetchall():
-        slug_owner[(_wslug or "").lower()] = _wid
-    taken_ids = {r[0] for r in cur.execute("SELECT id FROM workspaces").fetchall()}
+    # EVERY row on the board, archived ones included. UNIQUE(slug) and the primary
+    # key span the whole table, so an archived row still blocks an INSERT of the
+    # same id/slug (2026-12-08 phase 6c crash: IntegrityError UNIQUE constraint
+    # failed: workspaces.slug, on an operator-archived 'bugs' row).
+    all_rows = [
+        {"id": r[0], "company_id": r[1], "slug": r[2] or "", "name": r[3] or "",
+         "archived": bool(r[4])}
+        for r in cur.execute(
+            "SELECT id, company_id, slug, name, archived_at FROM workspaces").fetchall()
+    ]
+    archived_rows = [r for r in all_rows if r["archived"]]
 
-    def _free_slug(base, owner_id):
-        """`base` if no OTHER row holds it, else the first free `base-N`."""
-        cand, n = base, 1
-        while slug_owner.get(cand.lower(), owner_id) != owner_id:
-            n += 1
-            cand = f"{base}-{n}"
-        return cand
+    def _archived_match(dept_id):
+        """An ARCHIVED row this department already is, by id, slug or alias."""
+        want_canon = _canonical_dept_slug(dept_id)
+        want_alias = _aliased_dept_slug(dept_id)
+        for row in archived_rows:
+            if row["id"] == dept_id or row["slug"].lower() == dept_id.lower():
+                return row["id"]
+        for row in archived_rows:
+            if row["company_id"] and row["company_id"] not in ("default", slug):
+                continue
+            if (_canonical_dept_slug(row["id"]) == want_canon
+                    or _canonical_dept_slug(row["slug"]) == want_canon
+                    or _aliased_dept_slug(row["slug"]) == want_alias):
+                return row["id"]
+        return None
 
-    def _free_id(base):
-        cand, n = base, 1
-        while cand in taken_ids:
-            n += 1
-            cand = f"{base}-{n}"
-        return cand
+    def _held_by(dept_id):
+        """Any row (any company, archived or live) already holding this id or slug."""
+        for row in all_rows:
+            if row["id"] == dept_id or row["slug"].lower() == dept_id.lower():
+                return row["id"]
+        return None
 
-    # Canonical ids of every department in this build. A department that is
-    # itself in the build ('billing-finance') is never claimed by another build
-    # department's alias/name match ('billing'), so each build department keeps
-    # its own distinct row and slug.
-    build_canon = {_canonical_dept_slug(
-        d.get("id", "")[5:] if d.get("id", "").startswith("dept-") else d.get("id", ""))
-        for d in departments}
-    claimed = set()
+    def _slug_held_by_other(wid, want):
+        return any(r["id"] != wid and r["slug"].lower() == want.lower() for r in all_rows)
 
     def _match_existing(dept_id, name):
         """The row this department already IS, or None to insert a new one.
@@ -914,25 +919,9 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             lambda r: _aliased_dept_slug(r["slug"]) == want_alias,
         ):
             for row in live_rows_scoped:
-                row_canon = _canonical_dept_slug(row["id"])
-                if row_canon != want_canon and row_canon in build_canon:
-                    continue  # that row IS another build department
-                if row["id"] in claimed:
-                    continue  # already taken by an earlier department this run
                 if by(row):
                     return row["id"]
         return None
-
-    def _set_slug(cur_, wid):
-        """Normalize a row's slug to its id, unless another row holds that slug."""
-        have = next((k for k, v in slug_owner.items() if v == wid), None)
-        want = _free_slug(wid, wid)
-        if want.lower() == (have or "").lower():
-            return
-        cur_.execute("UPDATE workspaces SET slug=? WHERE id=?", (want, wid))
-        if have is not None:
-            slug_owner.pop(have, None)
-        slug_owner[want.lower()] = wid
 
     build_ids = set()
     inserted = updated = 0
@@ -955,9 +944,8 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
             print(f"  [sync] matched build department {dept_id!r} to existing "
                   f"workspace {matched!r} -- updating it instead of inserting a duplicate")
             dept_id = matched
-        build_ids.add(dept_id)
         if matched:
-            claimed.add(dept_id)
+            build_ids.add(dept_id)
             # R-39: fleet-shared engine workspaces (podcast/anthology)
             # must ALWAYS stay company_id='default' -- never re-home
             # them to the client slug. The TS reseedWorkspacesFromConfig
@@ -971,8 +959,8 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
                         department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, group, dept_id))
-                if normalize_slug:
-                    _set_slug(cur, dept_id)
+                if normalize_slug and not _slug_held_by_other(dept_id, dept_id):
+                    cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
             else:
                 cur.execute("""
@@ -981,26 +969,32 @@ def reseed_workspaces(db_path, departments, company_info, prune=False):
                         department_group=COALESCE(department_group, ?)
                     WHERE id=?
                 """, (name, description, icon, slug, group, dept_id))
-                if normalize_slug:
-                    _set_slug(cur, dept_id)
+                if normalize_slug and not _slug_held_by_other(dept_id, dept_id):
+                    cur.execute("UPDATE workspaces SET slug=? WHERE id=?", (dept_id, dept_id))
                 updated += 1
                 if existing[dept_id] != slug:
                     print(f"  [sync] re-homed workspace {dept_id}: company_id "
                           f"{existing[dept_id]!r} -> {slug!r}")
         else:
-            new_id = _free_id(dept_id)
-            new_slug = _free_slug(dept_id, new_id)
-            if (new_id, new_slug) != (dept_id, dept_id):
-                print(f"  [sync] {dept_id!r} is already taken on this board "
-                      f"(archived or other-company row); inserting as id={new_id!r} "
-                      f"slug={new_slug!r}")
+            kept = _archived_match(dept_id)
+            if kept is not None:
+                # The operator archived this department. Leave the row exactly as
+                # left: no insert (would collide), no un-archive.
+                build_ids.add(kept)
+                print(f"  [sync] kept archived: {dept_id} - archived by operator, "
+                      f"still in the build list")
+                continue
+            holder = _held_by(dept_id)
+            if holder is not None:
+                build_ids.add(holder)
+                print(f"  [sync] kept as is: {dept_id} - workspace {holder!r} "
+                      f"already holds that id or slug")
+                continue
             cur.execute("""
                 INSERT INTO workspaces (id, name, slug, description, icon, company_id, department_group)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (new_id, name, new_slug, description, icon, slug, group))
-            taken_ids.add(new_id)
-            slug_owner[new_slug.lower()] = new_id
-            build_ids.add(new_id)
+            """, (dept_id, name, dept_id, description, icon, slug, group))
+            build_ids.add(dept_id)
             inserted += 1
             print(f"  [sync] inserted workspace: {dept_id} ({name})")
 
