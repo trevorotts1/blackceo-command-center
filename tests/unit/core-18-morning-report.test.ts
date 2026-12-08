@@ -194,3 +194,48 @@ test('the one-time naming line appears once, never twice', async () => {
   assert.equal(second.sent.length, 1);
   assert.doesNotMatch(second.sent[0], /Want to name them\?/);
 });
+
+test('DEC8 WS18: four cards across two specialties read as ONE named department', async () => {
+  // Four finished cards, all under departments that home in Marketing & Growth
+  // (marketing + paid-advertisement), plus one under a client-created team.
+  const when = new Date('2026-12-12T17:00:00Z').toISOString();
+  for (const [i, dept] of ['marketing', 'paid-advertisement', 'social-media', 'communications'].entries()) {
+    seedTask(`t-mkt-${i}`, { status: 'done', department: dept, title: `Card ${i}`, completedAt: when });
+  }
+  seedTask('t-custom', { status: 'done', department: 'book club', title: 'Pick the book', completedAt: when });
+
+  const { sent, send } = sentMessages();
+  const result = await report.runOwnerMorningReport({ now: new Date('2026-12-13T12:50:00Z'), send });
+  assert.equal(result.sent, 1);
+  const text = sent[0];
+  // One line for the whole department, never four specialty spellings.
+  assert.match(text, /- Head Of Marketing & Growth: 4 done\./);
+  assert.doesNotMatch(text, /- Marketing:/);
+  assert.doesNotMatch(text, /paid-advertisement|social-media|communications/i);
+  // A client's own department keeps exactly the name it was given.
+  assert.match(text, /- Book club: Pick the book\./);
+  assert.doesNotMatch(text, /Head Of Book club/);
+  // E1's checker over the exact bytes that were sent.
+  const { checkPlainMessage } = await import('../../src/lib/plain-message');
+  assert.deepEqual(checkPlainMessage(text).problems, []);
+});
+
+test('DEC8 WS18: a named head is shown exactly as the roster names it', async () => {
+  // The box roster carries a name: the report uses it, never a bare label.
+  const oc = fs.mkdtempSync(path.join(os.tmpdir(), 'core18-roster-'));
+  fs.writeFileSync(path.join(oc, 'openclaw.json'), JSON.stringify({
+    agents: { list: [{ id: 'dept-marketing-growth', name: 'Head Of Marketing & Growth - Tom' }] },
+  }));
+  const saved = process.env.OPENCLAW_ROOT;
+  process.env.OPENCLAW_ROOT = oc;
+  try {
+    const when = new Date('2026-12-14T17:00:00Z').toISOString();
+    seedTask('t-named', { status: 'done', department: 'marketing', title: 'Name test', completedAt: when });
+    const { sent, send } = sentMessages();
+    await report.runOwnerMorningReport({ now: new Date('2026-12-15T12:50:00Z'), send });
+    assert.match(sent[0], /- Head Of Marketing & Growth - Tom: Name test\./);
+  } finally {
+    if (saved === undefined) delete process.env.OPENCLAW_ROOT;
+    else process.env.OPENCLAW_ROOT = saved;
+  }
+});

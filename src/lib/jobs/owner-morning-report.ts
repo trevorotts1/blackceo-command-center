@@ -201,6 +201,9 @@ function rosterHeadNames(): Map<string, string> {
 }
 
 function headLabelOf(department: { id: string; label: string }, roster: Map<string, string>): string {
+  // A client's own department has no shipped runtime id; it keeps the name the
+  // owner gave it, exactly as the departments screen does.
+  if (department.id === 'custom') return department.label;
   const runtimeId = departmentHeadRuntimeId(department.id);
   const named = runtimeId ? roster.get(runtimeId)?.trim() : '';
   return named || `Head Of ${department.label}`;
