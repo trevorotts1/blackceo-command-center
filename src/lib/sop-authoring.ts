@@ -51,6 +51,7 @@ import { CANONICAL_SLUGS, canonicalDeptSlug } from '@/lib/routing/canonical-slug
 const ROLE_LIBRARY_SOURCE = 'role-library' as const;
 import { scoreSOPForTask } from '@/lib/sops';
 import type { SOP } from '@/lib/sops';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 import type { Task } from '@/lib/types';
 import {
   researchForSop,
@@ -131,19 +132,25 @@ export function isCanonicalContext(
   }
 
   // (b) Does a role-library SOP already exist for this dept (+role)?
+  //
+  // WS6: the CRAFT is `specialty` after the move (`department` now holds the
+  // HOME). COALESCE keeps a row a not-yet-upgraded writer inserted (specialty
+  // NULL) matchable. Without this, every shipped specialty outside the 26-slug
+  // canonical set (presentations, graphics, video, ...) would stop matching its
+  // own imported how-to and the fast loop would auto-author a duplicate SOP.
   try {
     let row: { id: string } | null;
     if (agentRoleSlug) {
       row = queryOne<{ id: string }>(
         `SELECT id FROM sops
-         WHERE source = ? AND department = ? AND role = ? AND deleted_at IS NULL
+         WHERE source = ? AND COALESCE(specialty, department) = ? AND role = ? AND deleted_at IS NULL
          LIMIT 1`,
         [ROLE_LIBRARY_SOURCE, canonical, agentRoleSlug],
       ) ?? null;
     } else {
       row = queryOne<{ id: string }>(
         `SELECT id FROM sops
-         WHERE source = ? AND department = ? AND deleted_at IS NULL
+         WHERE source = ? AND COALESCE(specialty, department) = ? AND deleted_at IS NULL
          LIMIT 1`,
         [ROLE_LIBRARY_SOURCE, canonical],
       ) ?? null;
@@ -182,16 +189,19 @@ export function copyCanonicalSOPForTask(
 
   let candidates: SOP[];
   try {
+    // WS6: the CRAFT is `specialty` after the move; COALESCE keeps a row a
+    // not-yet-upgraded writer inserted (specialty NULL, pre-move department) in
+    // its own pool rather than silently making it invisible.
     if (agentRoleSlug) {
       candidates = queryAll<SOP>(
         `SELECT * FROM sops
-         WHERE source = ? AND department = ? AND role = ? AND deleted_at IS NULL`,
+         WHERE source = ? AND COALESCE(specialty, department) = ? AND role = ? AND deleted_at IS NULL`,
         [ROLE_LIBRARY_SOURCE, canonical, agentRoleSlug],
       );
     } else {
       candidates = queryAll<SOP>(
         `SELECT * FROM sops
-         WHERE source = ? AND department = ? AND deleted_at IS NULL`,
+         WHERE source = ? AND COALESCE(specialty, department) = ? AND deleted_at IS NULL`,
         [ROLE_LIBRARY_SOURCE, canonical],
       );
     }
@@ -942,23 +952,31 @@ export async function authorSOPForTask(input: AuthorSOPInput): Promise<AuthorRes
 
     // §5a: Insert into `sops` table with source=NULL (critical — not 'role-library').
     try {
+      // WS6: the helper resolves the four department columns. This path only
+      // ever authors for a CUSTOM department (canonical ones hard-refuse above),
+      // and a custom name is written back exactly as written.
+      const dept = sopDepartmentFields(finalDept ?? null);
       run(
         `INSERT INTO sops
            (id, name, slug, description, version, department, role, task_keywords,
-            steps, success_criteria, persona_hints, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+            steps, success_criteria, persona_hints, source, created_at, updated_at,
+            department_original, specialty, home_department)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
         [
           sopId,
           finalName,
           finalSlug,
           finalDrafted.description ?? evidenceSummary,
-          finalDept,
+          dept.department,
           input.agentRoleSlug ?? null,
           finalDrafted.task_keywords ?? null,
           stepsJson,
           finalDrafted.success_criteria ?? null,
           fileNow,
           fileNow,
+          dept.department_original,
+          dept.specialty,
+          dept.home_department,
         ],
       );
     } catch (insertErr) {
