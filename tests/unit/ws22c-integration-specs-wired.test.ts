@@ -21,15 +21,30 @@ const REPO_ROOT = process.cwd();
 const INTEGRATION_DIR = path.join(REPO_ROOT, 'tests', 'integration');
 const INTERVIEW_LOCK_CONFIG = path.join(REPO_ROOT, 'playwright.interview-lock.config.ts');
 
-/** Every playwright.*.config.ts that declares a testMatch (the dedicated suites). */
+/**
+ * Every playwright.*.config.ts that declares a testMatch (the dedicated
+ * suites). Playwright accepts a RegExp literal OR a string glob, and this repo
+ * uses both (playwright.prior-completion-proof.config.ts passes a plain string),
+ * so both forms are parsed. A file with no testMatch is a catch-all, not a
+ * dedicated suite, and is skipped.
+ */
 function dedicatedConfigPatterns(): { config: string; re: RegExp }[] {
   const out: { config: string; re: RegExp }[] = [];
   for (const name of fs.readdirSync(REPO_ROOT)) {
     if (!/^playwright\..*\.config\.ts$/.test(name)) continue;
     const src = fs.readFileSync(path.join(REPO_ROOT, name), 'utf-8');
-    const m = src.match(/testMatch:\s*\/(.+)\/([a-z]*),/);
-    if (!m) continue;
-    out.push({ config: name, re: new RegExp(m[1], m[2]) });
+    const asRegExp = src.match(/testMatch:\s*\/(.+)\/([a-z]*),/);
+    if (asRegExp) {
+      out.push({ config: name, re: new RegExp(asRegExp[1], asRegExp[2]) });
+      continue;
+    }
+    const asString = src.match(/testMatch:\s*'([^']+)'/);
+    if (asString) {
+      // A string testMatch is an exact-file (or glob) selector: match the
+      // basename literally, which is what Playwright does for a bare filename.
+      const wanted = asString[1].replace(/^.*\//, '');
+      out.push({ config: name, re: new RegExp('^' + wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$') });
+    }
   }
   return out;
 }
@@ -77,10 +92,19 @@ test('no integration spec is left with no dedicated config, beyond the two the a
   // Playwright). "Wired" therefore means "matches a dedicated testMatch".
   const patterns = dedicatedConfigPatterns().map((c) => c.re);
   const unwired = integrationSpecs().filter((f) => !patterns.some((re) => re.test(f)));
-  // Named, not silently allowed: these two predate DEC8 and are out of WS22-c's
+  // Named, not silently allowed: these predate DEC8 and are out of WS22-c's
   // scope (v4-smoke is the probe-and-skip smoke suite; migration-034 is a pure
   // DB test that only needs a Playwright runner). A third entry fails this test.
   assert.deepEqual(unwired, ['migration-034.spec.ts', 'v4-smoke.spec.ts']);
+});
+
+test('a string-form testMatch still counts as wiring', () => {
+  const prior = dedicatedConfigPatterns().find(
+    (c) => c.config === 'playwright.prior-completion-proof.config.ts',
+  );
+  assert.ok(prior, 'prior-completion-proof must count as a dedicated config (string testMatch)');
+  assert.equal(prior.re.test('prior-completion-proof.spec.ts'), true);
+  assert.equal(prior.re.test('v4-smoke.spec.ts'), false);
 });
 
 test('nothing was deleted: the integration directory keeps its spec set', () => {
