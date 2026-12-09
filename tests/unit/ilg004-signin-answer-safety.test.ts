@@ -288,6 +288,10 @@ test('item 9: readiness reports missing registry identity as a warning', async (
     const response = await GET(req('/api/auth/interview-ready', { headers: { authorization: `Bearer ${token}` } }));
     const body = await response.json();
     assert.ok((body.warnings || []).includes('missing_registry_identity'), JSON.stringify(body.warnings));
+    // ROW H5: the warning no longer makes the box not-ready or not-issuable.
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.ready, true);
+    assert.equal(body.capabilities.invitationIssuable, true);
   } finally {
     if (saved === undefined) delete process.env.MC_TENANT_REGISTRY_JSON; else process.env.MC_TENANT_REGISTRY_JSON = saved;
   }
