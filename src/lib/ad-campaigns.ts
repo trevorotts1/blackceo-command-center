@@ -52,6 +52,8 @@ import { isBlankAsk } from '@/lib/blocked-ask';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
 import { normalizeRequesterSessionKey } from '@/lib/requester-session';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import { DEFAULT_PERSONA_FALLBACK } from '@/lib/persona-selector';
+import { SENTINEL_IDS } from '@/lib/tasks';
 import {
   SKILL75_TYPED_CONTRACT,
   LEGACY_CONTRACT,
@@ -91,9 +93,12 @@ export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
  * These cards are created by a DIRECT INSERT below (never createTaskCore) and
  * are engine-owned (never board-dispatched), so neither the create-time
  * selection nor the dispatch-time heal gate ever runs on them. On the operator
- * Mac that left 25 of the last 50 finished cards persona-less. The pin is the
- * same deterministic department default the rest of the board uses (sticky
- * lead → house voice), flagged persona_fallback=1 for audit.
+ * Mac that left 25 of the last 50 finished cards persona-less. The pin mirrors
+ * deriveDepartmentDefaultPersona's db tiers (department sticky lead, junk
+ * sentinel ids rejected, → pinned house-voice constant), flagged
+ * persona_fallback=1 for audit. The company-config tier needs a task-row
+ * company context this direct-insert path has no row for yet, so it is
+ * skipped here; migration 190 backfills on the same tiers.
  */
 function pinAdCardPersona(taskId: string, department: string): void {
   try {
@@ -106,7 +111,10 @@ function pinAdCardPersona(taskId: string, department: string): void {
         LIMIT 1`,
       [dept],
     );
-    const personaId = sticky?.persona_id || 'blackceo-house-voice';
+    const personaId =
+      sticky?.persona_id && !SENTINEL_IDS.has(sticky.persona_id)
+        ? sticky.persona_id
+        : DEFAULT_PERSONA_FALLBACK;
     const personaName = sticky?.persona_name || 'Blackceo House Voice';
     const personaMode = sticky?.persona_mode || 'leadership';
     const now = new Date().toISOString();

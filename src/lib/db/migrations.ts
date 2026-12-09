@@ -9493,24 +9493,25 @@ export const migrations: Migration[] = [
 
       // (a) every ad-run stage card carries a persona (the tiers the create
       // path now uses, in SQL, so the backfill and the steady state agree).
-      const sticky = hasAssignment
-        ? `(SELECT pa.persona_id FROM persona_assignment pa
-             WHERE pa.department_id = lower(COALESCE(tasks.department, ''))
+      // One ordered pick drives id/name/mode together, so a junk sentinel
+      // sticky row (schemaVersion/personas/...) can never stamp its name
+      // while the id falls back to the house voice, and a dept- prefixed id
+      // resolves through the same canonical stripping the create path uses.
+      const pick = hasAssignment
+        ? `(SELECT pa.persona_id || '|' || COALESCE(pa.persona_name, '') || '|' || COALESCE(pa.persona_mode, '')
+             FROM persona_assignment pa
+             WHERE pa.department_id = CASE
+                     WHEN lower(COALESCE(tasks.department, '')) LIKE 'dept-%'
+                     THEN substr(lower(COALESCE(tasks.department, '')), 6)
+                     ELSE lower(COALESCE(tasks.department, ''))
+                   END
                AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
+               AND pa.persona_id NOT IN ('schemaVersion', 'created', 'domainTags', 'perspectiveTags', 'personas')
              ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
         : 'NULL';
-      const stickyName = hasAssignment
-        ? `(SELECT pa.persona_name FROM persona_assignment pa
-             WHERE pa.department_id = lower(COALESCE(tasks.department, ''))
-               AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
-             ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
-        : 'NULL';
-      const stickyMode = hasAssignment
-        ? `(SELECT pa.persona_mode FROM persona_assignment pa
-             WHERE pa.department_id = lower(COALESCE(tasks.department, ''))
-               AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
-             ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
-        : 'NULL';
+      const sticky = `NULLIF(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END, 1, instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') - 1), '')`;
+      const stickyName = `NULLIF(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END, instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + 1, instr(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + 1), '|') - 1), '')`;
+      const stickyMode = `NULLIF(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END, instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + instr(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + 1), '|') + 1), '')`;
       const reasonSql = hasReason
         ? `, persona_reason = 'Ad-run stage card (engine-owned; never board-dispatched) had no persona; pinned the department default so every non-mechanical card carries one.'`
         : '';
