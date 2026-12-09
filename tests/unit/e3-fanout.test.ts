@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkPlainMessage } from '../../src/lib/plain-message';
 
 const TMP_DB = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bc-e3-fanout-')), 'mission-control.test.db');
 process.env.DATABASE_PATH = TMP_DB;
@@ -129,13 +130,15 @@ test('[E3] one seeded case per source kind: each sends exactly one four-part mes
   assert.equal(approvalSends[0].channel, 'owner_chat');
   assert.equal(approvalSends[0].address, OWNER_CHAT);
 
-  // Every message is the four-part shape and ends with the code.
+  // Every message is the four-part shape (E1's order, WS22-f) and ends with
+  // the code line the reply door matches on.
   for (const m of sent) {
     assert.match(m.message, /^What happened: /);
     assert.match(m.message, /\n\nWhy it matters: /);
     assert.match(m.message, /\n\nBest next step: /);
-    assert.match(m.message, /\n\nOther choices: /);
-    assert.match(m.message, /\n\n\(ref [^)]+\)$/);
+    assert.match(m.message, /\n\nOr: /);
+    assert.match(m.message, /\n\nCode: [^\n]+$/);
+    assert.deepEqual(checkPlainMessage(m.message).problems, [], `every fan-out message is plain: ${m.message}`);
   }
   assert.equal(result.sent, sent.length);
   assert.equal(result.failed, 0);
