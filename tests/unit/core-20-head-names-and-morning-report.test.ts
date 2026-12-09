@@ -47,6 +47,7 @@ let closeDb: DbModule['closeDb'];
 let GET: RouteModule['GET'];
 let departmentHeadLabel: SidebarModule['departmentHeadLabel'];
 let latestMorningReport: MorningReportModule['latestMorningReport'];
+let MORNING_REPORT_EVENT_TYPE: MorningReportModule['MORNING_REPORT_EVENT_TYPE'];
 
 const NOW = '2026-12-06T12:00:00.000Z';
 
@@ -80,6 +81,8 @@ test.before(async () => {
   departmentHeadLabel = ((await import('../../src/components/AgentsSidebar')) as SidebarModule).departmentHeadLabel;
   latestMorningReport = ((await import('../../src/lib/morning-report')) as MorningReportModule)
     .latestMorningReport;
+  MORNING_REPORT_EVENT_TYPE = ((await import('../../src/lib/morning-report')) as MorningReportModule)
+    .MORNING_REPORT_EVENT_TYPE;
 });
 
 test.after(() => {
@@ -131,18 +134,21 @@ test('[CORE-20] the rail group header shows the roster name, else "Head Of <labe
 });
 
 test('[CORE-20] the overview shows the latest morning report and is absent when there is none', () => {
+  // The type the JOB writes: the card must read that exact name, or it can
+  // never show a real report (DEC8 WS18 reviewer: the two constants drifted).
   const row = (id: string, type: string, createdAt: string) => ({
     id,
     type,
-    message: '[owner_morning_report] Good morning',
+    message: 'Good morning. Here is Fixture Co for Monday, December 7.',
     created_at: createdAt,
   });
   assert.equal(latestMorningReport([]), null);
   assert.equal(latestMorningReport([row('a', 'task_done', '2026-12-06T09:00:00.000Z')]), null);
   const latest = latestMorningReport([
-    row('old', 'owner_morning_report', '2026-12-05T07:30:00.000Z'),
-    row('new', 'owner_morning_report', '2026-12-06T07:30:00.000Z'),
+    row('old', 'owner_morning_report_sent', '2026-12-05T07:30:00.000Z'),
+    row('new', 'owner_morning_report_sent', '2026-12-06T07:30:00.000Z'),
     row('other', 'task_done', '2026-12-06T09:00:00.000Z'),
   ]);
   assert.equal(latest?.id, 'new');
+  assert.equal(MORNING_REPORT_EVENT_TYPE, 'owner_morning_report_sent');
 });
