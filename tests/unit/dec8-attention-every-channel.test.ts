@@ -227,6 +227,32 @@ test('[WS15-4] a question answered in the task chat tells the owner chat and the
   }
 });
 
+test('[WS15-4] a chat answer through applyOwnerChatAnswer never echoes the handled line back to the answerer', async () => {
+  const { question } = seedAll();
+  fanOut([]);
+  const { applyOwnerChatAnswer } = await import('../../src/lib/owner-question-chat');
+  const handled: Array<{ address: string }> = [];
+  const res = await applyOwnerChatAnswer(
+    { tenantId: 'tenant-w', companyId: 'default', subject: 'operator:api' } as never,
+    question.id,
+    { answer: `yes ${question.code}`, channel: 'telegram', source_message_ref: `telegram:${TASK_CHAT}:41` },
+    {
+      ownerChatId: () => OWNER_CHAT,
+      readTelegram: () => ({
+        ok: true,
+        message: {
+          channel: 'telegram', conversationId: TASK_CHAT, messageId: '41', senderId: TASK_CHAT, senderIsBot: false,
+          botUserId: null, sentAtMs: Date.now(), text: `yes ${question.code}`, replyTo: null,
+        },
+      }) as never,
+      announceSend: (target) => { handled.push({ address: target.address }); return true; },
+    },
+  );
+  assert.equal(res.status, 200, JSON.stringify(res.payload));
+  assert.equal(handled.filter((h) => h.address === TASK_CHAT).length, 0, 'no handled line back to the answering address');
+  assert.deepEqual(handled.map((h) => h.address).sort(), [OWNER_CHAT, TASK_SESSION].sort());
+});
+
 test('[WS15-4] the cleared record stops a second YES from sending anything', async () => {
   const { question } = seedAll();
   fanOut([]);
