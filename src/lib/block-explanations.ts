@@ -61,6 +61,12 @@ export const BLOCK_EXPLANATIONS: Record<string, BlockExplanation> = {
     who: 'support',
     code: 'B-HELPER',
   },
+  // WS16 / SPEC Part 3.0: "fixes itself" is TRUE for the recovery window only —
+  // the card is automatically released to the queue once the link is healthy
+  // (src/lib/jobs/gateway-down-release.ts), twice. A card that fails a third
+  // time is HELD by that module and an "our side" notice goes to the operator,
+  // so it never sits on a client board claiming a fix that cannot happen — the
+  // defect that left 49 cards blocked on the operator Mac (SPEC row 29).
   gateway_down: {
     happened: 'This work could not start. Our link to your assistants was down.',
     why: 'This is on our side. Nothing you did caused it.',
