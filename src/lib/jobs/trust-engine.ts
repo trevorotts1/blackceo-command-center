@@ -78,6 +78,8 @@ import { appendTrustMessage } from '@/lib/ceo-chat/store';
 import { broadcast } from '@/lib/events';
 import { requiresRegisteredCertificate, requiresRegisteredProof } from '@/lib/presentations-cert-gate';
 import { runOwnerQuestionBackstop } from '@/lib/owner-questions';
+import { explainBlock } from '@/lib/block-explanations';
+import { checkPlainMessage, buildPlainMessage } from '@/lib/plain-message';
 import {
   composeApprovalExpired,
   composeApprovalReminder,
@@ -664,12 +666,28 @@ function progressMessage(task: TrustTaskRow, eta: string): string {
   return `🔄 "${task.title}" is in progress with ${who}. Estimated completion: ${eta}.`;
 }
 
+/** WS22-f: true when an operator-supplied ask is itself plain client words. */
+function isPlainClientAsk(text: string): boolean {
+  // Judge the ask inside E1's own template, so its limits are the ones applied.
+  const probe = buildPlainMessage({
+    happened: 'One card is paused.',
+    why: 'It waits for your answer.',
+    best: { text },
+    code: 'T-000000',
+  });
+  return checkPlainMessage(probe).ok;
+}
+
 function blockedMessage(task: TrustTaskRow): string {
-  const needs = task.block_needs?.trim();
-  const ask = needs
-    ? `I need this from you to continue: ${needs}`
-    : `I need a decision or some input from you before I can continue.`;
-  return `⏳ "${task.title}" is paused waiting on you. ${ask}`;
+  // WS22-f: `block_needs` is an OPERATOR instruction, never client text (see the
+  // header of block-explanations.ts: "Wire ~/.openclaw/agents/<dept-slug>/ ...").
+  // The notice that shipped the raw column read as machine text on the client's
+  // phone. A needs value that is itself plain (an owner's own words) is kept; a
+  // machine one is dropped for one fixed plain ask.
+  const needs = (task.block_needs ?? '').trim();
+  const head = `⏳ "${clientTitle(task.title)}" is paused waiting on you.`;
+  if (needs && isPlainClientAsk(needs)) return `${head} I need this from you to continue: ${needs}`;
+  return `${head} I need a decision or some input from you before I can continue.`;
 }
 
 /** Per-phase progress. Names the phase in the requester's words and says what is next.
@@ -1524,13 +1542,80 @@ export interface FanoutItem {
 
 /** The four-part text, in order, ending with the code every channel carries. */
 export function composeFanoutMessage(item: FanoutItem): string {
+  // WS22-f: the last two lines are the action line then E1's "Code:" line, so
+  // `checkPlainMessage` can judge the whole text (G2, G14). "Other choices"
+  // values are written without a leading "Or", which the label supplies.
+  const rawOther = item.other_choices.trim().replace(/^or\s+/i, '');
+  const other = rawOther ? rawOther[0].toUpperCase() + rawOther.slice(1) : rawOther;
   return [
     `What happened: ${item.what_happened}`,
     `Why it matters: ${item.why_it_matters}`,
     `Best next step: ${item.best_next_step}`,
-    `Other choices: ${item.other_choices}`,
-    `(ref ${item.code})`,
+    `Or: ${other}`,
+    `Code: ${item.code}`,
   ].join('\n\n');
+}
+
+/** WS22-f: the one fixed step a client can act on when nothing else is safe to say. */
+export const FANOUT_FIXED_STEP = 'Reply YES and the work picks up again.';
+
+/**
+ * WS22-f: a card title made safe for client text — links, paths, machine tokens
+ * and markdown punctuation removed, eight words at most. Same rule as
+ * attention.ts's `plainTitle`; kept local because attention imports
+ * owner-questions, which imports this file, and a shared import would cycle.
+ */
+export function clientTitle(raw: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/(?:^|\s)~?\/[^\s]+|\b[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|json|md|py|sh|sql|db|ya?ml|env|log|pdf|png|jpe?g|csv)\b/gi, ' ')
+    .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, ' ')
+    .replace(/[`$<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Eight words, not ten: the sentence `"<title>" is paused waiting on you.`
+  // must stay at 15 words or fewer for the checker (E1's own limit).
+  const words = cleaned.split(' ').slice(0, 8).join(' ').replace(/[.\s]+$/, '');
+  return words || 'One of your cards';
+}
+
+/**
+ * WS22-f: the one fixed message a fan-out falls back to when the composed text
+ * fails E1's checker (G2, G14: the live notice shipped machine text 7 ways).
+ * Built through E1's own builder in E1's own order, so it cannot regress.
+ */
+export function fixedPlainFanoutMessage(code: string): string {
+  return buildPlainMessage({
+    happened: 'This work is paused and needs your answer.',
+    why: 'Nothing is lost. It waits for you.',
+    best: { text: 'Go ahead', reply: 'YES' },
+    others: [{ text: 'Say what you want instead' }],
+    code,
+  });
+}
+
+/** WS22-f: log one replaced message so the miss is visible on the box's record. */
+function logPlainFanoutFailure(item: FanoutItem, problems: string[]): void {
+  console.warn('[trust-engine] fan-out message failed the plain check; fixed sentence sent:', item.code, problems.join('; '));
+  try {
+    run(
+      `INSERT INTO events (id, type, task_id, message, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      [uuidv4(), 'fanout_plain_failed', item.task_id, `${item.code}: ${problems.join('; ').slice(0, 400)}`,
+        JSON.stringify({ item_id: item.item_id, code: item.code, problems }), new Date().toISOString()],
+    );
+  } catch { /* events table absent on an old box: the console line still records it */ }
+}
+
+/**
+ * WS22-f: the check every fan-out send goes through. A message that passes is
+ * returned unchanged; one that fails is replaced by the fixed message and the
+ * failure is logged. Never throws.
+ */
+export function guardedFanoutMessage(item: FanoutItem, composed: string): string {
+  const checked = checkPlainMessage(composed);
+  if (checked.ok) return composed;
+  logPlainFanoutFailure(item, checked.problems);
+  return fixedPlainFanoutMessage(item.code);
 }
 
 /** The addresses one task's client actually has. Never invents one. */
@@ -1637,7 +1722,9 @@ export function fanOutOpenItems(
       } catch { channels = []; }
     }
     if (channels.length === 0) continue;
-    const message = composeFanoutMessage(item);
+    // WS22-f: EVERY send passes E1's checker. A message that fails is replaced
+    // by the fixed plain sentence and the failure is logged — never sent raw.
+    const message = guardedFanoutMessage(item, composeFanoutMessage(item));
     for (const target of channels) {
       if (item.already_sent_address && target.address === item.already_sent_address) { out.duplicate++; continue; }
       if (!claimFanoutSend(item, target, nowIso)) { out.duplicate++; continue; }
@@ -1703,13 +1790,21 @@ export function loadOpenFanoutItems(): FanoutItem[] {
         ORDER BY t.updated_at ASC LIMIT 50`,
     );
     for (const r of rows) {
-      const needs = (r.block_needs ?? '').trim();
+      // WS22-f (G2, G14): `block_needs` is an operator instruction and must
+      // never reach client text. The reason is translated through
+      // block-explanations.ts when it is a known machine reason; when it is
+      // already a plain sentence it is left out entirely, because it is the
+      // card's own internal text, not the client's. The best next step is
+      // always one plain sentence the client can act on.
+      const explained = explainBlock(r.block_reason);
       items.push({
         item_id: `blocked:${r.id}`, code: `T-${r.id.slice(0, 6).toUpperCase()}`, kind: 'blocked_task', title: r.title, task_id: r.id,
-        what_happened: `"${r.title}" is paused waiting on you.`,
-        why_it_matters: 'The work stays paused until you answer.',
-        best_next_step: needs ? `Reply YES to go with this: ${needs}` : 'Reply YES and the work picks up with the best judgment available.',
-        other_choices: 'Or reply in your own words with what you want instead.',
+        what_happened: explained
+          ? explained.happened
+          : `"${clientTitle(r.title)}" is paused waiting on you.`,
+        why_it_matters: explained ? explained.why : 'The work stays paused until you answer.',
+        best_next_step: explained?.best ?? FANOUT_FIXED_STEP,
+        other_choices: explained?.others?.[0] ?? 'Say what you want instead, in your own words.',
       });
     }
   } catch { /* tasks absent */ }
@@ -1728,7 +1823,8 @@ export function loadOpenFanoutItems(): FanoutItem[] {
       items.push({
         item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
         what_happened: r.summary.trim() || `An approval is waiting: ${r.title}.`,
-        why_it_matters: 'The agent will not act until you say yes or ask for changes.',
+        // WS22-f: eight words, so the labelled sentence stays inside E1's 15.
+        why_it_matters: 'The agent waits for your yes.',
         best_next_step: `Reply YES with code ${code} to approve.`,
         other_choices: `Or reply with code ${code} and say what to change.`,
       });

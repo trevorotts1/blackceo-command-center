@@ -21,6 +21,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { FileText, Link as LinkIcon, Package, ExternalLink, Eye, Download, Image as ImageIcon } from 'lucide-react';
 import { debug } from '@/lib/debug';
 import { parseSkill75Envelope, type Skill75ArtifactMeta } from '@/lib/validation';
+import { showPlainError } from '@/lib/plain-error';
 import type { TaskDeliverable } from '@/lib/types';
 
 /** Image file extensions (lower-case, with leading dot). */
@@ -188,9 +189,9 @@ export function DeliverablesList({ taskId, engineLabel }: DeliverablesListProps)
         debug.file('Failed to open', error);
 
         if (res.status === 404) {
-          alert(`File not found:\n${deliverable.path}\n\nThe file may have been moved or deleted.`);
+          showPlainError(null, 'FILE-MISSING');
         } else if (res.status === 403) {
-          alert(`Cannot open this location:\n${deliverable.path}\n\nPath is outside allowed directories.`);
+          showPlainError(null, 'FILE-BLOCKED');
         } else {
           throw new Error(error.error || 'Unknown error');
         }
@@ -199,9 +200,9 @@ export function DeliverablesList({ taskId, engineLabel }: DeliverablesListProps)
         // Fallback: copy path to clipboard
         try {
           await navigator.clipboard.writeText(deliverable.path);
-          alert(`Could not open Finder. Path copied to clipboard:\n${deliverable.path}`);
+          showPlainError(null, 'FILE-COPIED');
         } catch {
-          alert(`File path:\n${deliverable.path}`);
+          showPlainError(null, 'FILE-OPEN');
         }
       }
     }

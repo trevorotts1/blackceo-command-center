@@ -22,6 +22,7 @@ import { useInterviewDraft } from './useInterviewDraft';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ImagePlus, Link2, UploadCloud, X } from 'lucide-react';
 import { iv, ivcx } from '@/components/interview/interview-theme';
+import { plainError } from '@/lib/plain-error';
 import {
   CardActions,
   submitInterviewAnswer,
@@ -116,7 +117,7 @@ export default function LogoDropCard({
     });
     setBusy(false);
     if (!result.ok) {
-      setError(result.message);
+      setError(plainError(result, 'BRAND-LOGO'));
       return;
     }
     clearDraft();

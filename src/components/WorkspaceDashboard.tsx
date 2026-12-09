@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { Plus, ArrowRight, Folder, Users, CheckSquare, Trash2, AlertTriangle, Sparkles, Zap, RefreshCw, UserPlus, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { LogoConfig } from '@/lib/logo';
+import { plainError, showPlainError } from '@/lib/plain-error';
 import { useLogoUrl } from '@/hooks/useLogoUrl';
 import type { WorkspaceStats } from '@/lib/types';
 
@@ -394,11 +395,10 @@ function WorkspaceCard({ workspace, onDelete, index }: { workspace: WorkspaceSta
       if (res.ok) {
         onDelete(workspace.id);
       } else {
-        const data = await res.json().catch(() => ({}));
-        alert(data.error || 'Failed to archive department');
+        showPlainError(null, 'DEPT-ARCHIVE');
       }
     } catch {
-      alert('Failed to archive department');
+      showPlainError(null, 'DEPT-ARCHIVE');
     } finally {
       setDeleting(false);
       setShowDeleteConfirm(false);
@@ -594,12 +594,12 @@ function CreateWorkspaceModal({ onClose, onCreated }: { onClose: () => void; onC
         // If the route fell back to the JS-only path (mode:'direct'), treat it
         // as a failure — the department is not fully wired.
         if (data.mode === 'direct') {
-          setError(data.note || 'Department created without full wiring (host script unavailable). Check the box installation.');
+          setError(plainError(null, 'DEPT-CREATE'));
           return;
         }
         onCreated();
       } else {
-        setError(data.message || data.error || 'Failed to create department');
+        setError(plainError(null, 'DEPT-CREATE'));
       }
     } catch {
       setError('Failed to create department');
@@ -714,7 +714,7 @@ function AddRoleModal({
       if (res.ok && data.success) {
         onCreated();
       } else {
-        setError(data.message || data.error || 'Failed to add role');
+        setError(plainError(null, 'ROLE-ADD'));
       }
     } catch {
       setError('Failed to add role');
@@ -846,7 +846,7 @@ function AddSopModal({
       if (res.ok && (data.success || data.id)) {
         onCreated();
       } else {
-        setError(data.error || data.message || 'Failed to add SOP');
+        setError(plainError(null, 'PROCEDURE-ADD'));
       }
     } catch {
       setError('Failed to add SOP');

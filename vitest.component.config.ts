@@ -201,6 +201,9 @@ export default defineConfig({
       // BU-25 — a 503 box_unreachable shows the spec sentence in place of the
       // reconnect hint; any other 503 keeps the reconnect line.
       'tests/component/interview-client-box-unreachable.test.tsx',
+      // 22-a (G6) — a failed action shows plain words from plain-error.ts: no
+      // path, no code, no raw server text; the text passes checkPlainMessage.
+      'tests/component/plain-error-render.test.tsx',
     ],
     env: { NODE_ENV: 'test' },
     testTimeout: 15000,

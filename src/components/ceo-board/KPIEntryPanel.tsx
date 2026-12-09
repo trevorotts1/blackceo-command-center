@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, TrendingUp, DollarSign, Users, Percent } from 'lucide-react';
+import { showPlainError } from '@/lib/plain-error';
 
 interface KpiSnapshot {
   id: string;
@@ -148,7 +149,7 @@ export function KPIEntryPanel({ isOpen, onClose, onSaved }: KpiEntryPanelProps) 
       onClose();
     } catch (error) {
       console.error('Failed to save KPI values:', error);
-      alert('Failed to save some values. Please try again.');
+      showPlainError(null, 'KPI-SAVE');
     } finally {
       setIsLoading(false);
     }
