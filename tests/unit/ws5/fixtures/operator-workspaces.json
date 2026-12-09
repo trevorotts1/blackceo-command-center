@@ -1,549 +1,549 @@
 {
-  "note": "Workspaces seed shaped like the operator Mac. source=measured: read-only rows from /Users/blackceomacmini/data/mission-control.db workspaces (63 rows, 11 department_group values; 0 custom, 0 case duplicates there). source=shape-custom: the Mac 2 custom department folders (Part 2 row 23). source=shape-case: the three double spellings measured in the sops table (Part 2 row 18). shape-case rows use the capitalised spelling only, the second half of each measured pair; the lower-case half is already a measured row of the same name lower-cased (openclaw-maintenance, presentations, sales).",
-  "rows": [
-    {
-      "slug": "account-management",
-      "name": "Account Management",
-      "department_group": "customer-success",
-      "icon": "\ud83e\udd1d",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "ai-ceo",
-      "name": "AI CEO",
-      "department_group": "leadership-planning",
-      "icon": "\ud83d\udc51",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "anthology",
-      "name": "Anthology",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udcda",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "app-development",
-      "name": "App Development",
-      "department_group": "technology-automation",
-      "icon": "\ud83d\udee0\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "audio",
-      "name": "Audio",
-      "department_group": "creative-media",
-      "icon": "\ud83c\udfb5",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "automated-webinar",
-      "name": "Automated Webinar",
-      "department_group": "technology-automation",
-      "icon": "\ud83c\udfa5",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "billing",
-      "name": "Billing",
-      "department_group": "finance-legal",
-      "icon": "\ud83d\udcb3",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "black-woman-ink",
-      "name": "Black Woman Ink",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udc9c",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "brainstorming",
-      "name": "Brainstorming",
-      "department_group": "leadership-planning",
-      "icon": "\ud83d\udca1",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "bugs",
-      "name": "Bugs",
-      "department_group": "quality-reliability",
-      "icon": "\ud83d\udc1b",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "client-experience-booking",
-      "name": "Client Experience Booking",
-      "department_group": "customer-success",
-      "icon": "\ud83d\udcc5",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "client-meeting-intelligence",
-      "name": "Client Meeting Intelligence",
-      "department_group": "customer-success",
-      "icon": "\ud83e\uddfe",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "coaching",
-      "name": "Coaching",
-      "department_group": "operations-delivery",
-      "icon": "\ud83e\udded",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "communications",
-      "name": "Communications",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udce1",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "community-builder",
-      "name": "Community Builder",
-      "department_group": "operations-delivery",
-      "icon": "\ud83c\udfd8\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "content-clips",
-      "name": "Content Clips",
-      "department_group": "creative-media",
-      "icon": "\u2702\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "copywriting",
-      "name": "Copywriting",
-      "department_group": "marketing-growth",
-      "icon": "\u270d\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "courses",
-      "name": "Courses",
-      "department_group": "operations-delivery",
-      "icon": "\ud83d\udcd8",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "crm",
-      "name": "Crm",
-      "department_group": "technology-automation",
-      "icon": "\ud83d\uddc2\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "customer-support",
-      "name": "Customer Support",
-      "department_group": "customer-success",
-      "icon": "\ud83d\udedf",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "daily-briefings",
-      "name": "Daily Briefings",
-      "department_group": "leadership-planning",
-      "icon": "\ud83d\uddde\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "engineering",
-      "name": "Engineering",
-      "department_group": "technology-automation",
-      "icon": "\u2699\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "founding-member-concierge",
-      "name": "Founding Member Concierge",
-      "department_group": "customer-success",
-      "icon": "\ud83c\udfa9",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "funnels",
-      "name": "Funnels",
-      "department_group": "technology-automation",
-      "icon": "\ud83e\uddf2",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "future-launches",
-      "name": "Future Launches",
-      "department_group": "leadership-planning",
-      "icon": "\ud83d\ude80",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "general-task",
-      "name": "General Task",
-      "department_group": "general",
-      "icon": "\ud83d\udccb",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "graphics",
-      "name": "Graphics",
-      "department_group": "creative-media",
-      "icon": "\ud83d\uddbc\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "healer",
-      "name": "Healer",
-      "department_group": "quality-reliability",
-      "icon": "\ud83e\ude7a",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "launch-operations",
-      "name": "Launch Operations",
-      "department_group": "operations-delivery",
-      "icon": "\ud83d\ude80",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "leadership-development",
-      "name": "Leadership Development",
-      "department_group": "operations-delivery",
-      "icon": "\ud83c\udf1f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "legal-compliance",
-      "name": "Legal Compliance",
-      "department_group": "finance-legal",
-      "icon": "\u2696\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "linkedin-crm",
-      "name": "LinkedIn CRM",
-      "department_group": "sales-partnerships",
-      "icon": "\ud83d\udd17",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "listings",
-      "name": "Listings",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udcd1",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "logistics-fulfillment",
-      "name": "Logistics Fulfillment",
-      "department_group": "operations-delivery",
-      "icon": "\ud83d\udce6",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "marketing",
-      "name": "Marketing",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udce2",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "master-orchestrator",
-      "name": "Master Orchestrator",
-      "department_group": "leadership-planning",
-      "icon": "\ud83d\udc54",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "my-ai-coach",
-      "name": "My AI Coach",
-      "department_group": "personal-assistance",
-      "icon": "\ud83e\udde0",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "openclaw-maintenance",
-      "name": "Openclaw Maintenance",
-      "department_group": "quality-reliability",
-      "icon": "\ud83d\udd27",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "paid-advertisement",
-      "name": "Paid Advertisement",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udcb8",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "personal-assistant",
-      "name": "Personal Assistant",
-      "department_group": "personal-assistance",
-      "icon": "\ud83e\uddd1\u200d\ud83d\udcbc",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "podcast",
-      "name": "Podcast",
-      "department_group": "creative-media",
-      "icon": "\ud83c\udf99\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "presentations",
-      "name": "Presentations",
-      "department_group": "creative-media",
-      "icon": "\ud83d\udcca",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "product-development",
-      "name": "Product Development",
-      "department_group": "technology-automation",
-      "icon": "\ud83d\udee0\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "product-production",
-      "name": "Product Production",
-      "department_group": "operations-delivery",
-      "icon": "\ud83c\udfed",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "project-architecture-office",
-      "name": "Project Architecture Office",
-      "department_group": "leadership-planning",
-      "icon": "\ud83c\udfdb\ufe0f",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "public-relations",
-      "name": "Public Relations",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udce3",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "publishing-studio",
-      "name": "Publishing",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udcda",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "quality-control",
-      "name": "Quality Control",
-      "department_group": "quality-reliability",
-      "icon": "\u2705",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "quiz-builder",
-      "name": "Quiz Builder",
-      "department_group": "technology-automation",
-      "icon": "\ud83e\udde9",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "relationships",
-      "name": "Relationships",
-      "department_group": "customer-success",
-      "icon": "\u2764\ufe0f",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "research",
-      "name": "Research",
-      "department_group": "leadership-planning",
-      "icon": "\ud83d\udd2c",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "sales",
-      "name": "Sales",
-      "department_group": "sales-partnerships",
-      "icon": "\ud83d\udcb0",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "scheduling-dispatch",
-      "name": "Scheduling Dispatch",
-      "department_group": "operations-delivery",
-      "icon": "\ud83d\uddd3\ufe0f",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "signature-quotes-hooks",
-      "name": "Signature Quotes & Hooks",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udcac",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "social-media",
-      "name": "Social Media",
-      "department_group": "marketing-growth",
-      "icon": "\ud83d\udcf1",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "speaker-engagements",
-      "name": "Speaker Engagements",
-      "department_group": "marketing-growth",
-      "icon": "\ud83c\udfa4",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "speeches-thought-leadership-studio",
-      "name": "Speakers & Thought Leadership",
-      "department_group": "creative-media",
-      "icon": "\ud83d\udde3\ufe0f",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "spiritual-development",
-      "name": "Spiritual Development",
-      "department_group": "operations-delivery",
-      "icon": "\ud83d\ude4f",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "trevors-books",
-      "name": "Trevor's Books",
-      "department_group": "marketing-growth",
-      "icon": "\u2712\ufe0f",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "video",
-      "name": "Video",
-      "department_group": "creative-media",
-      "icon": "\ud83c\udfac",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "web-development",
-      "name": "Web Development",
-      "department_group": "technology-automation",
-      "icon": "\ud83c\udf10",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "zero-human-workforce",
-      "name": "Zero Human Workforce",
-      "department_group": "technology-automation",
-      "icon": "\ud83e\udd16",
-      "active": false,
-      "source": "measured"
-    },
-    {
-      "slug": "zoom-google-meetings",
-      "name": "Zoom & Google Meetings",
-      "department_group": "operations-delivery",
-      "icon": "\ud83d\udcf9",
-      "active": true,
-      "source": "measured"
-    },
-    {
-      "slug": "branding-dept",
-      "name": "Branding",
-      "department_group": "",
-      "icon": "\ud83c\udfa8",
-      "active": true,
-      "source": "shape-custom"
-    },
-    {
-      "slug": "podcast-sandbox-canary",
-      "name": "Podcast Sandbox Canary",
-      "department_group": "",
-      "icon": "\ud83c\udf99\ufe0f",
-      "active": true,
-      "source": "shape-custom"
-    },
-    {
-      "slug": "Sales",
-      "name": "Sales",
-      "department_group": "sales-partnerships",
-      "icon": "\ud83d\udcb0",
-      "active": true,
-      "source": "shape-case"
-    },
-    {
-      "slug": "Presentations",
-      "name": "Presentations",
-      "department_group": "creative-media",
-      "icon": "\ud83c\udfa4",
-      "active": true,
-      "source": "shape-case"
-    },
-    {
-      "slug": "OpenClaw-Maintenance",
-      "name": "OpenClaw-Maintenance",
-      "department_group": "quality-reliability",
-      "icon": "\ud83d\udd27",
-      "active": true,
-      "source": "shape-case"
-    }
-  ]
+ "note": "Workspaces seed shaped like the operator box. source=measured: read-only rows from the operator box's live mission-control database (path replaced with a placeholder: repo is fleet-wide, no operator paths) workspaces (63 rows, 11 department_group values; 0 custom, 0 case duplicates there). source=shape-custom: the Mac 2 custom department folders (Part 2 row 23). source=shape-case: the three double spellings measured in the sops table (Part 2 row 18). shape-case rows use the capitalised spelling only, the second half of each measured pair; the lower-case half is already a measured row of the same name lower-cased (openclaw-maintenance, presentations, sales).",
+ "rows": [
+  {
+   "slug": "account-management",
+   "name": "Account Management",
+   "department_group": "customer-success",
+   "icon": "🤝",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "ai-ceo",
+   "name": "AI CEO",
+   "department_group": "leadership-planning",
+   "icon": "👑",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "anthology",
+   "name": "Anthology",
+   "department_group": "marketing-growth",
+   "icon": "📚",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "app-development",
+   "name": "App Development",
+   "department_group": "technology-automation",
+   "icon": "🛠️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "audio",
+   "name": "Audio",
+   "department_group": "creative-media",
+   "icon": "🎵",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "automated-webinar",
+   "name": "Automated Webinar",
+   "department_group": "technology-automation",
+   "icon": "🎥",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "billing",
+   "name": "Billing",
+   "department_group": "finance-legal",
+   "icon": "💳",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "black-woman-ink",
+   "name": "Black Woman Ink",
+   "department_group": "marketing-growth",
+   "icon": "💜",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "brainstorming",
+   "name": "Brainstorming",
+   "department_group": "leadership-planning",
+   "icon": "💡",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "bugs",
+   "name": "Bugs",
+   "department_group": "quality-reliability",
+   "icon": "🐛",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "client-experience-booking",
+   "name": "Client Experience Booking",
+   "department_group": "customer-success",
+   "icon": "📅",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "client-meeting-intelligence",
+   "name": "Client Meeting Intelligence",
+   "department_group": "customer-success",
+   "icon": "🧾",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "coaching",
+   "name": "Coaching",
+   "department_group": "operations-delivery",
+   "icon": "🧭",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "communications",
+   "name": "Communications",
+   "department_group": "marketing-growth",
+   "icon": "📡",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "community-builder",
+   "name": "Community Builder",
+   "department_group": "operations-delivery",
+   "icon": "🏘️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "content-clips",
+   "name": "Content Clips",
+   "department_group": "creative-media",
+   "icon": "✂️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "copywriting",
+   "name": "Copywriting",
+   "department_group": "marketing-growth",
+   "icon": "✍️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "courses",
+   "name": "Courses",
+   "department_group": "operations-delivery",
+   "icon": "📘",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "crm",
+   "name": "Crm",
+   "department_group": "technology-automation",
+   "icon": "🗂️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "customer-support",
+   "name": "Customer Support",
+   "department_group": "customer-success",
+   "icon": "🛟",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "daily-briefings",
+   "name": "Daily Briefings",
+   "department_group": "leadership-planning",
+   "icon": "🗞️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "engineering",
+   "name": "Engineering",
+   "department_group": "technology-automation",
+   "icon": "⚙️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "founding-member-concierge",
+   "name": "Founding Member Concierge",
+   "department_group": "customer-success",
+   "icon": "🎩",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "funnels",
+   "name": "Funnels",
+   "department_group": "technology-automation",
+   "icon": "🧲",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "future-launches",
+   "name": "Future Launches",
+   "department_group": "leadership-planning",
+   "icon": "🚀",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "general-task",
+   "name": "General Task",
+   "department_group": "general",
+   "icon": "📋",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "graphics",
+   "name": "Graphics",
+   "department_group": "creative-media",
+   "icon": "🖼️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "healer",
+   "name": "Healer",
+   "department_group": "quality-reliability",
+   "icon": "🩺",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "launch-operations",
+   "name": "Launch Operations",
+   "department_group": "operations-delivery",
+   "icon": "🚀",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "leadership-development",
+   "name": "Leadership Development",
+   "department_group": "operations-delivery",
+   "icon": "🌟",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "legal-compliance",
+   "name": "Legal Compliance",
+   "department_group": "finance-legal",
+   "icon": "⚖️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "linkedin-crm",
+   "name": "LinkedIn CRM",
+   "department_group": "sales-partnerships",
+   "icon": "🔗",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "listings",
+   "name": "Listings",
+   "department_group": "marketing-growth",
+   "icon": "📑",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "logistics-fulfillment",
+   "name": "Logistics Fulfillment",
+   "department_group": "operations-delivery",
+   "icon": "📦",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "marketing",
+   "name": "Marketing",
+   "department_group": "marketing-growth",
+   "icon": "📢",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "master-orchestrator",
+   "name": "Master Orchestrator",
+   "department_group": "leadership-planning",
+   "icon": "👔",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "my-ai-coach",
+   "name": "My AI Coach",
+   "department_group": "personal-assistance",
+   "icon": "🧠",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "openclaw-maintenance",
+   "name": "Openclaw Maintenance",
+   "department_group": "quality-reliability",
+   "icon": "🔧",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "paid-advertisement",
+   "name": "Paid Advertisement",
+   "department_group": "marketing-growth",
+   "icon": "💸",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "personal-assistant",
+   "name": "Personal Assistant",
+   "department_group": "personal-assistance",
+   "icon": "🧑‍💼",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "podcast",
+   "name": "Podcast",
+   "department_group": "creative-media",
+   "icon": "🎙️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "presentations",
+   "name": "Presentations",
+   "department_group": "creative-media",
+   "icon": "📊",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "product-development",
+   "name": "Product Development",
+   "department_group": "technology-automation",
+   "icon": "🛠️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "product-production",
+   "name": "Product Production",
+   "department_group": "operations-delivery",
+   "icon": "🏭",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "project-architecture-office",
+   "name": "Project Architecture Office",
+   "department_group": "leadership-planning",
+   "icon": "🏛️",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "public-relations",
+   "name": "Public Relations",
+   "department_group": "marketing-growth",
+   "icon": "📣",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "publishing-studio",
+   "name": "Publishing",
+   "department_group": "marketing-growth",
+   "icon": "📚",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "quality-control",
+   "name": "Quality Control",
+   "department_group": "quality-reliability",
+   "icon": "✅",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "quiz-builder",
+   "name": "Quiz Builder",
+   "department_group": "technology-automation",
+   "icon": "🧩",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "relationships",
+   "name": "Relationships",
+   "department_group": "customer-success",
+   "icon": "❤️",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "research",
+   "name": "Research",
+   "department_group": "leadership-planning",
+   "icon": "🔬",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "sales",
+   "name": "Sales",
+   "department_group": "sales-partnerships",
+   "icon": "💰",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "scheduling-dispatch",
+   "name": "Scheduling Dispatch",
+   "department_group": "operations-delivery",
+   "icon": "🗓️",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "signature-quotes-hooks",
+   "name": "Signature Quotes & Hooks",
+   "department_group": "marketing-growth",
+   "icon": "💬",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "social-media",
+   "name": "Social Media",
+   "department_group": "marketing-growth",
+   "icon": "📱",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "speaker-engagements",
+   "name": "Speaker Engagements",
+   "department_group": "marketing-growth",
+   "icon": "🎤",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "speeches-thought-leadership-studio",
+   "name": "Speakers & Thought Leadership",
+   "department_group": "creative-media",
+   "icon": "🗣️",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "spiritual-development",
+   "name": "Spiritual Development",
+   "department_group": "operations-delivery",
+   "icon": "🙏",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "trevors-books",
+   "name": "Trevor's Books",
+   "department_group": "marketing-growth",
+   "icon": "✒️",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "video",
+   "name": "Video",
+   "department_group": "creative-media",
+   "icon": "🎬",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "web-development",
+   "name": "Web Development",
+   "department_group": "technology-automation",
+   "icon": "🌐",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "zero-human-workforce",
+   "name": "Zero Human Workforce",
+   "department_group": "technology-automation",
+   "icon": "🤖",
+   "active": false,
+   "source": "measured"
+  },
+  {
+   "slug": "zoom-google-meetings",
+   "name": "Zoom & Google Meetings",
+   "department_group": "operations-delivery",
+   "icon": "📹",
+   "active": true,
+   "source": "measured"
+  },
+  {
+   "slug": "branding-dept",
+   "name": "Branding",
+   "department_group": "",
+   "icon": "🎨",
+   "active": true,
+   "source": "shape-custom"
+  },
+  {
+   "slug": "podcast-sandbox-canary",
+   "name": "Podcast Sandbox Canary",
+   "department_group": "",
+   "icon": "🎙️",
+   "active": true,
+   "source": "shape-custom"
+  },
+  {
+   "slug": "Sales",
+   "name": "Sales",
+   "department_group": "sales-partnerships",
+   "icon": "💰",
+   "active": true,
+   "source": "shape-case"
+  },
+  {
+   "slug": "Presentations",
+   "name": "Presentations",
+   "department_group": "creative-media",
+   "icon": "🎤",
+   "active": true,
+   "source": "shape-case"
+  },
+  {
+   "slug": "OpenClaw-Maintenance",
+   "name": "OpenClaw-Maintenance",
+   "department_group": "quality-reliability",
+   "icon": "🔧",
+   "active": true,
+   "source": "shape-case"
+  }
+ ]
 }
