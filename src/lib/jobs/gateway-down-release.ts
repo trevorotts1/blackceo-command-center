@@ -28,6 +28,7 @@
  */
 
 import { queryAll, queryOne, run } from '@/lib/db';
+import { recordStatusEvent } from '@/lib/task-lifecycle';
 import { getOpenClawClient } from '@/lib/openclaw/client';
 
 /** How long a gateway_down block may sit before it is left for a human. */
@@ -98,6 +99,12 @@ export async function releaseGatewayDownBlocks(): Promise<GatewayDownReleaseResu
   let released = 0;
   for (const row of rows) {
     try {
+      // U99-RAW-STATUS-WRITER: compound single-row UPDATE (status plus the
+      // block_* / ask / dispatch-eligibility reset in one statement) guarded by
+      // a CAS on status = 'blocked' AND block_reason = 'gateway_down', which
+      // transition()'s single expectedFrom cannot express. Paired with
+      // recordStatusEvent() below (DISP-10 thin variant) so the release still
+      // lands a structured task_events audit row.
       const res = run(
         `UPDATE tasks SET status = 'backlog', block_reason = NULL, block_needs = NULL,
            block_audience = NULL, blocked_on_human = NULL, ask = NULL,
@@ -107,6 +114,10 @@ export async function releaseGatewayDownBlocks(): Promise<GatewayDownReleaseResu
       );
       if ((res?.changes ?? 0) > 0) {
         released++;
+        recordStatusEvent(row.id, 'blocked', 'backlog', {
+          actor: 'gateway-down-release',
+          reason: 'gateway back; blocked card returned to the queue',
+        });
         run(
           `INSERT INTO events (id, type, task_id, message, created_at)
            VALUES (lower(hex(randomblob(16))), 'task_returned', ?, ?, ?)`,
