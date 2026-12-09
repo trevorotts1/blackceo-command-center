@@ -171,10 +171,12 @@ test('[WS22-d] active count equals the registered count after a reconcile on a M
 
   const res = reconcileAgentRoster(DB(), REGISTRY);
 
-  assert.equal(res.total, TOTAL_SEEDED, 'the reconcile never deletes a row');
-  assert.equal(res.active, 4, 'four registered department agents have a row; main has none');
-  assert.equal(res.markedInactive, TOTAL_SEEDED - 4);
-  assert.deepEqual(res.missingRegistered, ['main'], 'the CEO has no CC row and is reported, not invented');
+  assert.equal(res.total, TOTAL_SEEDED + 1, 'the reconcile never deletes a row; it adds the one missing registered agent');
+  assert.equal(res.active, 5, 'the 4 registered department rows plus the CEO row it had to create');
+  assert.equal(res.created, 1, 'the CEO (main) had no row and gets one from the registry');
+  assert.deepEqual(res.missingRegistered, [], 'after the pass every registered agent has a row');
+  assert.equal(res.markedInactive, TOTAL_SEEDED - 4 + 0, 'only the rows no registered agent claims are retired');
+  assert.equal(res.masterRowId, 'main', 'the CEO row carries is_master = 1');
 
   // The registered department agent row is still there and still active.
   for (const ws of seeded) {
@@ -193,11 +195,7 @@ test('[WS22-d] active count equals the registered count after a reconcile on a M
   assert.notEqual(stale.status, 'offline', 'the dispatch-visible status column is not repurposed');
 });
 
-test('[WS22-d] exactly one row carries is_master = 1, and it is the CEO row when it exists', () => {
-  // A box that DOES have a CC row for the CEO.
-  run(
-    `INSERT OR IGNORE INTO agents (id, name, role, is_master, workspace_id) VALUES ('main', 'Main', 'CEO', 0, 'marketing')`,
-  );
+test('[WS22-d] exactly one row carries is_master = 1, and it is the CEO row', () => {
   const res = reconcileAgentRoster(DB(), REGISTRY);
   const masters = DB().prepare('SELECT id FROM agents WHERE is_master = 1').all() as { id: string }[];
   assert.equal(masters.length, 1, 'exactly one master');
@@ -205,10 +203,12 @@ test('[WS22-d] exactly one row carries is_master = 1, and it is the CEO row when
   assert.equal(res.masterRowId, 'main');
 
   // A second reconcile changes nothing (idempotent) and keeps one master.
-  reconcileAgentRoster(DB(), REGISTRY);
+  const second = reconcileAgentRoster(DB(), REGISTRY);
   const again = DB().prepare('SELECT id FROM agents WHERE is_master = 1').all() as { id: string }[];
   assert.equal(again.length, 1);
   assert.equal(again[0].id, 'main');
+  assert.equal(second.created, 0, 'the second run adds no row');
+  assert.equal(second.markedInactive, 0, 'the second run retires nothing new');
 });
 
 test('[WS22-d] a converted fixture has no "Head of" with a small o', () => {
@@ -229,6 +229,9 @@ test('[WS22-d] a converted fixture has no "Head of" with a small o', () => {
 
 test('[WS22-d] GET /api/agents lists active rows only', async () => {
   reconcileAgentRoster(DB(), REGISTRY);
+  // `main` is minted by the reconcile with the default workspace; give it the
+  // marketing workspace so the department-scoped assertion below is exact.
+  run("UPDATE agents SET workspace_id = 'marketing' WHERE id = 'main'");
   const res = await agentsGET(req('/api/agents'));
   assert.equal(res.status, 200);
   const body = (await res.json()) as { agents: Array<{ id: string }> };
@@ -250,9 +253,12 @@ test('[WS22-d] GET /api/agents lists active rows only', async () => {
 
 test('[WS22-d] an empty registry never retires the workforce', () => {
   const before = queryAll<{ n: number }>('SELECT COUNT(*) AS n FROM agents')[0].n;
+  const beforeActive = (DB().prepare('SELECT COUNT(*) AS n FROM agents WHERE is_active = 1').get() as { n: number }).n;
   const res = reconcileAgentRoster(DB(), []);
   assert.equal(res.markedInactive, 0);
-  assert.equal(res.active, before, 'an unreadable registry is not an empty roster');
+  assert.equal(res.created, 0);
+  assert.equal(res.active, beforeActive, 'an unreadable registry is not an empty roster');
+  assert.equal(res.total, before, 'nothing was added or removed');
 });
 
 test('[WS22-d] helpers: exact-id matching only, and the head spelling', () => {

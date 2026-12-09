@@ -33,9 +33,13 @@
  *
  * THE RULE HERE — one active row per registered agent:
  *   A row is ACTIVE when its own id (or its explicit `openclaw_agent_id`) is an id
- *   the runtime registers. Any other row is marked INACTIVE. Never deleted, never
- *   renamed from a client's choice, and never invented for a registered agent with
- *   no row (that is reported in `missingRegistered`).
+ *   the runtime registers. Any other row is marked INACTIVE. Never deleted and
+ *   never renamed from a client's choice.
+ *
+ *   A registered agent with NO row gets one, because otherwise the board cannot
+ *   show it and — on this Mac — the CEO (`main`) has no row to carry
+ *   `is_master = 1` at all. The row is minted from the registry's own id and
+ *   name, so it is a sync of what the runtime runs, not an invention.
  *
  *   `agents.status` cannot carry this marker: its CHECK admits only
  *   ('standby','working','busy','degraded','offline') and 'offline' is a real
@@ -60,7 +64,9 @@ export interface ReconcileResult {
   masterRowId: string | null;
   /** Head rows whose name was brought to the runtime's "Head Of ..." spelling. */
   renamedHeads: number;
-  /** Registered agents this table has NO row for — reported, never invented. */
+  /** Registered agents this table had NO row for, and got one (never a delete). */
+  created: number;
+  /** Registered agents still with no row (the insert failed; see the log). */
   missingRegistered: string[];
   /** Total rows after the pass (deletes: none). */
   total: number;
@@ -128,6 +134,7 @@ export function reconcileAgentRoster(
     reactivated: 0,
     masterRowId: null,
     renamedHeads: 0,
+    created: 0,
     missingRegistered: [],
     total: 0,
     active: 0,
@@ -196,15 +203,6 @@ export function reconcileAgentRoster(
       if (keep && regId) activeRowFor.set(regId, row.id);
     }
 
-    // Exactly one master. Its CC row is whichever row the CEO registry id
-    // resolves to; a box whose CC never made that row reports 0, not a guess.
-    clearMaster.run(now);
-    const masterRow = mainId ? activeRowFor.get(mainId) ?? null : null;
-    if (masterRow) {
-      setMaster.run(now, masterRow);
-      result.masterRowId = masterRow;
-    }
-
     // A head's record carries the runtime's spelling ("Head Of ...", cap O,
     // status row A6). Scoped to a head row or a row that already carries the
     // shipped "Head of" title — a client's own agent name is never touched.
@@ -219,6 +217,51 @@ export function reconcileAgentRoster(
     }
   });
   tx();
+
+  // A registered agent the board has no row for gets one — from the registry's
+  // own id and name. `main` is the case that matters: without its row there is
+  // nothing to carry is_master = 1, which is exactly the Mac's "0 of 414".
+  const insert = db.prepare(`
+    INSERT INTO agents
+      (id, name, role, description, avatar_emoji, status, is_master, workspace_id,
+       specialist_type, created_at, updated_at, is_active)
+    VALUES (?, ?, ?, ?, '🤖', 'standby', 0, ?, 'permanent', ?, ?, 1)
+  `);
+  // The agents.workspace_id FK needs a real workspace: a `dept-<slug>` agent
+  // belongs to its own slug when that row exists, else to whatever this box
+  // calls its default bucket, else to the first workspace there is.
+  const wsExists = db.prepare('SELECT 1 FROM workspaces WHERE id = ?');
+  const fallbackWs =
+    (wsExists.get('default') ? 'default' : null) ??
+    (db.prepare('SELECT id FROM workspaces ORDER BY sort_order ASC, id ASC LIMIT 1').get() as
+      | { id: string }
+      | undefined)?.id ??
+    null;
+  for (const entry of entries) {
+    if (activeRowFor.has(entry.id)) continue;
+    const regId = entry.id;
+    if (!fallbackWs) break; // no workspace to hang a row on; reported below
+    const slug = /^dept-(.+)$/.exec(regId)?.[1] ?? null;
+    const wsId = slug && wsExists.get(slug) ? slug : fallbackWs;
+    const name = canonicalHeadName(registryName(entry) ?? regId);
+    try {
+      insert.run(regId, name, name, `Synced from the OpenClaw registry (${regId}).`, wsId, now, now);
+      result.created++;
+      activeRowFor.set(regId, regId);
+    } catch (err) {
+      console.log(`[roster-reconcile] could not add a row for ${regId}: ${(err as Error).message}`);
+    }
+  }
+
+  // The CEO row may have just been minted; give it its master flag.
+  if (mainId) {
+    const masterRow = activeRowFor.get(mainId) ?? null;
+    if (masterRow) {
+      clearMaster.run(now);
+      setMaster.run(now, masterRow);
+      result.masterRowId = masterRow;
+    }
+  }
 
   result.missingRegistered = [...registered].filter((id) => !activeRowFor.has(id)).sort();
   result.total = count('SELECT COUNT(*) AS n FROM agents');
