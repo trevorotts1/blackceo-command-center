@@ -855,7 +855,7 @@ export interface SOPEmbeddingRow {
   embedding_model: string;
   embedding_dims: number;
   embedded_at: string;
-  /** sha256 of the embed text this vector was made from (migration 190). NULL on pre-190 rows. */
+  /** sha256 of the embed text this vector was made from (migration 191). NULL on pre-191 rows. */
   content_sha?: string | null;
 }
 
@@ -898,6 +898,53 @@ export function countStaleGoogleEmbeddings(): {
     total: totalRow?.cnt ?? 0,
     pinnedModel: GOOGLE_MODEL,
     retiredModel: GOOGLE_RETIRED_MODEL,
+  };
+}
+
+/**
+ * E4 (DEC8 order 6) — every live procedure carries search data.
+ *
+ * `countStaleGoogleEmbeddings` answers only "is any vector on the retired
+ * model?" and is blind to a LIVE procedure with no vector at all: the operator
+ * Mac carried exactly one ("Engineering Service Change") and `--check-stale`
+ * still exited 0 — a false green. This is the coverage question: of the
+ * non-deleted sops, how many have no row in sop_embeddings, and how many carry
+ * a vector on a model other than the active one.
+ */
+export function countLiveSopVectorCoverage(activeModel: string): {
+  liveProcedures: number;
+  missingVector: number;
+  offActiveModel: number;
+} {
+  const db = getDb();
+  const hasSops = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sops'")
+    .get();
+  if (!hasSops) return { liveProcedures: 0, missingVector: 0, offActiveModel: 0 };
+  const live = queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM sops WHERE deleted_at IS NULL', []);
+  const hasEmbeddings = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sop_embeddings'")
+    .get();
+  if (!hasEmbeddings) {
+    const n = live?.cnt ?? 0;
+    return { liveProcedures: n, missingVector: n, offActiveModel: 0 };
+  }
+  const missing = queryOne<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt FROM sops s WHERE s.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM sop_embeddings e WHERE e.sop_id = s.id)`,
+    []
+  );
+  const off = activeModel
+    ? queryOne<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM sops s JOIN sop_embeddings e ON e.sop_id = s.id
+          WHERE s.deleted_at IS NULL AND COALESCE(e.embedding_model, '') != ?`,
+        [activeModel]
+      )
+    : null;
+  return {
+    liveProcedures: live?.cnt ?? 0,
+    missingVector: missing?.cnt ?? 0,
+    offActiveModel: off?.cnt ?? 0,
   };
 }
 

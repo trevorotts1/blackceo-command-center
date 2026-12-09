@@ -11,8 +11,10 @@ export interface TenantRegistration {
   kind: 'self' | 'client'; installationId: string; subjects?: string[];
   issuer?: string; audience?: string;
   /** Exact owner emails allowed via the verified Access JWT `email` claim.
-   *  Checked ONLY against the signed claim, never a header. When absent, any
-   *  email on a valid JWT is accepted and only `subjects` gates identity. */
+   *  Checked ONLY against the signed claim, never a header. When set it always
+   *  applies, on both kinds of box. On a `self` box, when it is absent, any
+   *  signed email on a valid JWT is the identity (one list: Cloudflare's); a
+   *  `client` box instead requires exact membership in `subjects`. */
   allowedEmails?: string[];
   remoteUrl?: string; remoteSecret?: string; remoteApiToken?: string;
 }
@@ -136,30 +138,39 @@ function secret(): string {
  *  `providerLiveness`. Reasons are machine-readable keys, never values, and
  *  nothing here invents an issuer, an audience or a subject.
  *
- *  A `client`-kind registration is intentionally NOT issuable here: issuance is
- *  a self-registration (dedicated) operation, exactly as the operator:api gate
- *  above it already requires. */
+ *  ROW H5 overrides the original refusal on a `self` box: a missing
+ *  registration is reported (`registrationIdentityMissing`) but no longer
+ *  listed as a blocking reason there. A `client`-kind host still refuses:
+ *  issuance is never a self-registration operation for a client, and a client
+ *  host accepting an unlisted identity is BLOCKING. */
 export interface InvitationPrerequisites {
   issuable: boolean;
   reasons: string[];
+  /** True when the host's registry entry carries no Access triple. A SIGNAL,
+   *  never a wall on a `self` box: Trevor's order (row H5) is that a missing
+   *  registration no longer blocks sending the link. Readiness still surfaces
+   *  it as `missing_registry_identity`; issuance proceeds and the link is
+   *  minted, with redemption anchored by the signed enrollment grant. */
+  registrationIdentityMissing: boolean;
 }
 export function invitationPrerequisites(context: { kind: TenantContext['kind']; installationId: string; host: string }): InvitationPrerequisites {
   const reasons: string[] = [];
   if (context.kind !== 'self') reasons.push('dedicated_self_registration');
   if (context.installationId !== process.env.MC_INSTALLATION_ID) reasons.push('installation_id');
-  // The Access triple (issuer + audience + subjects) is an issuance
-  // prerequisite, not merely an edge-login one: readiness and issuance must
-  // answer the SAME question the same way (items 07 + 13), so a host whose
-  // registry cannot verify the owner who opens a link is refused BY NAME here
-  // rather than promised a ticket it will never mint.
+  // ROW H5 (Trevor): the Access triple (issuer + audience + subjects) is no
+  // longer an issuance prerequisite on a `self` box — a box whose registration
+  // is missing still sends its owner the link. It stays a first-class SIGNAL
+  // (readiness warning) and stays a refusal for every other kind of host: a
+  // `client` host accepting an unlisted identity is BLOCKING.
   let registration: TenantRegistration | null = null;
   try {
     registration = tenantRegistration(context.host);
   } catch {
     registration = null;
   }
-  if (!registration?.issuer || !registration?.audience || !registration.subjects?.length) reasons.push('access_identity_unregistered');
-  return { issuable: reasons.length === 0, reasons };
+  const registrationIdentityMissing = !registration?.issuer || !registration?.audience || !registration.subjects?.length;
+  if (registrationIdentityMissing && context.kind !== 'self') reasons.push('access_identity_unregistered');
+  return { issuable: reasons.length === 0, reasons, registrationIdentityMissing };
 }
 
 export function tenantSecretIsFallback(): boolean {
@@ -248,7 +259,13 @@ const jwks = new Map<string, { expires: number; keys: JsonWebKey[] }>();
  *  signature-verified, issuer/audience/expiry/claim-checked RS256 token. */
 export interface VerifiedAccessIdentity { sub: string; email: string | null; }
 async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<VerifiedAccessIdentity | null> {
-  if (!reg.issuer || !reg.audience || !reg.subjects?.length) return null;
+  // H4 (Trevor 2026-12-09): a `client`-owned box (kind 'self') needs ONLY the
+  // issuer and audience to verify an Access token — the ONE email list that
+  // rules is Cloudflare's, checked at its edge. A `client`-kind proxy host
+  // keeps its exact subject list, unchanged; any path where a client box
+  // accepts an unlisted email is BLOCKING.
+  if (!reg.issuer || !reg.audience) return null;
+  if (reg.kind === 'client' && !reg.subjects?.length) return null;
   try {
     const issuer = new URL(reg.issuer);
     if (issuer.protocol !== 'https:') return null;
@@ -262,9 +279,16 @@ async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<
     // before first login, so the email form is what registries actually hold;
     // it matches ONLY the signed `email` claim, exactly (case-insensitive), and
     // is identical whether the owner signed in with Google or a one-time code.
-    const matched = reg.subjects.includes(claims.sub) ? claims.sub as string
-      : signedEmail ? reg.subjects.find(s => s.includes('@') && s.toLowerCase() === signedEmail.toLowerCase()) : undefined;
-    if (!matched) return null;
+    const subjects = reg.subjects ?? [];
+    const matched = subjects.includes(claims.sub) ? claims.sub as string
+      : signedEmail ? subjects.find(s => s.includes('@') && s.toLowerCase() === signedEmail.toLowerCase()) : undefined;
+    // H4: on a client-owned box (kind 'self') a token that passed signature,
+    // issuer, audience, expiry and nbf is accepted and its SIGNED email is the
+    // identity even when the list is empty or does not hold it. When
+    // `allowedEmails` is set it still applies below. A `client` box keeps the
+    // exact-match rule: an unlisted email is refused there, always.
+    const selfIdentity = !matched && reg.kind === 'self' ? signedEmail : null;
+    if (!matched && !selfIdentity) return null;
     // Exact allowed-email allowlist, enforced ONLY on the signed `email` claim.
     // Unsigned headers never participate. When configured, a valid JWT whose
     // signed email is not listed is rejected — identity without authorization.
@@ -298,7 +322,7 @@ async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<
     if (!keyData || keyData.kty !== 'RSA') return null;
     const key = await crypto.subtle.importKey('jwk', keyData, {name: 'RSASSA-PKCS1-v1_5', hash:'SHA-256'}, false, ['verify']);
     if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes(sig), enc.encode(`${headerRaw}.${payloadRaw}`))) return null;
-    return { sub: matched, email: signedEmail };
+    return { sub: (matched ?? selfIdentity)!, email: signedEmail };
   } catch { return null; }
 }
 export async function resolveTenantContext(request: { headers: Headers }): Promise<TenantContext> {
@@ -312,13 +336,13 @@ export async function resolveTenantContext(request: { headers: Headers }): Promi
     subject = (await verifyTenantGrant(cookie, host, 'session'))?.subject || null;
   }
   // Cloudflare Access owner login, cryptographically verified in-process:
-  // RS256/JWKS signature, issuer, audience, expiry/nbf, exact subject and —
-  // when configured — exact signed-email allowlist. The unsigned email/header
-  // values are never trusted; only the claims inside a verified token identify
-  // the owner. No public slug fallback, no fake bearer: boxes without
-  // issuer/audience/subjects configured cannot verify (verifyAccessJwt nulls)
-  // and fall through to the refusal below. Only exact-registered subjects
-  // verify: the Access `sub`, or the owner email matched against the signed claim.
+  // RS256/JWKS signature, issuer, audience, expiry/nbf and — when configured —
+  // exact signed-email allowlist. The unsigned email/header values are never
+  // trusted; only the claims inside a verified token identify the owner. No
+  // public slug fallback, no fake bearer: boxes without issuer/audience
+  // configured cannot verify (verifyAccessJwt nulls) and fall through to the
+  // refusal below. On a `self` box the signed email IS the identity (one email
+  // list, H4); a `client` box still requires an exact registered subject.
   if (!subject) {
     // Item (5): a Cloudflare Bypass policy removes the edge-injected
     // `cf-access-jwt-assertion` header on the matching path, so read the same

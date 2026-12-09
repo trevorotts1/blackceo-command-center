@@ -25,6 +25,7 @@ import type { TenantContext } from '@/lib/auth/tenant-context';
 import { queryAll, queryOne } from '@/lib/db';
 import { isTestEnvironment, resolveOwnerChatId } from '@/lib/notify';
 import { readTelegramInbound, readWebchatInbound, type InboundMessage, type ReadResult } from '@/lib/gateway-inbound';
+import { announceHandledElsewhere } from '@/lib/jobs/trust-engine';
 import {
   answerOwnerQuestion,
   getOwnerQuestion,
@@ -39,6 +40,8 @@ export interface ChatAnswerDeps {
   readWebchat?: (sessionId: string, messageId: string) => ReadResult;
   ownerChatId?: () => string | null;
   now?: () => number;
+  /** Test seam: where the "handled elsewhere" lines go (default: the real fan-out send). */
+  announceSend?: (target: { channel: string; address: string }, message: string) => boolean;
 }
 
 const SKEW_MS = 120_000;
@@ -191,6 +194,13 @@ export async function applyOwnerChatAnswer(
   const text = words.text;
   try {
     const r = await answerOwnerQuestion({ id: q.id, answer: text, source: 'chat', sourceMessageRef: ref });
+    // WS15 item 4: the answer clears the record and tells every OTHER address, once.
+    if (!r.replayed) {
+      try {
+        announceHandledElsewhere(q.id, q.short_code, q.task_id, conversationId,
+          deps.announceSend ? { send: deps.announceSend as never } : {});
+      } catch { /* best-effort; the answer above stands */ }
+    }
     return { status: 200, payload: { success: true, applied: r.applied, replayed: r.replayed, question: publicQuestion(r.row) } };
   } catch (err) {
     if (err instanceof OwnerQuestionError) {

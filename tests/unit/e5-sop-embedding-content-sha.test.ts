@@ -7,7 +7,7 @@
  * written Nov 13 were silently serving procedures edited Dec 7/8.
  *
  * Proves:
- *   e5-t1  migration 190 adds `sop_embeddings.content_sha` and is idempotent
+ *   e5-t1  migration 191 adds `sop_embeddings.content_sha` and is idempotent
  *   e5-t2  computeSOPContentSha is stable and ignores non-embedded fields
  *          (a pure `department` move is never stale; description/keywords/steps are)
  *   e5-t3  --check-stale: a procedure whose description changed after its vector
@@ -36,7 +36,7 @@ import Database from 'better-sqlite3';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'backfill-sop-embeddings.ts');
-const MIGRATION_190 = '190';
+const MIGRATION_191 = '191';
 
 function initSchema(dbPath: string): void {
   const setupFile = path.join(path.dirname(dbPath), 'setup.mjs');
@@ -139,7 +139,7 @@ const OLLAMA_ENV = (url: string) => ({
   GOOGLE_AI_STUDIO_API_KEY: '',
 });
 
-test('e5-t1 migration 190 adds sop_embeddings.content_sha and is idempotent', () => {
+test('e5-t1 migration 191 adds sop_embeddings.content_sha and is idempotent', () => {
   const { dir, dbPath } = makeFixtureDb();
   try {
     const db = new Database(dbPath, { readonly: true });
@@ -153,7 +153,7 @@ test('e5-t1 migration 190 adds sop_embeddings.content_sha and is idempotent', ()
     const cols2 = (again.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);
     const applied = again
       .prepare('SELECT COUNT(*) AS n FROM _migrations WHERE id = ?')
-      .get(MIGRATION_190) as { n: number };
+      .get(MIGRATION_191) as { n: number };
     again.close();
     assert.deepEqual(cols2, cols);
     assert.equal(applied.n, 1);
@@ -224,10 +224,10 @@ test('e5-t4 --check-stale: no sha + not edited after vector = NOT stale; no sha 
   const { dir, dbPath } = makeFixtureDb();
   const db = new Database(dbPath);
   try {
-    // Predates migration 190 but its procedure has not been touched since the vector: provably fresh.
+    // Predates migration 191 but its procedure has not been touched since the vector: provably fresh.
     insertSop(db, { id: 'old-fresh' }, '2026-11-13T10:00:00Z');
     insertVector(db, 'old-fresh', '2026-11-13T10:00:00Z');
-    // Predates migration 190 AND the procedure was edited afterwards: may be behind its text.
+    // Predates migration 191 AND the procedure was edited afterwards: may be behind its text.
     insertSop(db, { id: 'old-stale' }, '2026-12-08T09:00:00Z');
     insertVector(db, 'old-stale', '2026-11-13T10:00:00Z');
     db.close();

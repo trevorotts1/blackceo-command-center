@@ -172,6 +172,47 @@ const DISPATCH_BACKOFF_MAX_SECONDS = Math.max(
   parseInt(process.env.DISPATCH_BACKOFF_MAX_SECONDS || '3600', 10),
 );
 
+// E5 / row G16: a `gateway_down` stop is the one class the client is told
+// "fixes itself" (block-explanations.ts). That promise is only true if the card
+// is actually retried. Pre-fix, the cap branch below cleared
+// `next_dispatch_eligible_at` to NULL, and every advancer gates on
+// `dispatch_attempts < cap` — so a gateway_down card that hit the cap had no
+// next try, no sweep could pick it up, and nobody was told. It was stuck
+// forever under a label that said it would heal.
+//
+// Fix, at the cause: up to GATEWAY_CAP_CYCLES cap-cycles, a gateway_down stop
+// at the cap stamps `next_dispatch_eligible_at` GATEWAY_RETRY_SECONDS ahead and
+// resets `dispatch_attempts` to 0 so the ordinary advancer (intake-advance)
+// claims it. One cycle = one full retry ladder, counted in the events table, so
+// the bound survives restarts without a new column. After the last cycle the
+// stop is permanent and is recorded under `gateway_down_exhausted`, which the
+// explanation table marks `support` — so the chokepoint sends the once-only
+// "our side" notice with Try again and Tell support.
+export const GATEWAY_CAP_CYCLES = Math.max(
+  1,
+  parseInt(process.env.GATEWAY_CAP_CYCLES || '3', 10),
+);
+/** How far ahead a capped gateway_down card is scheduled for its next cycle. */
+export const GATEWAY_RETRY_SECONDS = Math.max(
+  60,
+  parseInt(process.env.GATEWAY_RETRY_SECONDS || '300', 10),
+);
+/** The events type that counts consumed gateway cycles for one card. */
+export const GATEWAY_CYCLE_EVENT_TYPE = 'dispatch_gateway_cycle';
+
+/** How many cap-cycles a card has already consumed. Fails open to "none used". */
+export function gatewayCyclesUsed(taskId: string): number {
+  try {
+    const row = queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND type = ?`,
+      [taskId, GATEWAY_CYCLE_EVENT_TYPE],
+    );
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
 // TRIAD-PARK: a Triad-incomplete card is a DIFFERENT failure class from a
 // gateway outage. A gateway heals itself; a missing SOP/persona/description
 // never does — only a human grooming the card can clear it. So it gets its own,
@@ -310,6 +351,47 @@ export function recordDispatchFailure(
     );
     const nextEligible = new Date(Date.now() + backoffSeconds * 1000).toISOString();
 
+    // E5 / row G16 — a gateway_down cap is a RETRY, not a stop, while cycles
+    // remain. Resetting dispatch_attempts puts the card back inside every
+    // advancer's `dispatch_attempts < cap` filter; the future
+    // next_dispatch_eligible_at keeps it out until the backoff elapses. The
+    // consumed cycle is recorded as an event so the bound survives restarts.
+    if (
+      !opts.hardBlock &&
+      opts.reason === 'gateway_down' &&
+      attempts >= attemptCap &&
+      gatewayCyclesUsed(taskId) < GATEWAY_CAP_CYCLES
+    ) {
+      const retryAt = new Date(Date.now() + GATEWAY_RETRY_SECONDS * 1000).toISOString();
+      run(
+        `UPDATE tasks SET dispatch_attempts = 0, last_dispatch_attempt_at = ?,
+           next_dispatch_eligible_at = ?, updated_at = ?
+         WHERE id = ? AND status NOT IN ('done') AND archived_at IS NULL`,
+        [now, retryAt, now, taskId],
+      );
+      run(
+        `INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        [uuidv4(), GATEWAY_CYCLE_EVENT_TYPE, agentId, taskId,
+          `[${opts.context}] gateway_down cycle ${gatewayCyclesUsed(taskId) + 1}/${GATEWAY_CAP_CYCLES} spent — ` +
+          `card returns to the queue at ${retryAt} (self-healing, nothing sent to the client)`, now],
+      );
+      console.warn(
+        `[${opts.context}] recordDispatchFailure: task ${taskId} gateway_down cap cycle ` +
+        `→ scheduled retry at ${retryAt} (no block, no client notice)`,
+      );
+      return;
+    }
+
+    // The last cycle is spent: this gateway_down stop IS permanent. Record it
+    // under its own reason so the explanation table sends the one "our side"
+    // notice with Try again and Tell support instead of the silent 'itself'
+    // entry the client would otherwise never hear from. Audience moves to
+    // OWNER for the same reason: MOVE-IN-SILENCE keeps a SYSTEM stop on the
+    // operator lane only, and this is the one stop the client CAN act on.
+    if (!opts.hardBlock && opts.reason === 'gateway_down' && gatewayCyclesUsed(taskId) >= GATEWAY_CAP_CYCLES) {
+      opts = { ...opts, reason: 'gateway_down_exhausted', audience: 'OWNER' };
+    }
+
     if (opts.hardBlock || (!opts.holdNotBlock && attempts >= attemptCap)) {
       // Cap reached OR a non-transient hard-block class → BLOCK (visible on the
       // board + reported) immediately. No re-loop, no silent retry ladder.
@@ -387,6 +469,13 @@ export function recordDispatchFailure(
         needs: opts.needs,
         audience: opts.audience,
         retriesExhausted: !opts.hardBlock,
+        // E5 / row G16: the E2 table's owner ("support" / "itself" / "you")
+        // decides WHAT the client is told, and it is keyed on the machine
+        // reason — which this path keeps in `block_reason`, not in `reason`.
+        // Passing it explicitly is what lets an exhausted gateway_down stop
+        // send the one Try again / Tell support notice instead of the generic
+        // sentence, and keeps every other class on its existing words.
+        explanationKey: opts.reason,
         // No machineDetail: this path writes its OWN `task_blocked` events row
         // carrying `blockNote` a few lines above, and a second copy from the
         // chokepoint would double every block announcement on the card.

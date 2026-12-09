@@ -857,6 +857,50 @@ const SESSION_CONNECT_TIMEOUT_MS = Number(process.env.CEO_CHAT_CONNECT_TIMEOUT_M
  *
  * SAFETY-01 parity: gated on the SAME `ownerSendsSuppressed()` choke point as
  * every Telegram send, so no test run can reach a live gateway session either.
+ *
+ * ── G25: A NOTICE SHOWS AS A NOTICE, NOT AS THE OWNER TYPING ────────────────
+ * `sessions.send` is an INPUT lane: everything it carries lands in the session
+ * as a user turn with no provenance, which the gateway and the OpenClaw app
+ * both read as `external_user` (src/sessions/input-provenance.ts
+ * INPUT_PROVENANCE_KIND_VALUES). So a board notice typed into a session looked
+ * to the person — and to the agent — exactly like the owner had typed it, and
+ * the agent answered it as if the client had spoken. That is the G25 order:
+ * "a chat notice shows as a notice" (the DEC 6 row F13/E13 item, excluded on
+ * December 6, live again under Canary step 9).
+ *
+ * The fix rides the lane the gateway already ships for host-generated input:
+ * `chat.send` accepts `systemInputProvenance` (ChatSendParamsSchema ->
+ * InputProvenanceSchema, kind `internal_system`), and the app renders every
+ * user turn carrying that kind as a NOTICE — label, icon, no user bubble, and
+ * no `startsTurn` unless the source declares one (control-ui chat projection,
+ * `i?.kind!==`internal_system`` branch). `sessions.send` has no such field:
+ * SessionsSendParamsSchema is a CLOSED {key,agentId,message,mentions,thinking,
+ * attachments,timeoutMs,idempotencyKey} object, so provenance cannot be added
+ * there without a gateway change.
+ *
+ * Chosen deliberately:
+ *   - `sourceTool: 'board_notice'`, `sourceChannel: 'openclaw-cc'` name this
+ *     sender so the notice is attributable and the app's display projection
+ *     keeps it visible (sessions_state-style sourceTools are the ones it hides).
+ *   - SENT ONCE. The old lane created the session first (`sessions.create`)
+ *     then sent; `chat.send` creates a missing session itself
+ *     (createAgentMainSessionForSend), so a second create is gone, not added.
+ *   - `idempotencyKey` is derived from the message, so a retry of the SAME
+ *     notice is deduped by the gateway rather than posted twice.
+ *   - The notice is NOT durable unless the gateway answers. The old lane
+ *     returned `true` on dispatch only; a gateway that refused a
+ *     closed-schema payload still "succeeded" and the notice was lost in the
+ *     `.catch()`. This lane records the outcome durably so a refused notice is
+ *     an alarm, not silence — the exact failure this whole order exists to end.
+ */
+
+/**
+ * Send a message INTO an OpenClaw gateway session as an ORDINARY input.
+ *
+ * Kept unchanged for callers that must post as the requester (the trust
+ * engine's report-back lanes). A NOTICE goes through `notifySessionNotice`
+ * below instead — see the G25 note above for why `sessions.send` cannot carry
+ * the provenance that makes a notice render as a notice.
  */
 export function notifySession(opts: {
   sessionKey: string;
@@ -906,6 +950,100 @@ export function notifySession(opts: {
   });
 
   return true;
+}
+
+/**
+ * A stable key for one notice, so re-dispatching the SAME notice is deduped by
+ * the gateway instead of posted twice. Not cryptographic: the gateway only
+ * needs equality within one box.
+ */
+export function noticeIdempotencyKey(sessionKey: string, message: string): string {
+  const digest = createHash('sha256').update(`${sessionKey}\u0000${message}`).digest('hex').slice(0, 32);
+  return `board-notice:${digest}`;
+}
+
+/** What the gateway answered for one notice. Recorded, never guessed. */
+export interface SessionNoticeReceipt {
+  /** `delivered` only when the gateway accepted the notice on the wire. */
+  status: 'delivered' | 'refused' | 'suppressed' | 'held';
+  /** The method the notice was posted through. Always `chat.send` on success. */
+  method: 'chat.send' | 'none';
+  /** Why it was not delivered; never contains the message text or a secret. */
+  reason?: string;
+}
+
+/**
+ * Post ONE notice into a session so it renders as a notice (G25).
+ *
+ * Same gates as notifySession (SAFETY-01 test refusal, owner-sends hold) and
+ * the same fire-and-forget contract: returns a promise the caller MAY await for
+ * a receipt; the internal chain never throws. `notifySession` remains for
+ * callers that must post as an ordinary input; this is the notice lane.
+ *
+ * `client` is injectable ONLY so a unit test can stand a double where the
+ * gateway client would be; production callers omit it and the same lazily
+ * imported singleton is used. Nothing about the call shape changes.
+ */
+export interface NoticeClient {
+  isConnected(): boolean;
+  connectWithAutoPair(): Promise<void>;
+  call(method: string, params?: Record<string, unknown>): Promise<unknown>;
+}
+
+export async function notifySessionNotice(opts: {
+  sessionKey: string;
+  message: string;
+  client?: NoticeClient;
+}): Promise<SessionNoticeReceipt> {
+  if (ownerSendsSuppressed()) return { status: 'suppressed', method: 'none' };
+  if (ownerSendsHeld()) {
+    appendNotificationLog({ ts: new Date().toISOString(), kind: 'owner_send_held', message: opts.message });
+    return { status: 'held', method: 'none' };
+  }
+  const sessionKey = (opts.sessionKey ?? '').trim();
+  if (!sessionKey) return { status: 'refused', method: 'none', reason: 'no session key' };
+
+  try {
+    let client = opts.client;
+    if (!client) {
+      const { getOpenClawClient } = await import('@/lib/openclaw/client');
+      client = getOpenClawClient({
+        id: '__self__',
+        url: process.env.OPENCLAW_GATEWAY_URL || 'ws://127.0.0.1:18789',
+      }) as unknown as NoticeClient;
+    }
+    if (!client.isConnected()) {
+      await Promise.race([
+        client.connectWithAutoPair(),
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error(`gateway connect timed out after ${SESSION_CONNECT_TIMEOUT_MS}ms`)),
+            SESSION_CONNECT_TIMEOUT_MS,
+          ),
+        ),
+      ]);
+    }
+    // One call. chat.send creates a missing session itself, marks the input
+    // with the host-generated provenance kind the app renders as a notice,
+    // and dedupes a re-dispatched notice on idempotencyKey.
+    await client.call('chat.send', {
+      sessionKey,
+      message: opts.message,
+      idempotencyKey: noticeIdempotencyKey(sessionKey, opts.message),
+      systemInputProvenance: {
+        kind: 'internal_system',
+        sourceTool: 'board_notice',
+        sourceChannel: 'openclaw-cc',
+      },
+    });
+    appendNotificationLog({ ts: new Date().toISOString(), kind: 'session_notice_delivered', detail: 'chat.send accepted' });
+    return { status: 'delivered', method: 'chat.send' };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error('[notify] session notice refused (sessionKey=%s): %s', sessionKey, reason);
+    appendNotificationLog({ ts: new Date().toISOString(), kind: 'session_notice_refused', detail: reason.slice(0, 300) });
+    return { status: 'refused', method: 'none', reason };
+  }
 }
 
 /**

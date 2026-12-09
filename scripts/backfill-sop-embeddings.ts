@@ -35,7 +35,7 @@
  * USAGE
  *   chmod +x scripts/backfill-sop-embeddings.ts
  *   tsx scripts/backfill-sop-embeddings.ts [--dry-run] [--batch-size=N] [--force]
- *   tsx scripts/backfill-sop-embeddings.ts --check-stale   # count stale rows, exit
+ *   tsx scripts/backfill-sop-embeddings.ts --check-stale   # live-procedure coverage + stale rows, exit 1 if any gap
  *
  *   Or via env override:
  *   DATABASE_PATH=/abs/path/to/db tsx scripts/backfill-sop-embeddings.ts
@@ -52,7 +52,8 @@
  *                      For Google, this controls how many per outer loop iteration;
  *                      the actual API is still 1 call per text.
  *   --force            Re-embed SOPs that already have an embedding (full refresh).
- *   --check-stale      Print count of stale gemini-embedding-001 rows + exit. No embeds.
+ *   --check-stale      Report live procedures with no vector, live vectors off the
+ *                      active model, and stale retired-model rows; exit 1 if any. Embeds nothing.
  *   --batch-delay-ms=N Pause between batches (default: 2000 Google, 1000 otherwise).
  *
  * LOCAL OLLAMA MODE (SOP_EMBEDDING_PROVIDER=ollama)
@@ -169,6 +170,7 @@ async function main(): Promise<void> {
     fetchEmbedding,
     float32ToBuffer,
     countStaleGoogleEmbeddings,
+    countLiveSopVectorCoverage,
     PINNED_GOOGLE_MODEL,
     sopEmbeddingRowKey,
     sopDepartmentGroup,
@@ -178,7 +180,7 @@ async function main(): Promise<void> {
    * ROW E5 — a stored vector is stale when the procedure's CURRENT embed text
    * differs from the text the vector was made from. Two ways that shows up:
    *   'changed'    — content_sha is recorded and differs from today's sha.
-   *   'unrecorded' — no content_sha (row predates migration 190) AND the
+   *   'unrecorded' — no content_sha (row predates migration 191) AND the
    *                  procedure was updated AFTER the vector was made, so the
    *                  vector may be behind its text. Treated as stale, never
    *                  guessed fresh.
@@ -233,14 +235,26 @@ async function main(): Promise<void> {
     }
     const contentStale = contentChanged + contentUnrecorded;
 
+
+    const { liveProcedures, missingVector, offActiveModel } = countLiveSopVectorCoverage(activeModel);
     console.log('[backfill-sop-embeddings] --check-stale report:');
+    console.log(`  Live procedures (non-deleted): ${liveProcedures}`);
+    console.log(`  Live procedures with no vector: ${missingVector}`);
+    console.log(`  Active model               : ${activeModel || '(none configured)'}`);
+    console.log(`  Live vectors off active model: ${offActiveModel}`);
     console.log(`  Total SOP embeddings in DB : ${total}`);
     console.log(`  Stale rows (${retiredModel}): ${stale}`);
     console.log(`  Pinned model (target)      : ${pinnedModel}`);
     console.log(`  Stale rows (procedure text changed after its vector): ${contentChanged}`);
     console.log(`  Stale rows (no recorded text hash, procedure edited after its vector): ${contentUnrecorded}`);
-    if (stale > 0 || contentStale > 0) {
+    if (missingVector > 0 || offActiveModel > 0 || stale > 0 || contentStale > 0) {
       console.log('');
+      if (missingVector > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${missingVector} live procedure(s) have NO search data (no vector).`);
+      }
+      if (offActiveModel > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${offActiveModel} live vector(s) are on a model other than ${activeModel || '(active)'}.`);
+      }
       if (stale > 0) {
         console.log(`  ⚠️  ACTION REQUIRED: ${stale} row(s) must be re-embedded with ${pinnedModel}`);
       }
@@ -250,7 +264,7 @@ async function main(): Promise<void> {
       console.log(`  Run: SOP_EMBEDDING_PROVIDER=google GOOGLE_API_KEY=<key> tsx scripts/backfill-sop-embeddings.ts`);
       process.exit(1); // non-zero so CI / health checks can detect this state
     } else {
-      console.log('  ✓ No stale embeddings detected. Every vector matches its procedure text and the pinned model.');
+      console.log('  ✓ Every live procedure has search data on the active model and matches its procedure text.');
       process.exit(0);
     }
   }
@@ -348,7 +362,7 @@ async function main(): Promise<void> {
   // ----- discover work -----
   const allSOPs = queryAll<SOP>('SELECT * FROM sops WHERE deleted_at IS NULL', []);
 
-  // ROW E5 — first run after migration 190 records content_sha on every row that
+  // ROW E5 — first run after migration 191 records content_sha on every row that
   // is provably fresh (same model, procedure NOT updated since its vector), so
   // the next run can tell a genuine text change from "predates the column".
   // Nothing is re-embedded here: rows on another model, or whose procedure moved

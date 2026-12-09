@@ -37,11 +37,15 @@ export default function InterviewBypassBanner() {
       <span>{placeholder ? "You're running on a standard company setup. Finish your AI Workforce Interview to make it yours." : 'Your AI Workforce Interview is not yet complete.'}</span>
       <button type="button" onClick={() => router.push('/interview')}
         style={{ background:'rgba(0,0,0,0.12)',border:'none',borderRadius:'6px',
-          padding:'0.25rem 0.6rem',cursor:'pointer',fontWeight:600,fontSize:'inherit',color:'inherit' }}>
+          /* K4 (DEC8): measured 29.75px tall on the desktop project. */
+          display:'inline-flex',alignItems:'center',minHeight:'2.75rem',
+          padding:'0.25rem 0.75rem',cursor:'pointer',fontWeight:600,fontSize:'inherit',color:'inherit' }}>
         Finish it now
       </button>
       <button type="button" onClick={() => setVisible(false)} aria-label="Dismiss"
         style={{ background:'none',border:'none',borderRadius:'4px',padding:'0.15rem',
+          /* K4 (DEC8): a 21x21 close target was below the 44px phone tap minimum. */
+          display:'grid',placeItems:'center',minWidth:'2.75rem',minHeight:'2.75rem',
           cursor:'pointer',color:'inherit',marginLeft:'0.25rem' }}>
         <X className="h-4 w-4" aria-hidden />
       </button>
