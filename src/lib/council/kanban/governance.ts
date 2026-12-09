@@ -23,6 +23,7 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { isKnownPersonaId } from '@/lib/persona-library';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 
 export const COUNCIL_DELIBERATION_SOP_SLUG = 'council-deliberation';
 export const COUNCIL_DELIBERATION_SOP_NAME = 'Council deliberation';
@@ -114,9 +115,14 @@ export function ensureCouncilDeliberationSop(
     return { sop_id: existing.id, slug: COUNCIL_DELIBERATION_SOP_SLUG, created: false };
   }
   const id = randomUUID();
+  // WS6: a department-less SOP (council governance is process, not a craft):
+  // the helper writes NULL department/specialty and the `custom` home,
+  // consistently with every other writer, so this row never disagrees with the
+  // post-move shape (box check P2: zero rows with an empty home_department).
+  const dept = sopDepartmentFields(null);
   db.prepare(
-    `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, success_criteria, persona_hints, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, success_criteria, persona_hints, created_at, updated_at, department_original, specialty, home_department)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     COUNCIL_DELIBERATION_SOP_NAME,
@@ -129,6 +135,9 @@ export function ensureCouncilDeliberationSop(
     JSON.stringify([COUNCIL_CHAIR_GOVERNANCE_PERSONA_ID]),
     now,
     now,
+    dept.department_original,
+    dept.specialty,
+    dept.home_department,
   );
   return { sop_id: id, slug: COUNCIL_DELIBERATION_SOP_SLUG, created: true };
 }

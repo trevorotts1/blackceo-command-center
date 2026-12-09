@@ -32,6 +32,11 @@ interface Sop {
   description?: string | null;
   version: number;
   department?: string | null;
+  /** WS6 — the craft identity; shown under the department. */
+  specialty?: string | null;
+  /** WS6 — the one-of-eleven home, 'general', or 'custom'. */
+  home_department?: string | null;
+  department_original?: string | null;
   role?: string | null;
   source?: string | null;
   task_keywords?: string | null;
@@ -151,9 +156,15 @@ export default function SopDetailPage() {
             <div className="mt-1 text-xs text-zinc-500">
               Home department:{' '}
               <span className="font-mono text-zinc-300">
-                {homeDepartmentLabel(sop.department)}
+                {homeDepartmentLabel(sop.home_department ?? sop.department)}
               </span>
             </div>
+            {sop.specialty && (
+              <div className="mt-1 text-xs text-zinc-500">
+                Specialty:{' '}
+                <span className="font-mono text-zinc-300">{sop.specialty}</span>
+              </div>
+            )}
             {sop.description && (
               <p className="mt-3 text-sm leading-relaxed text-zinc-300">{sop.description}</p>
             )}

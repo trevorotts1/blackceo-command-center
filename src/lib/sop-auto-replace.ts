@@ -22,6 +22,7 @@ import fs from 'fs';
 import path from 'path';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import { parseAndValidateSteps, type SOP, type SOPStep } from '@/lib/sops';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 import { researchForSop, NO_RESEARCH_SOURCE_LINE, type ResearchResultItem } from '@/lib/research/sop-research';
 import { geminiGenerate } from '@/lib/gemini';
 import { assertNoFixtureDerivedServerWrite } from '@/lib/fixture-guard';
@@ -79,7 +80,9 @@ export function readSoulAndUser(): { soul: string; user: string } {
 
 export function buildResearchQueryForSOP(sop: SOP): string {
   const year = new Date().getFullYear();
-  const dept = sop.department || '';
+  // WS6: research the CRAFT ("presentations"), not the home ("creative-media") —
+  // `department` is the home after migration 188, `specialty` is the craft.
+  const dept = sop.specialty || sop.department || '';
   return `${dept} ${sop.name} best practices ${year}`.trim();
 }
 
@@ -615,23 +618,29 @@ export function approveAutoResearchProposal(input: ApproveAutoResearchInput): Ap
   const newVersion = (v1?.version ?? 1) + 1;
 
   const result = transaction(() => {
+    // WS6: one helper resolves the four department columns.
+    const dept = sopDepartmentFields(finalDept ?? null);
     run(
       `INSERT INTO sops
          (id, name, slug, description, version, department, task_keywords,
-          steps, success_criteria, persona_hints, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          steps, success_criteria, persona_hints, created_at, updated_at,
+          department_original, specialty, home_department)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
       [
         sopId,
         finalName,
         finalSlug,
         finalDescription,
         newVersion,
-        finalDept,
+        dept.department,
         finalKeywords,
         finalSteps,
         finalSuccess,
         now,
         now,
+        dept.department_original,
+        dept.specialty,
+        dept.home_department,
       ]
     );
 

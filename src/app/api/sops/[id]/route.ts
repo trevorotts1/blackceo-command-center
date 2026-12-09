@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { queryOne, run } from '@/lib/db';
 import { parseAndValidateSteps, type SOP } from '@/lib/sops';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 import { enqueueAutoReplace, countImpactedTasks } from '@/lib/sop-auto-replace';
 import { storeEmbeddingForSOP } from '@/lib/sop-embeddings';
 
@@ -70,8 +71,17 @@ export async function PATCH(
       values.push(body.description);
     }
     if (body.department !== undefined) {
+      // WS6: a department edit re-derives the whole family, so a PATCH can never
+      // leave `department` (the home) disagreeing with `specialty` (the craft).
+      const dept = sopDepartmentFields(typeof body.department === 'string' ? body.department : null);
       updates.push('department = ?');
-      values.push(body.department);
+      values.push(dept.department);
+      updates.push('department_original = ?');
+      values.push(dept.department_original);
+      updates.push('specialty = ?');
+      values.push(dept.specialty);
+      updates.push('home_department = ?');
+      values.push(dept.home_department);
     }
     if (body.task_keywords !== undefined) {
       updates.push('task_keywords = ?');

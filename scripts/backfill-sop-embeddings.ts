@@ -311,7 +311,7 @@ async function main(): Promise<void> {
     for (const sop of toEmbed) {
       const text = buildSOPEmbedText(sop);
       console.log(
-        `  [dry] ${sopEmbeddingRowKey(sop)} | ${sop.name} | ${sopDepartmentGroup(sop.department)} | ~${text.length} chars`
+        `  [dry] ${sopEmbeddingRowKey(sop)} | ${sop.name} | ${sopDepartmentGroup(sop.specialty ?? sop.department)} | ~${text.length} chars`
       );
     }
     process.exit(0);

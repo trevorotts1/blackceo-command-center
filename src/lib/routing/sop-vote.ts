@@ -14,7 +14,10 @@
  * never touches Ollama; a local box never touches Google/OpenAI).
  *
  * SOP department values are free text: `Presentations`, `Sales`, `billing`,
- * `legal-compliance`. They are mapped to router department ids through
+ * `legal-compliance`. Since migration 188 the craft identity lives in
+ * `specialty` (the home department lives in `department`), so BOTH reads below
+ * select `specialty`, falling back to `department` for a row a not-yet-upgraded
+ * writer inserted. They are mapped to router department ids through
  * canonicalDeptSlug on BOTH sides, then matched against the company's own
  * catalog, so a SOP whose department the client does not have never votes.
  *
@@ -100,7 +103,7 @@ function loadIndex(table: string, model: string, dims: number): IndexCache | nul
     const hit = _indexes.get(table);
     if (hit?.key === key) return hit;
     const rows = queryAll<IndexRow>(
-      `SELECT s.department AS department, s.name AS name, e.embedding AS embedding FROM ${table} e JOIN sops s ON s.id = e.sop_id
+      `SELECT COALESCE(s.specialty, s.department) AS department, s.name AS name, e.embedding AS embedding FROM ${table} e JOIN sops s ON s.id = e.sop_id
         WHERE s.deleted_at IS NULL AND e.embedding IS NOT NULL AND e.embedding_model = ? AND e.embedding_dims = ?`,
       [model, dims],
     );
@@ -235,7 +238,7 @@ export function sopProfileKeywords(): Map<string, string[]> {
     const key = `${f.n}|${f.last}`;
     if (_profiles?.key === key) return _profiles.byDept;
     const rows = queryAll<{ department: string | null; name: string; task_keywords: string | null }>(
-      'SELECT department, name, task_keywords FROM sops WHERE deleted_at IS NULL', [],
+      'SELECT COALESCE(specialty, department) AS department, name, task_keywords FROM sops WHERE deleted_at IS NULL', [],
     );
     const perDept = new Map<string, Map<string, number>>();
     for (const r of rows) {
