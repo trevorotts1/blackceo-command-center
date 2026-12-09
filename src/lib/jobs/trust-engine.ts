@@ -1681,11 +1681,6 @@ export function announceHandledElsewhere(
   return sent;
 }
 
-/** The registered owner chat, or "" when none resolves. Never throws. */
-export function ownerAddress(): string {
-  try { return resolveOwnerChatId() ?? ''; } catch { return ''; }
-}
-
 /**
  * Send every open item's four-part message once to every channel its client has.
  * Never throws; a channel whose send is refused keeps its claim released so the
