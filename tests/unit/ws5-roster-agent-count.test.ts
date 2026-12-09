@@ -49,6 +49,8 @@ type RouteModule = typeof import('../../src/app/api/departments/route');
 let db: ReturnType<DbModule['getDb']>;
 let closeDb: DbModule['closeDb'];
 let GET: RouteModule['GET'];
+/** agents-table rows BEFORE this fixture seeds any (migrations seed their own): the delta basis. */
+let baselineAgentRows = 0;
 
 const NOW = '2026-12-08T12:00:00.000Z';
 
@@ -56,6 +58,11 @@ test.before(async () => {
   const dbMod = (await import('../../src/lib/db')) as DbModule;
   closeDb = dbMod.closeDb;
   db = dbMod.getDb();
+
+  // Absolute row counts are coupled to the migrations' own baseline seeds
+  // (cc-agent-count-dedupe-scope.test.ts's delta pattern): the fix's proof
+  // measures the CHANGE its fixture makes, never the unrelated baseline.
+  baselineAgentRows = (db.prepare('SELECT COUNT(*) AS n FROM agents').get() as { n: number }).n;
 
   db.prepare(
     `INSERT OR IGNORE INTO companies (id, name, slug, config, created_at, updated_at)
@@ -106,7 +113,7 @@ test('[WS5] /api/departments declares the CONFIGURED roster count, not the agent
   const body = await readBody();
   assert.equal(body.roster_agent_count, 3, 'the roster the box is configured with (openclaw.json)');
   const agentRows = (db.prepare('SELECT COUNT(*) AS n FROM agents').get() as { n: number }).n;
-  assert.equal(agentRows, 6, 'the seeded specialists still sit in the agents table');
+  assert.equal(agentRows - baselineAgentRows, 6, 'the seeded specialists sit in the agents table on TOP of the baseline');
   assert.notEqual(body.roster_agent_count, agentRows, 'the declared count is never the raw row count');
 });
 
