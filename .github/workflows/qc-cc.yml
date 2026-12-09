@@ -1036,6 +1036,9 @@ jobs:
           browsers: chromium
         timeout-minutes: 20
 
+      - name: Warm-list regression lock (every board-render route is pre-compiled)
+        run: node --import tsx --test tests/unit/create-task-warm-list-covers-board.test.ts
+
       - name: Run create-task e2e (untouched picker + chosen specialty)
         run: npm run test:e2e:create-task
         timeout-minutes: 20
