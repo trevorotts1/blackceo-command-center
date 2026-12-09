@@ -46,7 +46,7 @@ describe('plainError()', () => {
   });
 
   it('never reads the failed response text', () => {
-    const text = plainError({ error: MACHINE, message: MACHINE }, 'SOP-ADD');
+    const text = plainError({ error: MACHINE, message: MACHINE }, 'PROCEDURE-ADD');
     expect(text).not.toContain('dead.tsx');
   });
 });
