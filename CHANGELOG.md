@@ -1,3 +1,15 @@
+## [v8.0.22] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.21
+
+- Merge pull request #1003 from trevorotts1/batch/blackceo-command-center/20261209-173127-n2
+
+## [v8.0.21] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.20
+
+- Merge pull request #1002 from trevorotts1/batch/blackceo-command-center/20261209-142756-n1
+
+## [v8.0.20] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.19
+
+- Merge pull request #991 from trevorotts1/batch/blackceo-command-center/20261209-122602-n2
+
 ## [v8.0.19] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.18
 
 - Merge pull request #976 from trevorotts1/batch/blackceo-command-center/20261209-113234-n1
@@ -14,6 +26,12 @@
 
 - Merge pull request #966 from trevorotts1/batch/blackceo-command-center/20261209-063949-n1
 
+## [Unreleased] - 2026-12-09 - DEC8 ROW Q12 (Hostinger -> Contabo move)
+
+- Q12: the fleet gate's live Contabo leg reads BOTH servers (contabo-host and contabo-host-2). Before, a box living on Server 2 was invisible to the leg that exists to catch dropped boxes.
+- Q12: a VPS-class roster row with no route is now reported. No route in either the roster or box-registry.json is a FAIL (nothing can reach the box); roster/registry disagreement is a WARN, so real drift is visible without blocking every fleet op.
+- Q12: the reconcile report names a non-zero hostinger count, so a pre-move provider label left in the roster is stated plainly instead of passing as contabo=9.
+
 ## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
 
 - WS18: an unconverted box never shows the one-time naming line; a converted one shows it once.
@@ -21,6 +39,10 @@
 - WS18: every interview goal key feeds the recommendations step.
 - WS18: every owner channel the box records gets one copy.
 - WS18: the overview reads the exact event type the job writes, so the report card can appear.
+
+## [Unreleased] - 2026-12-09 - ROW E4 (Command Center)
+
+- E4: `backfill-sop-embeddings.ts --check-stale` reports live-procedure coverage — live procedures with no vector, live vectors off the active model, and retired-model rows — and exits 1 if any is non-zero. It counted retired-model rows alone, so a box with a live procedure missing its vector ("Engineering Service Change" on the operator Mac) still exited 0: a false green. Embeds nothing, needs no key.
 
 ## [v8.0.15] - 2026-12-08 - Auto-tagged: shipped changes merged since v8.0.14
 

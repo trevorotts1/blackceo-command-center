@@ -35,7 +35,7 @@
  * USAGE
  *   chmod +x scripts/backfill-sop-embeddings.ts
  *   tsx scripts/backfill-sop-embeddings.ts [--dry-run] [--batch-size=N] [--force]
- *   tsx scripts/backfill-sop-embeddings.ts --check-stale   # count stale rows, exit
+ *   tsx scripts/backfill-sop-embeddings.ts --check-stale   # live-procedure coverage + stale rows, exit 1 if any gap
  *
  *   Or via env override:
  *   DATABASE_PATH=/abs/path/to/db tsx scripts/backfill-sop-embeddings.ts
@@ -52,7 +52,8 @@
  *                      For Google, this controls how many per outer loop iteration;
  *                      the actual API is still 1 call per text.
  *   --force            Re-embed SOPs that already have an embedding (full refresh).
- *   --check-stale      Print count of stale gemini-embedding-001 rows + exit. No embeds.
+ *   --check-stale      Report live procedures with no vector, live vectors off the
+ *                      active model, and stale retired-model rows; exit 1 if any. Embeds nothing.
  *   --batch-delay-ms=N Pause between batches (default: 2000 Google, 1000 otherwise).
  *
  * LOCAL OLLAMA MODE (SOP_EMBEDDING_PROVIDER=ollama)
@@ -170,6 +171,7 @@ async function main(): Promise<void> {
     countStaleGoogleEmbeddings,
     checkSOPEmbeddingStaleness,
     sopEmbedTextSha,
+    countLiveSopVectorCoverage,
     PINNED_GOOGLE_MODEL,
     sopEmbeddingRowKey,
     sopDepartmentGroup,
@@ -195,9 +197,14 @@ async function main(): Promise<void> {
     console.log(`  Unstamped, provably unchanged       : ${s.unverifiedSafe} (stampable, no re-embed)`);
     console.log(`  Rows that need an embed             : ${s.needsEmbed}`);
     console.log(`  Retired-model rows (${staleGoogle.retiredModel}): ${staleGoogle.stale} of ${staleGoogle.total}`);
-    if (s.needsEmbed > 0 || staleGoogle.stale > 0) {
+    // E4 (DEC8 order 6) coverage view from main: live procedures vs vectors on the active model.
+    const cov = countLiveSopVectorCoverage(s.activeModel || '');
+    console.log(`  Live procedures (non-deleted)       : ${cov.liveProcedures}`);
+    console.log(`  Live procedures with no vector      : ${cov.missingVector}`);
+    console.log(`  Live vectors off active model       : ${cov.offActiveModel}`);
+    if (s.needsEmbed > 0 || staleGoogle.stale > 0 || cov.missingVector > 0 || cov.offActiveModel > 0) {
       console.log('');
-      console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale)} row(s) must be re-embedded.`);
+      console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale, cov.missingVector, cov.offActiveModel)} row(s) must be re-embedded.`);
       console.log('  Run: tsx scripts/backfill-sop-embeddings.ts   (a normal run re-embeds exactly these rows)');
       process.exit(1); // non-zero so CI / health checks can detect this state
     }
