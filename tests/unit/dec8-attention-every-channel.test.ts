@@ -79,11 +79,11 @@ function openQuestion(taskId: string, kind: 'audience' | 'owner_block' | 'campai
 
 /**
  * The plain-words rules this walk enforces: the spec's own list (sentences of
- * 15 words or fewer, grade 6 or lower, no reason code / file path / command,
- * ends with the exact reply or tap). It reuses the shipped reader
- * (readingGrade) but NOT checkPlainMessage as a whole: that function also
- * demands a trailing "Code:" line, while the spec says the message ENDS with
- * the reply. The code is still required, just above the reply line.
+ * 15 words or fewer, grade 6 or lower, no reason code / file path / command)
+ * plus the line rule every real send actually ships:
+ *   - a fan-out message ends with the checker's "Code: <code>" line and the
+ *     action line above it (plain-message.ts checkPlainMessage, WS22-f on main);
+ *   - a short "handled elsewhere" line ends on "Nothing for you to do.".
  */
 function assertPlain(message: string, label: string, code: string): void {
   assert.ok(pm.readingGrade(message) <= 6, `${label}: grade above 6 (${pm.readingGrade(message)})`);
@@ -92,16 +92,17 @@ function assertPlain(message: string, label: string, code: string): void {
     const words = sentence.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
     assert.ok(words.length <= 15, `${label}: sentence over 15 words: "${sentence}"`);
   }
-  // Ends with the exact reply or tap, or "Nothing for you to do." Both shipped
-  // checkers accept exactly: a line starting "Best next step:", a line starting
-  // "Or:", or the literal "Nothing for you to do." -- on the LAST non-blank line.
-  // origin/main's shipped checker (checkPlainMessage) puts a final "Code:" line
-  // after the reply, so the reply is the last line once that code line is set aside.
+  // Two shapes reach a client here, and each must end in something the client
+  // can act on: a fan-out message ends with the checker's "Code: <code>" line and
+  // the action above it (what every real send is gated on after WS22-f); a
+  // "handled elsewhere" line is short and ends on "Nothing for you to do.".
   const lines = message.split('\n').map((l) => l.trim()).filter(Boolean);
-  if (/^Code: \S+$/.test(lines[lines.length - 1] ?? '')) lines.pop();
-  const last = lines[lines.length - 1];
-  assert.match(last, /^(?:Best next step:|Or:|Nothing for you to do\.)/,
-    `${label}: last line is not a reply, a tap or "Nothing for you to do.": ${JSON.stringify(last)}`);
+  const last = lines[lines.length - 1] ?? '';
+  const above = lines[lines.length - 2] ?? '';
+  const fanoutShape = /^Code: \S+$/.test(last) && /^(?:Best next step:|Or:|Nothing for you to do\.)/.test(above);
+  const handledShape = /^(?:Best next step:|Or:|Nothing for you to do\.)/.test(last);
+  assert.ok(fanoutShape || handledShape,
+    `${label}: does not end with an action (fan-out Code line or Nothing for you to do.): ${JSON.stringify(last)}`);
   assert.doesNotMatch(message, /https?:\/\/|[A-Za-z]:\\|\/Users\/|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/,
     `${label}: carries a link, path or reason code`);
 }

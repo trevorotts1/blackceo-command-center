@@ -138,10 +138,17 @@ interface AgentRow {
  */
 export function listPerformanceEligibleAgents(): AgentSummary[] {
   const db = getDb();
+  // WS22-d/F6: the /agents board reads the table directly, so it must honour the
+  // same active-only rule as GET /api/agents — otherwise a retired seed row
+  // (a workspace trio, a stale hex head) still shows as a real agent.
+  const hasIsActive = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).some(
+    (c) => c.name === 'is_active',
+  );
   const rows = db
     .prepare(
       `SELECT id, name, role, role_type, avatar_emoji, status
          FROM agents
+        ${hasIsActive ? 'WHERE is_active = 1' : ''}
         ORDER BY name ASC`,
     )
     .all() as AgentRow[];

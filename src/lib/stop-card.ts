@@ -117,6 +117,15 @@ export interface StopCardParams {
    */
   machineDetail?: string;
   /**
+   * The machine reason the CALLER's block was classified under, when `reason`
+   * is already plain English. `recordDispatchFailure` passes a plain sentence
+   * as `reason` (it IS the notification text) and keeps the code in
+   * `block_reason`; without this, the E2 table can never choose the right
+   * words — every dispatch stop would fall through to the generic notice.
+   * Used for the explanation ONLY. Never sent to the client.
+   */
+  explanationKey?: string;
+  /**
    * `false` when the CALLER has already landed the status flip and its own
    * block_* columns (a compound raw writer whose CAS `transition()` cannot
    * express — `recordDispatchFailure`, the stuck sweep's fallback). The
@@ -329,7 +338,7 @@ export async function stopCardPermanently(p: StopCardParams): Promise<StopCardRe
     return { blocked: true, notified: false, delivery: 'already-claimed' };
   }
 
-  const explained = explainBlock(p.reason);
+  const explained = explainBlock(p.explanationKey ?? p.reason);
   const supportOwned = explained?.who === 'support';
   const message = supportOwned
     ? buildPlainMessage({

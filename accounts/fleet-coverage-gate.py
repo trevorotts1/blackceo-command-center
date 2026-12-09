@@ -637,6 +637,32 @@ def reconcile(boxes, check_contabo, check_cloudflare=False, check_ghl=False,
             problems.append(("MISSING_FROM_HEARTBEAT", box_id,
                              f"{client} ({provider}) — '{pm}' not in probe-fleet.sh ROSTER"))
 
+        # 2a) VPS-class boxes must carry a route. A box with no ssh_target in the
+        #     canonical roster here AND no route in box-registry.json is reachable
+        #     by nothing — that is this gate's silent-skip class and it FAILS.
+        #     A roster row that disagrees with the registry (registry has the
+        #     route, roster does not) is real drift but the box is still
+        #     reachable, so it WARNS: a drift-only FAIL would block every fleet
+        #     op until someone hand-edits the private roster. Mac boxes route by
+        #     ~/.ssh/config alias (the box id), so they are exempt. The
+        #     "contabo - ..." placeholder the migration patches write is NOT a
+        #     route.
+        if provider in ("contabo", "hostinger", "vps"):
+            tgt = str(meta.get("ssh_target") or "").strip()
+            if not tgt or tgt.startswith("contabo - "):
+                reg_meta = reg.get("boxes", {}).get(rid, {}) if os.path.isfile(BOX_REGISTRY) else {}
+                reg_route = (str(reg_meta.get("ssh_target") or "").strip()
+                             or str(reg_meta.get("container") or "").strip())
+                if reg_route:
+                    warnings.append(("ROSTER_BOX_ROUTE_MISSING", box_id,
+                                     f"{client} ({provider}) — no ssh_target in fleet-roster.json "
+                                     f"(box-registry.json has '{reg_route}'): the two copies disagree; "
+                                     f"ops that read the roster see an unrouted box"))
+                else:
+                    problems.append(("ROSTER_BOX_UNROUTABLE", box_id,
+                                     f"{client} ({provider}) — no ssh_target in fleet-roster.json and "
+                                     f"no route in box-registry.json: nothing can reach this box"))
+
     # 2b) CF Access token mapping (private CF-token map) — every roster
     #     mac-tunnel box must resolve to a token or probe-fleet.sh fail-closes
     #     it as DOWN. This is the structural fix for the token-borrowing
@@ -649,29 +675,40 @@ def reconcile(boxes, check_contabo, check_cloudflare=False, check_ghl=False,
 
     # 3) LIVE Contabo enumeration — catches a container provisioned on the host
     #    but never added to the roster (the exact dropped-client failure).
+    #    BOTH Contabo servers are enumerated. Before this, only "contabo-host"
+    #    (Server 1) was read, so every box living on contabo-host-2 — 5 roster
+    #    boxes on the live roster — could never be seen by the leg that exists
+    #    to catch dropped boxes.
     if check_contabo:
         contabo_aliases = set()
         for box_id, meta in boxes.items():
             if meta.get("provider") == "contabo":
                 contabo_aliases |= alias_set(box_id, meta)
-        try:
-            out = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-                 "contabo-host", "docker ps --format '{{.Names}}'"],
-                capture_output=True, text=True, timeout=45)
-            if out.returncode != 0:
-                problems.append(("CONTABO_UNREACHABLE", "contabo-host",
-                                 (out.stderr or out.stdout).strip()[:120]
-                                 or "ssh failed — cannot verify live Contabo set"))
-            else:
-                live = [n.strip() for n in out.stdout.splitlines()
-                        if n.strip().startswith("oc-")]
-                for name in live:
-                    if name.lower() not in contabo_aliases:
-                        problems.append(("CONTABO_LIVE_NOT_IN_ROSTER", name,
-                                         "live oc-* container on contabo-host is NOT in fleet-roster.json — add it"))
-        except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-            problems.append(("CONTABO_PROBE_ERROR", "contabo-host", str(e)[:120]))
+        hosts = ["contabo-host", "contabo-host-2"]
+        for meta in boxes.values():
+            tgt = str(meta.get("ssh_target") or "").strip()
+            if meta.get("provider") == "contabo" and tgt and not tgt.startswith("contabo - ") \
+                    and tgt not in hosts:
+                hosts.append(tgt)
+        for host in hosts:
+            try:
+                out = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+                     host, "docker ps --format '{{.Names}}'"],
+                    capture_output=True, text=True, timeout=45)
+                if out.returncode != 0:
+                    problems.append(("CONTABO_UNREACHABLE", host,
+                                     (out.stderr or out.stdout).strip()[:120]
+                                     or "ssh failed — cannot verify live Contabo set"))
+                else:
+                    live = [n.strip() for n in out.stdout.splitlines()
+                            if n.strip().startswith("oc-")]
+                    for name in live:
+                        if name.lower() not in contabo_aliases:
+                            problems.append(("CONTABO_LIVE_NOT_IN_ROSTER", name,
+                                             f"live oc-* container on {host} is NOT in fleet-roster.json — add it"))
+            except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+                problems.append(("CONTABO_PROBE_ERROR", host, str(e)[:120]))
 
     # 4) LIVE client-universe reconcile — the roster vs the ACTUAL infrastructure
     #    that exists (Cloudflare tunnels + GHL locations). Catches a client with
@@ -710,6 +747,10 @@ def reconcile(boxes, check_contabo, check_cloudflare=False, check_ghl=False,
           f"(hostinger={counts['hostinger']} contabo={counts['contabo']} "
           f"mac={counts['mac']} operator={counts['operator']}) | legs: {'+'.join(legs)} ===")
 
+    for prov in ("hostinger", "contabo", "mac", "operator"):
+        if prov == "hostinger" and counts["hostinger"]:
+            print(f"  [NOTE:providers] hostinger={counts['hostinger']} — every VPS box must be a Contabo box; "
+                  f"a non-zero count means the roster still carries a pre-move label")
     for leg, reason in skipped:
         print(f"  [SKIP:{leg}] {reason}")
     if warnings:
