@@ -56,15 +56,15 @@ jobs:
   pin-parity:
     if: ${{ !startsWith(github.head_ref, 'batch/') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     name: pin parity (checker tests always; the cross-repo verdict on main and daily)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout trevorotts1/blackceo-command-center (the generated copy)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@v4
         with:
           path: cc-checkout
 
       - name: Checkout openclaw-onboarding (the canonical source and pin)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@v4
         with:
           repository: trevorotts1/openclaw-onboarding
           ref: main
@@ -80,7 +80,7 @@ jobs:
         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Checkout trevorotts1/999-setup (the vendored copy)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@v4
         with:
           repository: trevorotts1/999-setup
           ref: main
