@@ -707,12 +707,14 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
                 <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                   {group.label}
                 </div>
-                <div
-                  data-testid={`dept-head-${group.id}`}
-                  className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
-                >
-                  {group.head || departmentHeadLabel(headRows, group.id, group.label)}
-                </div>
+                {group.id !== 'custom' && (
+                  <div
+                    data-testid={`dept-head-${group.id}`}
+                    className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                  >
+                    {group.head || departmentHeadLabel(headRows, group.id, group.label)}
+                  </div>
+                )}
                 {group.specialties && (
                   <div
                     data-testid={`dept-specialties-${group.id}`}

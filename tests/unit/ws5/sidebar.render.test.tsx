@@ -52,6 +52,9 @@ describe('WS5 — AgentsSidebar headings', () => {
       expect(head.length, `${id} head line`).toBeGreaterThan(0);
       expect(head.startsWith('Head Of '), `${id} head line starts "Head Of "`).toBe(true);
     }
+    // Custom teams have no single head: no fabricated "Head Of Your custom teams".
+    expect(document.querySelector('[data-testid="dept-head-custom"]')).toBeNull();
+    expect([...document.querySelectorAll('div')].some((d) => d.textContent?.trim() === 'Head Of Your custom teams')).toBe(false);
 
     console.log('WS5-SIDEBAR ' + JSON.stringify({ ids, labels, roster: ROSTER_SIZE }));
   });
