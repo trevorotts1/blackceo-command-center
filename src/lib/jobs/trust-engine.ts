@@ -684,10 +684,27 @@ function blockedMessage(task: TrustTaskRow): string {
   // The notice that shipped the raw column read as machine text on the client's
   // phone. A needs value that is itself plain (an owner's own words) is kept; a
   // machine one is dropped for one fixed plain ask.
+  //
+  // ROW-G2 (G2, "fifth-grade words every time, recommended action first"): this
+  // notice was the last client-visible path that never called the checker — the
+  // text ended with no action and no code, so a reply had nothing to match. It is
+  // now built through E1's builder and judged before it is sent, exactly like the
+  // fan-out: a text that fails is replaced by the fixed plain message.
+  const code = `T-${task.id.slice(0, 6).toUpperCase()}`;
   const needs = (task.block_needs ?? '').trim();
-  const head = `⏳ "${clientTitle(task.title)}" is paused waiting on you.`;
-  if (needs && isPlainClientAsk(needs)) return `${head} I need this from you to continue: ${needs}`;
-  return `${head} I need a decision or some input from you before I can continue.`;
+  const composed = buildPlainMessage({
+    happened: `"${clientTitle(task.title)}" is paused waiting on you.`,
+    why: needs && isPlainClientAsk(needs)
+      ? `I need this from you to continue: ${needs}.`
+      : 'I need a decision or some input from you before I can continue.',
+    best: { text: 'go ahead and the work picks up again', reply: 'YES' },
+    others: [{ text: 'say what you want instead, in your own words' }],
+    code,
+  });
+  const checked = checkPlainMessage(composed);
+  if (checked.ok) return composed;
+  logPlainFanoutFailure(task.id, code, checked.problems, `blocked:${task.id}`);
+  return fixedPlainFanoutMessage(code);
 }
 
 /** Per-phase progress. Names the phase in the requester's words and says what is next.
@@ -1596,13 +1613,13 @@ export function fixedPlainFanoutMessage(code: string): string {
 }
 
 /** WS22-f: log one replaced message so the miss is visible on the box's record. */
-function logPlainFanoutFailure(item: FanoutItem, problems: string[]): void {
-  console.warn('[trust-engine] fan-out message failed the plain check; fixed sentence sent:', item.code, problems.join('; '));
+function logPlainFanoutFailure(taskId: string | null, code: string, problems: string[], itemId: string): void {
+  console.warn('[trust-engine] fan-out message failed the plain check; fixed sentence sent:', code, problems.join('; '));
   try {
     run(
       `INSERT INTO events (id, type, task_id, message, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-      [uuidv4(), 'fanout_plain_failed', item.task_id, `${item.code}: ${problems.join('; ').slice(0, 400)}`,
-        JSON.stringify({ item_id: item.item_id, code: item.code, problems }), new Date().toISOString()],
+      [uuidv4(), 'fanout_plain_failed', taskId, `${code}: ${problems.join('; ').slice(0, 400)}`,
+        JSON.stringify({ item_id: itemId, code, problems }), new Date().toISOString()],
     );
   } catch { /* events table absent on an old box: the console line still records it */ }
 }
@@ -1615,7 +1632,7 @@ function logPlainFanoutFailure(item: FanoutItem, problems: string[]): void {
 export function guardedFanoutMessage(item: FanoutItem, composed: string): string {
   const checked = checkPlainMessage(composed);
   if (checked.ok) return composed;
-  logPlainFanoutFailure(item, checked.problems);
+  logPlainFanoutFailure(item.task_id, item.code, checked.problems, item.item_id);
   return fixedPlainFanoutMessage(item.code);
 }
 
