@@ -200,8 +200,8 @@ async function main(): Promise<void> {
     // E4 (DEC8 order 6) coverage view from main: live procedures vs vectors on the active model.
     const cov = countLiveSopVectorCoverage(s.activeModel || '');
     console.log(`  Live procedures (non-deleted)       : ${cov.liveProcedures}`);
-    console.log(`  Live procedures with no vector      : ${cov.missingVector}`);
-    console.log(`  Live vectors off active model       : ${cov.offActiveModel}`);
+    console.log(`  Live procedures with no vector: ${cov.missingVector}`);
+    console.log(`  Live vectors off active model: ${cov.offActiveModel}`);
     if (s.needsEmbed > 0 || staleGoogle.stale > 0 || cov.missingVector > 0 || cov.offActiveModel > 0) {
       console.log('');
       console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale, cov.missingVector, cov.offActiveModel)} row(s) must be re-embedded.`);
