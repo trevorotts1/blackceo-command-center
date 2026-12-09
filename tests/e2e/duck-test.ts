@@ -537,15 +537,26 @@ async function seedFixtures(): Promise<void> {
   // Seed a Graphics SOP so the Triad Rule gate (description + sop_id + persona_id)
   // can be satisfied before the test advances the task out of backlog.
   // The SOP must be non-deleted and reference the Graphics department.
+  //
+  // WS6 (migration 188): `department` is the HOME and `specialty` is the craft.
+  // The row is written the way every writer writes it — the same fields the
+  // helper (src/lib/sop-departments.ts) produces for 'Graphics'.
   run(
-    `INSERT OR IGNORE INTO sops (id, name, slug, description, version, department, steps, created_at, updated_at)
+    `INSERT OR IGNORE INTO sops (id, name, slug, description, version, department, task_keywords, steps, created_at, updated_at, department_original, specialty, home_department)
      VALUES ('sop-duck-e2e', 'Duck Image Generation SOP', 'duck-image-generation',
              'Standard operating procedure for generating duck images via mock generator',
-             1, 'Graphics', '["Generate image","Verify PNG","Register deliverable"]', ?, ?)`,
+             1, 'creative-media', 'duck,image', '["Generate image","Verify PNG","Register deliverable"]', ?, ?,
+             'Graphics', 'graphics', 'creative-media')`,
     [now, now],
   );
 
-  if (CATCH_ALL) run("UPDATE sops SET department=? WHERE id='sop-duck-e2e'",[EXPECTED_DEPARTMENT]);
+  // The catch-all variants retarget the craft; the home follows it.
+  if (CATCH_ALL) run(
+    "UPDATE sops SET department_original=?, specialty=?, home_department=?, department=? WHERE id='sop-duck-e2e'",
+    [EXPECTED_DEPARTMENT, EXPECTED_DEPARTMENT === 'master-orchestrator' ? 'master-orchestrator' : EXPECTED_DEPARTMENT === 'general-task' ? 'general-task' : 'graphics',
+     EXPECTED_DEPARTMENT === 'master-orchestrator' ? 'leadership-planning' : EXPECTED_DEPARTMENT === 'general-task' ? 'general' : 'creative-media',
+     EXPECTED_DEPARTMENT === 'master-orchestrator' ? 'leadership-planning' : EXPECTED_DEPARTMENT === 'general-task' ? 'general' : 'creative-media'],
+  );
   closeDb();
 }
 
@@ -664,8 +675,11 @@ test('duck pipeline end-to-end (mock generator)', { timeout: TEST_TIMEOUT_MS }, 
     assert.equal(task.persona_id,'duck-e2e-persona','producer decision must be pinned');
     assert.ok(task.sop_id,'a matching SOP must be selected before dispatch');
     const {queryOne}=await import('../../src/lib/db');
-    const sop=queryOne<{department:string;deleted_at:string|null}>('SELECT department,deleted_at FROM sops WHERE id=?',[task.sop_id as string]);
-    assert.equal(sop!.department.toLowerCase(),EXPECTED_DEPARTMENT.toLowerCase());
+    // WS6 (migration 188): `department` now carries the HOME ('creative-media')
+    // and the craft this test asserts on lives in `specialty`. COALESCE keeps a
+    // row written before the move readable by the same assertion.
+    const sop=queryOne<{craft:string;deleted_at:string|null}>('SELECT COALESCE(specialty,department) AS craft, deleted_at FROM sops WHERE id=?',[task.sop_id as string]);
+    assert.equal(sop!.craft.toLowerCase(),EXPECTED_DEPARTMENT.toLowerCase());
     assert.equal(task.assigned_agent_id,EXPECTED_AGENT,'correct same-company executor');
     if(CATCH_ALL) assert.match(String(task.routing_reason),/^\[catch-all\]/);
     assert.equal(sop!.deleted_at,null);

@@ -81,6 +81,40 @@ function departmentHeadRuntimeId(workspaceId: string | undefined): string | null
 }
 
 /**
+ * WS11 (CC-ROUTE) — the agent row that IS a department's head, for ingredient
+ * routing: a task sent to a department is assigned to its head. Two sources,
+ * in order: the explicit runtime binding (`agents.openclaw_agent_id` =
+ * CORE-01's head id), then the workspace's registered head (`head_agent_id`)
+ * on the department-group row, the department's own slug row, or its id row.
+ * Returns null on a box that has neither — the caller then leaves the task
+ * unpinned and lets today's routing answer, exactly as before.
+ */
+export function departmentHeadAgentId(departmentId: string | null | undefined): string | null {
+  const dept = (departmentId ?? '').trim().toLowerCase();
+  if (!dept) return null;
+  const runtimeId = dept === 'general' || dept === 'general-task' ? 'dept-general-task' : `dept-${dept}`;
+  try {
+    const byBinding = queryOne<{ id: string }>(
+      `SELECT id FROM agents WHERE lower(openclaw_agent_id) = ?
+        ORDER BY CASE WHEN status = 'offline' THEN 1 ELSE 0 END, updated_at DESC LIMIT 1`,
+      [runtimeId],
+    );
+    if (byBinding) return byBinding.id;
+    const byHead = queryOne<{ id: string }>(
+      `SELECT a.id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
+        WHERE w.archived_at IS NULL
+          AND (lower(w.department_group) = ? OR lower(w.slug) = ? OR lower(w.id) = ?)
+        ORDER BY CASE WHEN lower(w.department_group) = ? THEN 0 ELSE 1 END, w.sort_order ASC
+        LIMIT 1`,
+      [dept, dept, dept, dept],
+    );
+    return byHead?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * LOG DEDUPE — one "no runtime dir" warning per distinct miss per window.
  *
  * This resolver is called on the drop-path of a sweep that runs every two

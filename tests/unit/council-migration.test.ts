@@ -643,7 +643,7 @@ test('registry: the council entry is registered once, under its allocated id', (
   // the composed array to 172, but the pin was not moved with it — it described literal
   // entries while asserting migrations.length. Unrelated to the 173 -> 174 renumber,
   // which by definition changes no count.
-  assert.equal(report.total, 186, '185 literal registry migrations + the council entry = 186 composed array entries (189 agents_is_active (WS22-d) added 2026-12-08; 187 owner_questions_social_kinds (E10) and 186 general_department_restamp (CORE-03) added 2026-12-07; 185 backfill_ad_campaign_source added 2026-12-06; 184 approval_kinds_helper_nine added 2026-12-06; 183 workspace_department_group_restamp added 2026-12-05)');
+  assert.equal(report.total, 187, '186 literal registry migrations + the council entry = 187 composed array entries (188 sops_department_move (WS6) and 189 agents_is_active (WS22-d) added 2026-12-08; 187 owner_questions_social_kinds (E10) and 186 general_department_restamp (CORE-03) added 2026-12-07; 185 backfill_ad_campaign_source added 2026-12-06; 184 approval_kinds_helper_nine added 2026-12-06; 183 workspace_department_group_restamp added 2026-12-05)');
   // The DA entry was renumbered 173 -> 174 to clear a duplicate id with main's
   // 'launch_run_storage_contract' (which keeps 173). Highest id follows every
   // addition: E10's migration 187 'owner_questions_social_kinds' is the head (186 is CORE-03's general_department_restamp, 185 is F9's backfill_ad_campaign_source).
