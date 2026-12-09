@@ -246,3 +246,30 @@ test('[WS22-d] helpers: exact-id matching only, and the head spelling', () => {
   assert.equal(mainRegistryId([{ id: 'master-orchestrator' }]), 'master-orchestrator');
   assert.equal(mainRegistryId([{ id: 'dept-sales' }]), null);
 });
+
+test('[WS22-d] a client custom agent and a custom department stay active', () => {
+  run(
+    `INSERT OR IGNORE INTO workspaces (id, name, slug, description, icon, company_id, sort_order, created_at, updated_at)
+     VALUES ('zz-ws22-custom', 'ZZ WS22 Custom', 'zz-ws22-custom', 'custom', '🏢', 'default', 600, ?, ?)`,
+    [now(), now()],
+  );
+  const ins = (id: string, role: string, rt: string, ws: string, active = 1) =>
+    run(
+      `INSERT OR IGNORE INTO agents (id, name, role, role_type, workspace_id, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, id, role, rt, ws, active, now(), now()],
+    );
+  ins('zz-ws22-uuid-0000-custom-agent', 'Custom Helper', 'specialist', 'zz-ws22-marketing');
+  ins('zz-ws22-hexhead', 'ZZ Custom Department Head', 'specialist', 'zz-ws22-custom');
+  ins('head-agent-zz-ws22-custom', 'Head Of Custom', 'specialist', 'zz-ws22-custom');
+  ins('qc-agent-zz-ws22-custom', 'QC Custom', 'specialist', 'zz-ws22-custom');
+  ins('zz-ws22-wrongly-retired', 'Was Retired', 'specialist', 'zz-ws22-sales', 0);
+  reconcileAgentRoster(DB(), registry());
+  for (const id of ['zz-ws22-uuid-0000-custom-agent', 'zz-ws22-hexhead', 'head-agent-zz-ws22-custom',
+    'qc-agent-zz-ws22-custom', 'zz-ws22-wrongly-retired']) {
+    const r = DB().prepare('SELECT is_active FROM agents WHERE id = ?').get(id) as { is_active: number };
+    assert.equal(r.is_active, 1, `${id} must stay active`);
+  }
+  const stale = DB().prepare("SELECT is_active FROM agents WHERE id = 'zz-ws22-stale-healer'").get() as { is_active: number };
+  assert.equal(stale.is_active, 0, 'shipped stale seed rows are still retired');
+});

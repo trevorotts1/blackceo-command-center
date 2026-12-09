@@ -111,6 +111,19 @@ export function registeredIdForRow(
   return null;
 }
 
+const SEED_ID = /^(head-agent|qc-agent|research-agent|da-agent|dept)-/;
+const SEED_ROLE_TYPES = new Set(['healer', 'deep-research']);
+
+/** A row the shipped seeders wrote (never a client's own agent). */
+function isShippedSeedRow(row: { id: string; role_type?: string | null }): boolean {
+  return SEED_ID.test(row.id) || SEED_ROLE_TYPES.has(row.role_type ?? '');
+}
+
+/** The head the departments route gives a client-created department. */
+function isCustomDepartmentHead(row: { id: string; role?: string | null; role_type?: string | null }): boolean {
+  return !isShippedSeedRow(row) && /Department Head$/.test(row.role ?? '');
+}
+
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
   return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
     (c) => c.name === column,
@@ -164,12 +177,14 @@ export function reconcileAgentRoster(
 
   const rows = db
     .prepare(
-      `SELECT id, name, is_master, is_active, workspace_id${hasOpenClawId ? ', openclaw_agent_id' : ''}
+      `SELECT id, name, role, role_type, is_master, is_active, workspace_id${hasOpenClawId ? ', openclaw_agent_id' : ''}
          FROM agents`,
     )
     .all() as Array<{
     id: string;
     name: string;
+    role: string | null;
+    role_type: string | null;
     is_master: number | null;
     is_active: number | null;
     workspace_id: string | null;
@@ -192,8 +207,28 @@ export function reconcileAgentRoster(
 
   const activeRowFor = new Map<string, string>(); // registered id -> its active CC row
 
+  // Workspaces a client created in the Command Center: the departments route
+  // gives them a hex-id head whose role is "<name> Department Head". Their
+  // seeded head/trio rows are the client's too and are never retired.
+  const customWorkspaces = new Set<string>();
+  for (const row of rows) {
+    if (row.workspace_id && isCustomDepartmentHead(row)) customWorkspaces.add(row.workspace_id);
+  }
+
   const tx = db.transaction(() => {
     for (const row of rows) {
+      // Only a SHIPPED seed row can be retired. A client's own agent (uuid id,
+      // no registry id) and a custom department's rows are never touched.
+      if (!isShippedSeedRow(row) || (row.workspace_id && customWorkspaces.has(row.workspace_id))) {
+        if ((row.is_active ?? 1) !== 1) {
+          // A row an earlier build wrongly retired comes back.
+          setActive.run(1, now, row.id);
+          result.reactivated++;
+        }
+        const own = registeredIdForRow(row, registered);
+        if (own && !activeRowFor.has(own)) activeRowFor.set(own, row.id);
+        continue;
+      }
       const regId = registeredIdForRow(row, registered);
       // One active row per registered id: the first row that IS that id wins;
       // a second row claiming the same registry id (a duplicate binding) does not.
