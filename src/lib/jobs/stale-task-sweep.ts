@@ -58,6 +58,13 @@ import { QC_MAX_REROUTES } from '@/lib/qc-scorer';
 // PD-TEST-063: the dispatch cap, from the SAME exported constant the dispatcher
 // blocks at — see the dispatch-budget end-state guard in the blocked branch.
 import { MAX_DISPATCH_ATTEMPTS } from '@/lib/task-dispatcher';
+// F2/ROW-F2 row F4: the gateway-down release. A card blocked by
+// recordDispatchFailure's cap branch carries next_dispatch_eligible_at = NULL,
+// so no backoff ever expires and nothing else ever moves it out of Blocked (49
+// cards on the operator Mac, oldest October 6; 15 social cards stopped at 11:24
+// AM December 8). This one call per tick releases them the moment the gateway
+// answers — bounded, and it never touches dispatch_attempts.
+import { releaseGatewayDownBlocks } from './gateway-down-release';
 import { transition, recordStatusEvent } from '@/lib/task-lifecycle';
 import { blockDispatchIfOwnerKilled } from '@/lib/owner-killed';
 import { v4 as uuidv4 } from 'uuid';
@@ -217,6 +224,9 @@ export interface StaleSweepResult {
    */
   budgetEndStated?: number;
   budgetEndStatedIds?: string[];
+  /** F2 row F4: cards whose `gateway_down` block was released to backlog this
+   *  tick because the gateway answers again. */
+  gatewayReleased?: number;
   skippedReason?: string;
 }
 
@@ -558,6 +568,17 @@ export async function runStaleTaskSweep(): Promise<StaleSweepResult> {
     console.warn('[stale-task-sweep] note clean-up failed (non-fatal):', (err as Error).message);
   }
 
+  // F2 row F4 — release gateway_down blocks the moment the gateway answers.
+  // One bounded query per tick; never touches dispatch_attempts, so a card that
+  // had already burned its budget is held by the dispatcher's own cap guard.
+  let gatewayReleased = 0;
+  try {
+    const release = await releaseGatewayDownBlocks();
+    gatewayReleased = release.released;
+  } catch (err) {
+    console.warn('[stale-task-sweep] gateway-down release failed (non-fatal):', (err as Error).message);
+  }
+
   // Guard: last_progress_at column must exist (migration 071).
   let hasLastProgressAt = false;
   try {
@@ -869,5 +890,5 @@ export async function runStaleTaskSweep(): Promise<StaleSweepResult> {
   if (alreadyInBacklog > 0) {
     console.log(`[stale-task-sweep] ${alreadyInBacklog} backlog card(s) past the stale threshold are already with the orchestrator — nothing to return (no event written)`);
   }
-  return { scanned: candidates.length, returned, repinged, recovered, recoveredIds, budgetEndStated, budgetEndStatedIds, alreadyInBacklog };
+  return { scanned: candidates.length, returned, repinged, recovered, recoveredIds, budgetEndStated, budgetEndStatedIds, alreadyInBacklog, gatewayReleased };
 }

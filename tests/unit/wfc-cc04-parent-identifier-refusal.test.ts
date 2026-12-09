@@ -1,12 +1,15 @@
 /**
- * WFC CC-04 — POST /api/tasks/ingest refuses a `department_slug` that is a
- * DEPARTMENT id, not a specialty (master section 7).
+ * WFC CC-04 — superseded by WS11 (CC-ROUTE): a `department_slug` that is a
+ * DEPARTMENT id is ACCEPTED, never refused. This file keeps the contracts
+ * that survive and pins the parts of CC-04 that still hold:
  *
  *   - a department with exactly one specialty resolves to it
  *     (`sales-partnerships` -> `sales`, `personal-assistance` -> `personal-assistant`);
- *   - any other department id is refused HTTP 422 with
- *     `department_slug '<id>' is a department, not a specialty. Send one of: <specialties>.`
- *   - old specialty payloads route exactly as before.
+ *   - any other department id is accepted onto one of its own specialties —
+ *     the old HTTP 422 refusal is REMOVED (WS11; see
+ *     tests/unit/ws11-department-routing.test.ts for the full r1-r7 suite);
+ *   - old specialty payloads route exactly as before;
+ *   - a client's own team whose slug equals a department id keeps its tasks.
  *
  * Drives the REAL signed ingest POST against an isolated temp DB.
  */
@@ -111,21 +114,26 @@ test('a single-specialty department resolves to its one specialty', async () => 
   assert.equal(body.workspace_id, workspaceIds.sales);
 });
 
-test('a multi-specialty department is refused HTTP 422 with the exact message', async () => {
+test('a multi-specialty department is accepted onto one of its specialties (WS11)', async () => {
   const res = await ingest({
-    title: 'wfc cc-04 technology-automation must be refused',
+    title: 'wfc cc-04 technology-automation now accepted',
     department_slug: 'technology-automation',
     idempotency_key: randomUUID(),
   });
-  assert.equal(res.status, 422);
-  const body = (await res.json()) as { error?: string };
-  assert.equal(
-    body.error,
-    "department_slug 'technology-automation' is a department, not a specialty. Send one of: web-development, funnels, app-development, crm, engineering.",
+  const text = await res.clone().text();
+  assert.equal(res.status, 201, text);
+  const body = (await res.json()) as { task_id?: string };
+  const row = db.queryOne<{ department: string | null }>(
+    'SELECT department FROM tasks WHERE id = ?',
+    [body.task_id!],
+  );
+  assert.ok(
+    ['web-development', 'funnels', 'app-development', 'crm', 'engineering'].includes(row!.department ?? ''),
+    `technology-automation -> one of its specialties, got ${row!.department}`,
   );
 });
 
-test('every multi-specialty department id is refused (not silently routed)', async () => {
+test('every multi-specialty department id is accepted, never refused', async () => {
   const multi = [
     'leadership-planning',
     'marketing-growth',
@@ -138,13 +146,12 @@ test('every multi-specialty department id is refused (not silently routed)', asy
   ];
   for (const department of multi) {
     const res = await ingest({
-      title: `wfc cc-04 refuse ${department}`,
+      title: `wfc cc-04 accept ${department}`,
       department_slug: department,
       idempotency_key: randomUUID(),
     });
-    assert.equal(res.status, 422, `${department} must be refused`);
-    const body = (await res.json()) as { error?: string };
-    assert.match(body.error ?? '', /is a department, not a specialty\. Send one of: /);
+    const text = await res.clone().text();
+    assert.equal(res.status, 201, `${department} accepted: ${text}`);
   }
 });
 
