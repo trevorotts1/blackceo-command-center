@@ -227,16 +227,15 @@ export function reconcileAgentRoster(
        specialist_type, created_at, updated_at, is_active)
     VALUES (?, ?, ?, ?, '🤖', 'standby', 0, ?, 'permanent', ?, ?, 1)
   `);
-  // The agents.workspace_id FK needs a real workspace: a `dept-<slug>` agent
-  // belongs to its own slug when that row exists, else to whatever this box
-  // calls its default bucket, else to the first workspace there is.
+  // The agents.workspace_id FK needs a workspace that EXISTS: a `dept-<slug>`
+  // agent belongs to its own slug when that row exists, else to any real
+  // workspace this box has. No workspace at all -> no row is created and every
+  // registered agent is reported in `missingRegistered` (never an FK failure).
   const wsExists = db.prepare('SELECT 1 FROM workspaces WHERE id = ?');
-  const fallbackWs =
-    (wsExists.get('default') ? 'default' : null) ??
-    (db.prepare('SELECT id FROM workspaces ORDER BY sort_order ASC, id ASC LIMIT 1').get() as
-      | { id: string }
-      | undefined)?.id ??
-    null;
+  const anyWs = db
+    .prepare("SELECT id FROM workspaces ORDER BY sort_order ASC, id ASC LIMIT 1")
+    .get() as { id: string } | undefined;
+  const fallbackWs = (wsExists.get('default') ? 'default' : null) ?? anyWs?.id ?? null;
   for (const entry of entries) {
     if (activeRowFor.has(entry.id)) continue;
     const regId = entry.id;
