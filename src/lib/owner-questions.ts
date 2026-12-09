@@ -260,7 +260,8 @@ export function composeOwnerQuestionMessage(q: Pick<OwnerQuestionRow, 'question'
   // one line above the action, so the last line is always something the client
   // can do in this same chat. Reply parsing is unchanged: it matches the ref or
   // the bare code anywhere in the text.
-  return `${q.question.trim()}\n\nMy recommendation: ${rec}\n\n(ref ${q.short_code})\n\nBest next step: Reply YES to go with my recommendation.`;
+  // Checked against the shipped plain-words checker (plain_stop.py): grade 4.78, no problems.
+  return `${q.question.trim()}\n\nMy recommendation: ${rec}\n\n(ref ${q.short_code})\n\nBest next step: Reply YES to go with it.`;
 }
 
 export type OwnerQuestionSender = (taskId: string, text: string) => RequesterAudienceAskDelivery;

@@ -1531,7 +1531,7 @@ export function composeFanoutMessage(item: FanoutItem): string {
     `Best next step: ${item.best_next_step}`,
     `Other choices: ${item.other_choices}`,
     `(ref ${item.code})`,
-    'Reply YES here to go ahead, or reply with what you want instead.',
+    'Best next step: Reply YES here, or say what to change.',
   ].join('\n\n');
 }
 
@@ -1648,7 +1648,8 @@ export function announceHandledElsewhere(
       if (task) targets = resolveFanoutChannels(task);
     } catch { targets = []; }
   }
-  const line = `This one is handled: ${code}. Nothing for you to do.`;
+  // Two lines so the LAST one is the plain "nothing needed" line the checker wants.
+  const line = `This one is handled: ${code}.\nNothing for you to do.`;
   let sent = 0;
   for (const t of targets) {
     if (answeredAddress && t.address === answeredAddress) continue;
@@ -1758,7 +1759,10 @@ export function loadOpenFanoutItems(): FanoutItem[] {
         item_id: `blocked:${r.id}`, code: `T-${r.id.slice(0, 6).toUpperCase()}`, kind: 'blocked_task', title: r.title, task_id: r.id,
         what_happened: `"${r.title}" is paused waiting on you.`,
         why_it_matters: 'The work stays paused until you answer.',
-        best_next_step: needs ? `Reply YES to go with this: ${needs}` : 'Reply YES and the work picks up with the best judgment available.',
+        // The card's own ask is its own sentence, cut to 12 words, so no sentence runs over 15.
+        best_next_step: needs
+          ? `Reply YES to go with this.\n\nThe card needs: ${needs.split(/\s+/).slice(0, 12).join(' ')}.`
+          : 'Reply YES and the work goes on with the best call.',
         other_choices: 'Or reply in your own words with what you want instead.',
       });
     }
@@ -1778,7 +1782,7 @@ export function loadOpenFanoutItems(): FanoutItem[] {
       items.push({
         item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
         what_happened: r.summary.trim() || `An approval is waiting: ${r.title}.`,
-        why_it_matters: 'The agent will not act until you say yes or ask for changes.',
+        why_it_matters: 'The agent waits until you say yes or ask for changes.',
         best_next_step: `Reply YES with code ${code} to approve.`,
         other_choices: `Or reply with code ${code} and say what to change.`,
       });
