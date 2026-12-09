@@ -40,10 +40,12 @@ export async function createInterviewInvitation(req: NextRequest, recipientHash:
       return NextResponse.json({ error: 'public_origin_mismatch' }, { status: 409, headers });
     }
 
-    // Registration gate (ISR-001), now the SAME predicate readiness reports as
-    // `capabilities.invitationIssuable` (items 07 + 13). It runs BEFORE the
-    // readiness call so the specific refusal keeps its name — readiness now
-    // also fails for the same condition, and both answers agree.
+    // Registration gate (ISR-001). ROW H5 (Trevor): a missing registration no
+    // longer blocks sending the link on a `self` box, so
+    // `access_identity_unregistered` can no longer appear in `gate.reasons`
+    // here; the gate still refuses for every other blocking reason
+    // (non-self kind, foreign installation). A `client` host that somehow
+    // reaches this point with no Access triple still refuses by name.
     //
     // This gate is a PROVISIONING PREREQUISITE, not a verification of whoever
     // opens the link (item 11 — the earlier wording here overclaimed). The
@@ -68,10 +70,11 @@ export async function createInterviewInvitation(req: NextRequest, recipientHash:
     // exposure explains why delivery is an acknowledged gateway send to the resolved
     // owner rather than a claim about the opener.
     //
-    // Boxes without a registered identity get this safe-compatibility refusal,
-    // never a link that cannot be anchored. The parent provisions the real
-    // per-host issuer/audience/subjects; this gate only stages the contract
-    // (no secret changes).
+    // Boxes without a registered identity now PROCEED on a `self` box (ROW
+    // H5): the ticket is signed and anchored by `signTenantGrant` below, so a
+    // missing registry triple is a signal the operator sees in readiness, not
+    // a refusal that leaves the owner without a link. Any other blocking
+    // reason still refuses; this gate changes no secret.
     const gate = invitationPrerequisites(context);
     if (!gate.issuable) {
       const error = gate.reasons.includes('access_identity_unregistered') ? 'access_identity_unregistered' : 'interview_not_ready';

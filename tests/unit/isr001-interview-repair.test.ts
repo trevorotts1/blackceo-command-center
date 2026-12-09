@@ -167,19 +167,23 @@ test('valid signed Access identity opens the short link with no prior cookie', a
   }
 });
 
-test('unregistered Access identity refuses issuance with a safe compatibility error', async () => {
+test('ROW H5: an unregistered self box still mints the link', async () => {
   const saved = process.env.MC_TENANT_REGISTRY_JSON;
   process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [host]: {
     tenantId: 'isr001-tenant', companyId: 'isr001-company', installationId: 'isr001-install', kind: 'self',
   } });
   try {
     const { POST: invite } = await import('../../src/app/api/auth/interview-invitation/route');
-    const refused = await invite(req('/api/auth/interview-invitation', {
+    const issued = await invite(req('/api/auth/interview-invitation', {
       headers: { authorization: `Bearer ${token}` },
       body: { recipientHash: 'c'.repeat(64) },
     }));
-    assert.equal(refused.status, 409);
-    assert.equal((await refused.json()).error, 'access_identity_unregistered');
+    // Trevor's order (row H5): a missing registration no longer blocks
+    // sending the link.
+    assert.equal(issued.status, 200, JSON.stringify(await issued.clone().json()));
+    const receipt = await issued.json();
+    assert.equal(receipt.protocol, 'interview-invitation.v1');
+    assert.ok(String(receipt.url).startsWith(`https://${host}/interview?enroll=`));
   } finally {
     process.env.MC_TENANT_REGISTRY_JSON = saved;
   }
