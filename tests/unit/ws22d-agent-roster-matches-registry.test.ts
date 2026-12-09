@@ -33,7 +33,7 @@ import {
   mainRegistryId,
   type RegistryEntry,
 } from '../../src/lib/agents/roster-reconcile';
-import { GET as agentsGET } from '../../src/app/agents/route';
+import { GET as agentsGET } from '../../src/app/api/agents/route';
 
 const DB = () => getDb();
 const count = (sql: string, ...args: unknown[]) =>
