@@ -22,6 +22,10 @@ fs.writeFileSync(path.join(CFG_ROOT, 'config', 'company-config.json'), JSON.stri
   ownerContext: { priority90Days: 'win ten new clients' },
 }));
 process.chdir(CFG_ROOT);
+// DEC8 WS18: the naming line is gated on the box's build state, resolved from
+// the workspace dir — point it at a throwaway dir so this suite never reads the
+// real box's state (hermetic, as every other CORE-18/19 suite is).
+process.env.OPENCLAW_WORKSPACE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'core19-wired-ws-'));
 process.env.TRUST_ENGINE_TIMEZONE = 'America/New_York';
 process.env.OPENCLAW_OWNER_CHAT_ID = '555000111';
 process.env.OPENCLAW_ROOT = '/nonexistent/openclaw-root-for-tests';

@@ -24,10 +24,20 @@
 
 import { queryAll, queryOne, run } from '@/lib/db';
 import { v4 as uuidv4 } from 'uuid';
+import path from 'path';
 import { runtimeConfigPath } from '@/lib/runtime-config';
 import { checkPlainMessage, type PlainMessageCheck } from '@/lib/plain-message';
 import { listAttention, plainTitle, type AttentionRow } from '@/lib/attention';
 import { parseCompletionReport } from '@/lib/completion-report';
+import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
+import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
+import { buildStatePath } from '@/lib/interview/paths';
+import {
+  DEPARTMENTS,
+  GENERAL_DEPARTMENT,
+  departmentHeadRuntimeId,
+  departmentOf,
+} from '@/lib/routing/department-groups';
 import {
   isQuietHour,
   type FanoutChannel,
@@ -52,6 +62,22 @@ export const OWNER_MORNING_REPORT_CRON_TIMEZONE = 'America/New_York';
 export const MORNING_REPORT_SENT_EVENT = 'owner_morning_report_sent';
 /** The one-time naming line (plan section 5.4) is shown once, ever. */
 export const MORNING_REPORT_NAMING_EVENT = 'owner_morning_report_naming_shown';
+
+/**
+ * DEC8 WS18 (ADDENDUM WS18-a(1)): the naming line only makes sense after the
+ * roster conversion has actually happened — the box has ONE head per department
+ * to name. Read exactly the way `src/lib/routing/executor-runtime.ts:29` reads
+ * it: `rosterModel === "core-v1"` in the box's build state. Unreadable state is
+ * unconverted, so an old box is never shown a line it cannot act on.
+ */
+function coreRosterModel(): boolean {
+  try {
+    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as { rosterModel?: unknown };
+    return state?.rosterModel === 'core-v1';
+  } catch {
+    return false;
+  }
+}
 
 export const MORNING_REPORT_CODE = 'MORNING';
 const MAX_CHARS = 1200;
@@ -139,9 +165,21 @@ function loadMorningConfig(): MorningConfig {
     companyName: str(raw.companyName) || 'your company',
     ownerFirstName: str(raw.ownerName) || str(raw.ownerFirstName) || str(owner.ownerName),
     agentNames: names && Object.keys(names).length > 0 ? names : null,
-    ownerGoals: [str(owner.priority90Days), str(owner.priority_90_days)].filter(Boolean).slice(0, 1),
+    // ADDENDUM WS18-a(3): every goal key the interview writes — the first one
+    // alone left owner-morning-recommendations answering nothing.
+    ownerGoals: GOAL_KEYS.map((k) => str(owner[k])).filter(Boolean),
   };
 }
+
+/** Every goal key the interview writes into `ownerContext`, in reading order. */
+const GOAL_KEYS = [
+  'priority90Days',
+  'salesWin12Months',
+  'fiveYearVision',
+  'timeDrain',
+  'biggestFrustration',
+  'whatYouLove',
+] as const;
 
 /** A fragment safe for a client message: no path, link or machine token, ten words. */
 function safe(raw: string | null | undefined, fallback: string): string {
@@ -153,8 +191,58 @@ function departmentLabel(raw: string | null | undefined): string {
   return dept.charAt(0).toUpperCase() + dept.slice(1);
 }
 
-/** Yesterday's finished cards, with CORE-16's WHERE and NEXT lines when present. */
+/**
+ * DEC8 WS18 Step 2 — the owner reads the ELEVEN departments, never one of the
+ * ~70 specialty names. `tasks.department` stores a specialty (`marketing`,
+ * `paid-advertisement`), so both report sections resolve it to its home
+ * department first (department-groups.json, the same table the board uses).
+ * A client's own department keeps exactly the name it was given.
+ */
+function homeDepartmentOf(raw: string | null | undefined): { id: string; label: string } {
+  const clean = safe(raw, 'General');
+  const id = departmentOf(clean);
+  if (id === 'custom') return { id: 'custom', label: departmentLabel(clean) };
+  if (id === 'general') return { id, label: GENERAL_DEPARTMENT.label };
+  const dept = DEPARTMENTS.find((d) => d.id === id);
+  return { id, label: dept ? dept.label : departmentLabel(clean) };
+}
+
+/**
+ * The head's name for a department, read from the box's own roster
+ * (`openclaw.json`, the table `/api/departments` also reads) so the owner sees
+ * "Head Of Marketing & Growth - Tom" when a name was set, and the plain
+ * "Head Of Marketing & Growth" otherwise. Unreadable roster: the fallback.
+ */
+function rosterHeadNames(): Map<string, string> {
+  const names = new Map<string, string>();
+  try {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(resolveOpenClawRuntimeRoot(), 'openclaw.json'), 'utf8'),
+    );
+    for (const entry of runtimeRegistryEntries(config)) {
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      if (name) names.set(entry.id, name);
+    }
+  } catch {
+    /* no readable roster: every department falls back below */
+  }
+  return names;
+}
+
+function headLabelOf(department: { id: string; label: string }, roster: Map<string, string>): string {
+  // A client's own department has no shipped runtime id; it keeps the name the
+  // owner gave it, exactly as the departments screen does.
+  if (department.id === 'custom') return department.label;
+  const runtimeId = departmentHeadRuntimeId(department.id);
+  const named = runtimeId ? roster.get(runtimeId)?.trim() : '';
+  return named || `Head Of ${department.label}`;
+}
+
+/** Yesterday's finished cards, grouped by the department (and its head) that did the work. */
 interface DoneRow {
+  /** The home department id, for grouping. Absent on a caller-built row: group by label. */
+  departmentId?: string;
+  /** The head's display name exactly as the owner should read it. */
   department: string;
   summary: string;
   where: string | null;
@@ -172,6 +260,7 @@ function doneYesterday(localYesterday: string): DoneRow[] {
   } catch {
     return [];
   }
+  const roster = rosterHeadNames();
   const out: DoneRow[] = [];
   for (const t of tasks) {
     if (localDateOf(t.completed_at) !== localYesterday) continue;
@@ -187,8 +276,10 @@ function doneYesterday(localYesterday: string): DoneRow[] {
       message = '';
     }
     const report = parseCompletionReport(message);
+    const department = homeDepartmentOf(t.department);
     out.push({
-      department: departmentLabel(t.department),
+      departmentId: department.id,
+      department: headLabelOf(department, roster),
       summary: safe(report?.summary ?? t.title, 'One task on your board'),
       where: report?.where ? safe(report.where, '') : null,
       next: report?.next ? safe(report.next, '') : null,
@@ -233,11 +324,16 @@ function stuckCount(): number {
 
 function workingNow(): Array<{ department: string; title: string }> {
   try {
-    return queryAll<{ department: string | null; title: string }>(
+    const rows = queryAll<{ department: string | null; title: string }>(
       `SELECT department, title FROM tasks
         WHERE status = 'in_progress' AND archived_at IS NULL
         ORDER BY updated_at DESC LIMIT ${MAX_WORKING}`,
-    ).map((r) => ({ department: departmentLabel(r.department), title: safe(r.title, 'One task on your board') }));
+    );
+    const roster = rosterHeadNames();
+    return rows.map((r) => ({
+      department: headLabelOf(homeDepartmentOf(r.department), roster),
+      title: safe(r.title, 'One task on your board'),
+    }));
   } catch {
     return [];
   }
@@ -257,6 +353,65 @@ export interface ComposeInput {
 
 function recommendationBlock(lines: string[] | undefined): string {
   return lines && lines.length > 0 ? ['IDEAS FROM YOUR CEO', ...lines].join('\n') : '';
+}
+
+/** E1's hard limit the line builder must never cross (plain-message.ts). */
+const MAX_SENTENCE_WORDS = 15;
+
+/** Cut a fragment to `words` words, so one long head name never breaks a sentence. */
+function fitWords(text: string, words: number): string {
+  const parts = text.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= words) return text.trim();
+  return `${parts.slice(0, words).join(' ')}…`;
+}
+
+/**
+ * DONE YESTERDAY lines, one per home department: the head's name and the
+ * department's count; a department with one finished card keeps its WHERE line.
+ * DELEGATION (WS18 Step 2): a department with several cards reads
+ * "Head Of Marketing & Growth: 4 done", never four specialty spellings.
+ */
+function doneLines(done: DoneRow[], limit: number): string[] {
+  // Group the producer's rows by home department. A caller-built row carrying
+  // no `departmentId` is already the owner's final line and stays its own row.
+  const groups = new Map<string, { label: string; rows: DoneRow[] }>();
+  const order: Array<{ label: string; rows: DoneRow[] }> = [];
+  for (const row of done) {
+    if (!row.departmentId) {
+      const single = { label: row.department, rows: [row] };
+      order.push(single);
+      continue;
+    }
+    const existing = groups.get(row.departmentId);
+    if (existing) {
+      existing.rows.push(row);
+      continue;
+    }
+    const group = { label: row.department, rows: [row] };
+    groups.set(row.departmentId, group);
+    order.push(group);
+  }
+  const shown = order.slice(0, Math.max(limit, 1));
+  const lines: string[] = [];
+  for (const group of shown) {
+    if (group.rows.length > 1) {
+      lines.push(`- ${group.label}: ${group.rows.length} done.`);
+      continue;
+    }
+    const row = group.rows[0];
+    const find = row.where ? ` Find it: ${row.where.replace(/[.\s]+$/, '')}.` : '';
+    const headWords = group.label.split(/\s+/).filter(Boolean).length;
+    const summary = fitWords(
+      row.summary.replace(/[.\s]+$/, ''),
+      Math.max(4, MAX_SENTENCE_WORDS - headWords - 1),
+    );
+    lines.push(`- ${group.label}: ${summary}.${find}`);
+  }
+  // A group on screen hides nothing: a multi-card department shows its own
+  // count. Only what fell off the end is "more".
+  const left = order.slice(shown.length).reduce((n, group) => n + group.rows.length, 0);
+  if (left > 0) lines.push(`- And ${left} more on your dashboard.`);
+  return lines;
 }
 
 /** One plain numbered line per kept recommendation (CORE-19), at most three. */
@@ -338,12 +493,7 @@ export function composeMorningReportUntruncated(input: ComposeInput, limits: Ite
   const blocks: string[] = [`${hello} Here is ${safe(config.companyName, 'your company')} for ${local.weekday}, ${local.monthDay}.`];
 
   if (input.done.length > 0) {
-    const lines = input.done.slice(0, limits.done).map((d) => {
-      const find = d.where ? ` Find it: ${d.where.replace(/[.\s]+$/, '')}.` : '';
-      return `- ${d.department}: ${d.summary.replace(/[.\s]+$/, '')}.${find}`;
-    });
-    const more = input.done.length - limits.done;
-    if (more > 0) lines.push(`- And ${more} more on your dashboard.`);
+    const lines = doneLines(input.done, limits.done);
     blocks.push([`DONE YESTERDAY (${input.done.length})`, ...lines].join('\n'));
   }
 
@@ -415,7 +565,7 @@ function claimDay(localDate: string, text: string): boolean {
       `INSERT INTO events (id, type, agent_id, task_id, message, metadata, created_at)
        SELECT ?, ?, NULL, NULL, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM events WHERE type = ? AND json_extract(metadata, '$.local_date') = ?)`,
-      [uuidv4(), MORNING_REPORT_SENT_EVENT, text.slice(0, 200),
+      [uuidv4(), MORNING_REPORT_SENT_EVENT, text,
         JSON.stringify({ local_date: localDate }), new Date().toISOString(), MORNING_REPORT_SENT_EVENT, localDate],
     );
     return (res.changes ?? 0) > 0;
@@ -436,6 +586,26 @@ function markNaming(): void {
     run('INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, NULL, NULL, ?, ?)',
       [uuidv4(), MORNING_REPORT_NAMING_EVENT, 'one-time naming line shown', new Date().toISOString()]);
   } catch { /* best-effort: at worst the line shows once more */ }
+}
+
+/**
+ * ADDENDUM WS18-a(4): every owner channel the box records, not one. The chat
+ * id is the fan-out's `owner_chat`; a box that also records the owner's own
+ * gateway session key gets the same text there too (the fan-out's
+ * `task_session` lane). No key on the box means one channel, exactly as today.
+ */
+function ownerChannels(): FanoutChannel[] {
+  const out: FanoutChannel[] = [];
+  try {
+    const owner = resolveOwnerChatId();
+    if (owner) out.push({ channel: 'owner_chat', address: owner });
+  } catch { /* no owner chat: the session, if any, still gets it */ }
+  try {
+    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as { ownerSessionKey?: unknown };
+    const key = typeof state?.ownerSessionKey === 'string' ? state.ownerSessionKey.trim() : '';
+    if (key && !out.some((c) => c.address === key)) out.push({ channel: 'task_session', address: key });
+  } catch { /* unreadable state: chat only */ }
+  return out;
 }
 
 /**
@@ -465,7 +635,9 @@ export async function runOwnerMorningReport(opts: {
   const config = loadMorningConfig();
   const yesterday = localDateOf(new Date(Date.parse(`${local.date}T12:00:00Z`) - 24 * 60 * 60 * 1000).toISOString());
   const done = doneYesterday(yesterday);
-  const namingLine = !config.agentNames && !namingShown();
+  // ADDENDUM WS18-a(1): a converted box asks once; an unconverted box never
+  // shows a line naming heads it does not have yet.
+  const namingLine = coreRosterModel() && !config.agentNames && !namingShown();
   const base = {
     config, local: { weekday: local.weekday, monthDay: local.monthDay },
     done, working: workingNow(), waiting: waitingRows(), stuck: stuckCount(),
@@ -516,10 +688,8 @@ export async function runOwnerMorningReport(opts: {
   // negative control): the address is the box-level owner chat, resolved
   // independently of any task row, never a task's requester. Empty when the
   // box has no owner id — then nothing sends, as with any owner-lane sender.
-  try {
-    const owner = resolveOwnerChatId();
-    if (owner) channels = [{ channel: 'owner_chat', address: owner }];
-  } catch { channels = []; }
+  // ADDENDUM WS18-a(4): every owner channel the box records gets one copy.
+  try { channels = ownerChannels(); } catch { channels = []; }
 
   let sent = 0;
   for (const channel of channels) {
