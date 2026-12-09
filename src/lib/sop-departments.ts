@@ -24,20 +24,76 @@
  * there is exactly one source of truth and no second list to drift.
  */
 import rawGroups from '@/lib/routing/department-groups.json';
-import { departmentOf, DEPARTMENT_ORDER, GENERAL_DEPARTMENT } from '@/lib/routing/department-groups';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
+/**
+ * The shipped table, read locally — the SAME rule `departments.config.ts`
+ * follows (its LOCAL_LOOKUP note, `:114-118`): importing
+ * `department-groups.ts` from a module that `src/lib/db/migrations.ts` pulls in
+ * changes the Next route module's webpack chunk grouping and strands
+ * `src/app/api/interview/canonical-departments/route.ts` with a strict export
+ * guard TS2344 the production build cannot satisfy. This module IS in the
+ * migrations graph (migration 188 calls `sopDepartmentFields`), so the import
+ * edge must not exist. The two lists below are generated from the vendored JSON
+ * and kept equal to `department-groups.ts` by
+ * `tests/unit/ws6-sops-department-filing.test.ts`.
+ */
 interface GroupsFileShape {
   aliases: Record<string, string>;
+  departments: Record<string, { id: string; label: string; specialties: string[]; industry: string[]; library_only: string[]; compatibility: string[] }>;
 }
 
-const ALIASES = (rawGroups as unknown as GroupsFileShape).aliases ?? {};
+const GROUPS = rawGroups as unknown as GroupsFileShape;
 
-/** The eleven shipped department ids (ten + General). A row whose identity IS
- *  one of these is already filed: specialty and home are itself. */
+const ALIASES: Record<string, string> = GROUPS.aliases ?? {};
+
+/** The eleven shipped department ids (ten + General), master-document order. */
+const SHIPPED_DEPARTMENT_ORDER = [
+  'leadership-planning',
+  'marketing-growth',
+  'sales-partnerships',
+  'creative-media',
+  'technology-automation',
+  'customer-success',
+  'operations-delivery',
+  'finance-legal',
+  'quality-reliability',
+  'personal-assistance',
+] as const;
+
+/** A row whose identity IS one of these is already filed: specialty and home are itself. */
 export const SOP_HOME_DEPARTMENT_IDS: ReadonlySet<string> = new Set<string>([
-  ...DEPARTMENT_ORDER,
-  GENERAL_DEPARTMENT.id,
+  ...SHIPPED_DEPARTMENT_ORDER,
+  'general',
 ]);
+
+/** identity -> home department id, built from the vendored JSON exactly as `department-groups.ts` does. */
+const HOME_LOOKUP: Record<string, string> = (() => {
+  const table: Record<string, string> = {};
+  for (const [deptId, dept] of Object.entries(GROUPS.departments)) {
+    for (const listName of ['specialties', 'industry', 'library_only', 'compatibility'] as const) {
+      for (const identity of dept[listName] ?? []) {
+        if (identity in table && table[identity] !== deptId) {
+          throw new Error(`identity ${JSON.stringify(identity)} has two homes: ${table[identity]} and ${deptId}`);
+        }
+        table[identity] = deptId;
+      }
+    }
+  }
+  return table;
+})();
+
+/** The home department for an identity, or 'custom' when the shipped table does not know it.
+ *  Same three steps as `department-groups.ts`'s `departmentOf`: exact lookup on the
+ *  alias-resolved identity, then the slug normalizer so a legacy spelling
+ *  (`dept-marketing`, `ceo`) lands on the same home the task screens give it. */
+function homeDepartmentOf(identity: string): string {
+  const resolved = ALIASES[identity] ?? identity;
+  const exact = HOME_LOOKUP[resolved];
+  if (exact) return exact;
+  const canonical = canonicalDeptSlug(identity);
+  return HOME_LOOKUP[ALIASES[canonical] ?? canonical] ?? 'custom';
+}
 
 /** The four department-identity columns every `sops` write must carry. */
 export interface SopDepartmentFields {
@@ -88,7 +144,7 @@ export function sopDepartmentFields(written: string | null | undefined): SopDepa
     return { department: aliased, department_original: original, specialty: aliased, home_department: aliased };
   }
 
-  const home = departmentOf(aliased);
+  const home = homeDepartmentOf(aliased);
   if (home === 'custom') {
     // A client's own department: specialty keeps the written spelling and the
     // department column is left exactly as written — never refiled.

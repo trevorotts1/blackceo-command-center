@@ -23,7 +23,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { migrations, migrationIds, runMigrations } from '../../src/lib/db/migrations';
 import { schema } from '../../src/lib/db/schema';
-import { sopDepartmentFields } from '../../src/lib/sop-departments';
+import { sopDepartmentFields, SOP_HOME_DEPARTMENT_IDS } from '../../src/lib/sop-departments';
 import { seedStarterSOPs } from '../../src/lib/sops-seed';
 
 const MIGRATION_188 = migrations.find((m) => m.id === '188');
@@ -576,4 +576,48 @@ test('migration 188 is registered exactly once and the full chain applies it', (
   const audit = db.prepare("SELECT * FROM sop_move_audit WHERE id = '188'").get();
   assert.ok(audit, 'the audit row must exist after a real chain run');
   db.close();
+});
+
+// ── s12: the helper's local shipped table agrees with department-groups.ts ──
+// `src/lib/sop-departments.ts` builds its own home lookup from the vendored
+// JSON on purpose (importing `department-groups.ts` from the migrations graph
+// strands canonical-departments' route typegen — see that file's header and
+// departments.config.ts's LOCAL_LOOKUP note). This guard is what keeps the
+// second copy honest: it must answer exactly what `departmentOf` answers.
+test('s12 — sopDepartmentFields agrees with departmentOf for every shipped identity and alias', async () => {
+  const { departmentOf } = await import('../../src/lib/routing/department-groups');
+  const raw = (await import('../../src/lib/routing/department-groups.json')).default as unknown as {
+    aliases: Record<string, string>;
+    departments: Record<string, Record<string, unknown>>;
+  };
+  const identities = new Set<string>();
+  for (const [id, dept] of Object.entries(raw.departments)) {
+    identities.add(id);
+    for (const listName of ['specialties', 'industry', 'library_only', 'compatibility']) {
+      for (const identity of (dept[listName] as string[] | undefined) ?? []) identities.add(identity);
+    }
+  }
+  for (const alias of Object.keys(raw.aliases)) identities.add(alias);
+
+  // A HOME id is not one of the identity lists `departmentOf` resolves (only its
+  // specialties are), and the spec files it as itself — so it is compared
+  // against itself, not against departmentOf.
+  const HOME_IDS = new Set([...SOP_HOME_DEPARTMENT_IDS]);
+  const diffs: string[] = [];
+  for (const identity of identities) {
+    if (HOME_IDS.has(identity)) continue;
+    const expected = departmentOf(identity);
+    const got = sopDepartmentFields(identity).home_department;
+    if (expected !== got) diffs.push(`${identity}: departmentOf=${expected} helper=${got}`);
+  }
+  assert.deepEqual(diffs, [], `helper and departmentOf disagree on ${diffs.length}: ${diffs.slice(0, 5).join('; ')}`);
+
+  // The normalizer path too: legacy slugs land on the same home.
+  for (const legacy of ['dept-marketing', 'DEPT-SALES', 'ceo', 'video-production', 'sales-dept']) {
+    assert.equal(
+      sopDepartmentFields(legacy).home_department,
+      departmentOf(legacy),
+      `legacy identity ${legacy} must resolve to the same home`,
+    );
+  }
 });
