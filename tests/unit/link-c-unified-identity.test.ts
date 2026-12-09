@@ -13,11 +13,15 @@
  *           Cookie Path Attribute is enabled, and Bypass disables edge
  *           enforcement for the matching path only.
  *
- * The registry subject list stays authoritative: an Access token whose signed
- * email is not a registered subject is refused on every kind of host. The
- * `kind: 'self'` email-list relaxation and the LINK-6 issuance relaxation are
- * NOT part of this branch — both contradict the items 07 + 13 contract that
- * readiness and issuance answer the same question the same way.
+ * The registry subject list stays authoritative on a `client` box: an Access
+ * token whose signed email is neither a registered subject nor (when set) in
+ * `allowedEmails` is refused there. On a `self` box (the client's own box) ONE
+ * email list rules — Cloudflare's — so a token that passed signature, issuer,
+ * audience, expiry and nbf is accepted and its signed email is the identity
+ * even when the registry list is empty or does not hold it (H4, Trevor
+ * 2026-12-09). An explicit `allowedEmails` list, when set, still applies on
+ * both kinds of box. The LINK-6 issuance relaxation is NOT part of this
+ * branch (H5 owns it).
  *
  * Isolated: no DB, no network (JWKS fetch stubbed), made-up hosts.
  */
@@ -93,14 +97,36 @@ test('a registered email is the identity on a self box', async () => {
   assert.equal(context.email, 'contact@lane.example');
 });
 
-test('a signed email outside the registry subject list is refused on every kind of box', async () => {
+test('a signed email outside the registry subject list is the identity on a self box, refused on a client box (H4)', async () => {
   const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
-  for (const host of [selfHost, clientHost]) {
-    await assert.rejects(
-      resolveTenantContext(request(host, { 'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example') })),
-      `${host} must only accept a registered subject`,
-    );
-  }
+  // H4: the client's own box accepts a valid sign-in and its signed email is
+  // the identity — there is no second list to be missing from.
+  const selfContext = await resolveTenantContext(request(selfHost, {
+    'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example'),
+  }));
+  assert.equal(selfContext.subject, 'stranger@elsewhere.example');
+  assert.equal(selfContext.email, 'stranger@elsewhere.example');
+  // BLOCKING if broken: a `client` box never accepts an unlisted email.
+  await assert.rejects(
+    resolveTenantContext(request(clientHost, { 'cf-access-jwt-assertion': accessJwt('stranger@elsewhere.example') })),
+    'a client box must only accept a registered subject',
+  );
+});
+
+test('an empty subject list still accepts a valid sign-in on a self box (H4)', async () => {
+  const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
+  await withRegistry({ [selfHost]: { ...registeredSelf, subjects: [] } }, async () => {
+    const context = await resolveTenantContext(request(selfHost, {
+      'cf-access-jwt-assertion': accessJwt('owner@anywhere.example'),
+    }));
+    assert.equal(context.subject, 'owner@anywhere.example');
+  });
+  // A client registration with no list cannot verify anyone at all.
+  await withRegistry({ [clientHost]: { ...registeredClient, subjects: [] } }, async () => {
+    await assert.rejects(resolveTenantContext(request(clientHost, {
+      'cf-access-jwt-assertion': accessJwt('contact@lane.example'),
+    })));
+  });
 });
 
 test('a wrong audience is refused everywhere', async () => {
@@ -128,13 +154,21 @@ test('an explicit allowedEmails list is still honoured on a self box', async () 
   });
 });
 
-test('issuance: a self registration without the Access triple is refused by name (items 07 + 13)', async () => {
+test('ROW H5: a self registration without the Access triple still sends the link', async () => {
   const { invitationPrerequisites } = await import('../../src/lib/auth/tenant-context');
   await withRegistry({ [selfHost]: { ...identity, kind: 'self' } }, () => {
     const gate = invitationPrerequisites({ kind: 'self', installationId: identity.installationId, host: selfHost });
-    assert.equal(gate.issuable, false);
-    assert.deepEqual(gate.reasons, ['access_identity_unregistered']);
+    // Trevor's order (row H5): the missing registration is a signal, never a
+    // block on sending the link.
+    assert.equal(gate.issuable, true);
+    assert.deepEqual(gate.reasons, []);
+    assert.equal(gate.registrationIdentityMissing, true);
   });
+  // The completeness rule the review bar calls BLOCKING is unchanged: a
+  // `client` host never becomes issuable through this relaxation.
+  const client = invitationPrerequisites({ kind: 'client', installationId: identity.installationId, host: clientHost });
+  assert.equal(client.issuable, false);
+  assert.ok(client.reasons.includes('dedicated_self_registration'));
 });
 
 test('a session signed with the main token still verifies after a dedicated secret is added (LINK-9)', async () => {

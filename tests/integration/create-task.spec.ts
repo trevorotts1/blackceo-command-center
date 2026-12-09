@@ -108,6 +108,18 @@ test.beforeAll(async () => {
       '/api/clients',
       '/api/logo',
       '/api/system/status',
+      // RV-03 (fix): the board render ALSO fires these from components the
+      // warm list above missed — AgentsSidebar's `/api/departments` and the
+      // three board banners' `/api/health/deep` (PersonaGroundingBanner,
+      // Skill6BoardDriftBanner, AnthologyBoardDriftBanner). In job
+      // 147249314629 (main 6ce3601f6b) the FIRST hit of /api/health/deep
+      // compiled at 06:06:45 INSIDE the workspace-create test: the Save POST
+      // queued behind that compile, the 5s modal-close check at line 748
+      // expired, and the retry (routes now warm) passed — the "1 flaky" this
+      // order is about. Warming them here moves that compile out of every
+      // test window; the assertions are unchanged.
+      '/api/health/deep',
+      '/api/departments',
     ]) {
       await probe.get(path, { timeout: 60_000 }).catch(() => undefined);
     }

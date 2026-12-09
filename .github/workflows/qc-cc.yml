@@ -208,7 +208,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: trevorotts1/openclaw-onboarding
-          ref: main
+          # ROW H5: pinned to the paired acceptance revision that expects a self box
+          # with a missing Access triple to warn but stay ready (onboarding branch
+          # dec8/ROW-H5-paired). Return to `main` once that lands there.
+          ref: 5e9d5340de1f447086b717516199202d5175b9ee
           path: paired-onboarding
           persist-credentials: false
 
@@ -1032,6 +1035,9 @@ jobs:
         with:
           browsers: chromium
         timeout-minutes: 20
+
+      - name: Warm-list regression lock (every board-render route is pre-compiled)
+        run: node --import tsx --test tests/unit/create-task-warm-list-covers-board.test.ts
 
       - name: Run create-task e2e (untouched picker + chosen specialty)
         run: npm run test:e2e:create-task

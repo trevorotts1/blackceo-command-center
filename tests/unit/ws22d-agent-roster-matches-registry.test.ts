@@ -262,11 +262,23 @@ test('[WS22-d] a client custom agent and a custom department stay active', () =>
     );
   ins('zz-ws22-uuid-0000-custom-agent', 'Custom Helper', 'specialist', 'zz-ws22-marketing');
   ins('zz-ws22-hexhead', 'ZZ Custom Department Head', 'specialist', 'zz-ws22-custom');
+  // FIX-A6: heads minted by the departments route now carry role
+  // "Head Of <name>" in their OWN workspace; reconcile must protect that
+  // workspace exactly like the old suffix did (on main the seed head row
+  // below is retired because nothing marks the workspace custom).
+  run(
+    `INSERT OR IGNORE INTO workspaces (id, name, slug, description, icon, company_id, sort_order, created_at, updated_at)
+     VALUES ('zz-ws22-custom2', 'ZZ WS22 Custom2', 'zz-ws22-custom2', 'custom', '🏢', 'default', 610, ?, ?)`,
+    [now(), now()],
+  );
+  ins('zz-ws22-hexhead2', 'Head Of ZZ Custom2', 'specialist', 'zz-ws22-custom2');
+  ins('head-agent-zz-ws22-custom2', 'Head Of Custom2', 'specialist', 'zz-ws22-custom2');
   ins('head-agent-zz-ws22-custom', 'Head Of Custom', 'specialist', 'zz-ws22-custom');
   ins('qc-agent-zz-ws22-custom', 'QC Custom', 'specialist', 'zz-ws22-custom');
   ins('zz-ws22-wrongly-retired', 'Was Retired', 'specialist', 'zz-ws22-sales', 0);
   reconcileAgentRoster(DB(), registry());
-  for (const id of ['zz-ws22-uuid-0000-custom-agent', 'zz-ws22-hexhead', 'head-agent-zz-ws22-custom',
+  for (const id of ['zz-ws22-uuid-0000-custom-agent', 'zz-ws22-hexhead', 'zz-ws22-hexhead2',
+    'head-agent-zz-ws22-custom2', 'head-agent-zz-ws22-custom',
     'qc-agent-zz-ws22-custom', 'zz-ws22-wrongly-retired']) {
     const r = DB().prepare('SELECT is_active FROM agents WHERE id = ?').get(id) as { is_active: number };
     assert.equal(r.is_active, 1, `${id} must stay active`);

@@ -167,19 +167,23 @@ test('valid signed Access identity opens the short link with no prior cookie', a
   }
 });
 
-test('unregistered Access identity refuses issuance with a safe compatibility error', async () => {
+test('ROW H5: an unregistered self box still mints the link', async () => {
   const saved = process.env.MC_TENANT_REGISTRY_JSON;
   process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [host]: {
     tenantId: 'isr001-tenant', companyId: 'isr001-company', installationId: 'isr001-install', kind: 'self',
   } });
   try {
     const { POST: invite } = await import('../../src/app/api/auth/interview-invitation/route');
-    const refused = await invite(req('/api/auth/interview-invitation', {
+    const issued = await invite(req('/api/auth/interview-invitation', {
       headers: { authorization: `Bearer ${token}` },
       body: { recipientHash: 'c'.repeat(64) },
     }));
-    assert.equal(refused.status, 409);
-    assert.equal((await refused.json()).error, 'access_identity_unregistered');
+    // Trevor's order (row H5): a missing registration no longer blocks
+    // sending the link.
+    assert.equal(issued.status, 200, JSON.stringify(await issued.clone().json()));
+    const receipt = await issued.json();
+    assert.equal(receipt.protocol, 'interview-invitation.v1');
+    assert.ok(String(receipt.url).startsWith(`https://${host}/interview?enroll=`));
   } finally {
     process.env.MC_TENANT_REGISTRY_JSON = saved;
   }
@@ -191,7 +195,11 @@ test('wrong owner, issuer, audience, expired, forged Access tokens are rejected'
     const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
     const context = (jwt: string) =>
       resolveTenantContext(req('/api/interview/state', { headers: { 'cf-access-jwt-assertion': jwt } }));
-    await assert.rejects(context(accessJwt('intruder-subject')), 'wrong subject');
+    // H4: on the client's own box (kind 'self') a valid sign-in's signed email
+    // is the identity — the one list that rules is Cloudflare's. Every other
+    // JWT check stays enforced; `allowedEmails` (when set) still gates.
+    const stranger = await context(accessJwt('intruder-subject'));
+    assert.equal(stranger.subject, 'owner@isr001.example', 'the signed email is the identity, not the opaque sub');
     await assert.rejects(context(accessJwt('owner-subject-1', { iss: 'https://evil.example' })), 'wrong issuer');
     await assert.rejects(context(accessJwt('owner-subject-1', { aud: ['wrong-audience'] })), 'wrong audience');
     await assert.rejects(

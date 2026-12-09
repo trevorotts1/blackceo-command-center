@@ -55,7 +55,7 @@
 #   T7 import/service search evidence: no active runtime caller imports
 #      this copy outside its own package (documents the no-delete
 #      rationale). The parity tooling names the package to VERIFY it
-#      (scripts/sync-presentation-engine.*) and is excluded by name, like
+#      (scripts/sync-presentation-engine.*) and and the pin-parity checker + its test are excluded by name, like
 #      this test itself; any other hit fails.
 #
 # Usage: bash tests/unit/pres039-engine-origin.test.sh
@@ -292,7 +292,7 @@ fi
 # they name the package to verify it (sys.path + module import in this test;
 # the recorded source_path inside the captured pre-sync state.json; per-file
 # hash checks in the sync scripts), not as production runtime callers.
-T7_HITS="$(cd "$WT" && git grep -l "presentation_job" -- ':!presentation_job' -- ':/src' ':/scripts' ':/tests' ':/package.json' 2>/dev/null | grep -vE "pres039|sync-presentation-engine" | head -n 20)"
+T7_HITS="$(cd "$WT" && git grep -l "presentation_job" -- ':!presentation_job' -- ':/src' ':/scripts' ':/tests' ':/package.json' 2>/dev/null | grep -vE "pres039|sync-presentation-engine|check-presentation-engine-pin-parity|presentation-engine-pin-parity" | head -n 20)"
 T7_CODE_HITS="$(echo "$T7_HITS" | grep -vE '\.ts$|\.test\.ts$' || true)"
 if [ -z "$T7_CODE_HITS" ]; then
   ok "T7 no active runtime importer outside package (refs only in comments/TS docs)"

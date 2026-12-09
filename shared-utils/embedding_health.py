@@ -56,6 +56,7 @@ EXIT CODES
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sqlite3
@@ -162,6 +163,95 @@ def _dominant(hist: dict) -> str | None:
     if not hist:
         return None
     return max(hist.items(), key=lambda kv: kv[1])[0]
+
+# ---------------------------------------------------------------------------
+# Persona-index engine resolution (D6 / WS14-c)
+# ---------------------------------------------------------------------------
+# The persona index records the engine it was built with (row provider/model).
+# The search path (persona-selector-v2.py -> semantic_task_fit.py) already
+# dispatches on that stamp: local ollama rows are queried with the local Ollama
+# model, gemini rows with Gemini. This health check must describe THAT engine —
+# not the SOP store's provider. Using the SOP provider here made a box with
+# SOP_EMBEDDING_PROVIDER=ollama report a correct gemini persona index as
+# "keyword-only" and claim "this app expects ollama", which was false.
+
+def persona_index_engine(db_path: str) -> dict:
+    """The engine the persona index itself records. Never raises.
+
+    Returns {provider, model, dims, rows} from the row stamp, or all-None when
+    the index is missing/empty/unreadable (caller reports that separately).
+    """
+    blank = {"provider": None, "model": None, "dims": None, "rows": 0}
+    if not db_path or not os.path.isfile(db_path):
+        return blank
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        cur = conn.cursor()
+        if not _table_exists(cur, "embeddings"):
+            return blank
+        cols = _columns(cur, "embeddings")
+        if "model" not in cols:
+            return blank
+        prov = "COALESCE(NULLIF(provider, ''), '(unknown)')" if "provider" in cols else "'(unknown)'"
+        hist = {}
+        for model, provider, cnt in cur.execute(
+            f"SELECT COALESCE(NULLIF(model, ''), '(unknown)'), {prov}, COUNT(*) "
+            f"FROM embeddings GROUP BY 1, 2"
+        ):
+            hist[(str(model), str(provider))] = int(cnt)
+        if not hist:
+            return blank
+        (model, provider), rows = max(hist.items(), key=lambda kv: kv[1])
+        dims = None
+        if "dim" in cols:
+            row = cur.execute(
+                "SELECT dim FROM embeddings WHERE model = ? LIMIT 1", (model,)
+            ).fetchone()
+            dims = int(row[0]) if row and row[0] is not None else None
+        return {"provider": provider, "model": model, "dims": dims, "rows": int(rows)}
+    except Exception:  # noqa: BLE001 — a health surface never raises
+        return blank
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+def persona_engine_available(provider: str | None) -> "tuple[bool, str]":
+    """Can THIS box search a persona index stamped with ``provider``? (probe only)
+
+    gemini/google: the search runs in persona-selector-v2.py's process via
+      `google.genai`. The Command Center shells out with the first `python3` on
+      its PATH; if that interpreter has no google-genai SDK the search silently
+      falls back to keyword, so the engine is genuinely unavailable to the app.
+    ollama: the query embed goes to loopback Ollama (embedding_engine.
+      OLLAMA_EMBED_URL). Reachability of a network service is not probed here
+      (this script must stay offline and fast); reported as available and the
+      caller reads `semantic_ready` from the row stamp as before.
+    No provider / unknown: unavailable, and the caller prints the reason.
+    """
+    p = (provider or "").strip().lower()
+    if p in ("gemini", "google"):
+        try:
+            import importlib.util as _ilu
+            found = _ilu.find_spec("google.genai") is not None
+        except Exception:
+            found = False
+        if found:
+            return True, "google-genai SDK importable by this python3"
+        return False, (
+            f"this box's python3 ({sys.executable}) cannot import google.genai "
+            f"— the persona index needs the google-genai SDK to be searched "
+            f"semantically"
+        )
+    if p == "ollama":
+        return True, "loopback Ollama (not probed by this offline check)"
+    if p in ("", "none", "(unknown)"):
+        return False, "the persona index records no engine"
+    return False, f"the persona index records an engine this check cannot drive: {p}"
+
 
 
 def inspect_store(
@@ -326,6 +416,7 @@ def build_report(
     sop_active_provider: str | None,
     sop_active_model: str | None = None,
     sop_active_dims: int | None = None,
+    engine_available: bool | None = None,
 ) -> dict:
     # SOP canonical model follows the box's active provider when known
     # (passed in by the CC, which resolves it from key availability WITHOUT
@@ -348,8 +439,25 @@ def build_report(
             GEMINI_MODEL, "google", GEMINI_DIMS
         )
 
-    # The persona index follows the box: local Ollama mode expects it local too.
-    if ap == "ollama":
+    # The persona index follows the engine ITS OWN ROWS record (D6): the
+    # selector's search path dispatches on that stamp, so health must too.
+    # Only when the index records no engine at all does it fall back to the
+    # box's expectations (local mode -> local model, else the pinned Google
+    # model), exactly as before, so an unbuilt index still reports a target.
+    stamp = persona_index_engine(persona_db)
+    if stamp["model"]:
+        # Speak the app's own provider vocabulary: index rows are stamped
+        # provider='gemini' while the selector's engine name for the same
+        # model is 'google'. PROVIDER_BY_MODEL is the one mapping.
+        persona_provider = (
+            PROVIDER_BY_MODEL.get(stamp["model"]) or stamp["provider"] or "unknown"
+        )
+        persona_canon = (
+            stamp["model"],
+            persona_provider,
+            stamp["dims"] if stamp["dims"] is not None else 0,
+        )
+    elif ap == "ollama":
         persona_canon = (sop_canon_model, "ollama", sop_canon_dims)
     else:
         persona_canon = (GEMINI_MODEL, "google", GEMINI_DIMS)
@@ -363,6 +471,35 @@ def build_report(
         canonical_provider=persona_canon[1],
         canonical_dims=persona_canon[2],
     )
+    # The row stamp agrees with the search space; now ask whether the app can
+    # actually DRIVE that engine. A correct index on a box whose interpreter
+    # lacks the SDK is still keyword-only — say so with the real reason, and
+    # name the missing engine so the operator knows what to install. This is a
+    # SEPARATE leg: semantic_ready keeps reporting row truth (an intact index
+    # stays visible), while `searchable` and the overall status tell the truth.
+    if engine_available is None:
+        engine_ok, engine_reason = persona_engine_available(persona_canon[1])
+    else:
+        engine_ok = bool(engine_available)
+        engine_reason = (
+            "engine availability supplied by the caller"
+            if engine_ok else f"the {persona_canon[1]} engine is not available on this box"
+        )
+    persona["engine"] = persona_canon[1]
+    persona["engine_available"] = engine_ok
+    persona["engine_reason"] = engine_reason
+    persona["searchable"] = bool(persona["semantic_ready"] and engine_ok)
+    if persona["total_rows"] > 0 and not engine_ok:
+        persona["needs_engine"] = {
+            "provider": persona_canon[1],
+            "model": persona_canon[0],
+            "reason": engine_reason,
+        }
+        persona["notes"].append(
+            f"persona_index: {persona['total_rows']} row(s) on {persona_canon[0]} "
+            f"({persona_canon[1]}), but {engine_reason} — semantic persona search "
+            f"is DISABLED (keyword-only) until that engine is available."
+        )
     sop = inspect_store(
         store="sop_index",
         db_path=sop_db,
@@ -387,12 +524,14 @@ def build_report(
     asymmetric = False
     detail = "both stores agree (same provider, both semantic-ready or both keyword-only)."
 
-    p_ready = bool(persona["semantic_ready"])
+    # Searchability is the leg that matters: an intact index the app cannot
+    # drive is exactly the "keyword-only" the health block must not hide.
+    p_search = bool(persona.get("searchable"))
     s_ready = bool(sop["semantic_ready"])
     p_prov = persona["provider"]
     s_prov = sop["provider"]
 
-    if p_ready != s_ready:
+    if p_search != s_ready:
         asymmetric = True
         semantic = "sop" if s_ready else "persona"
         keyword = "persona" if s_ready else "sop"
@@ -402,7 +541,15 @@ def build_report(
             f"class of split the analysis calls out — e.g. an OpenAI-only box gets "
             f"semantic SOP routing but keyword-only persona Layer-5."
         )
-    elif p_ready and s_ready and p_prov and s_prov and p_prov != s_prov:
+        if keyword == "persona" and persona.get("needs_engine"):
+            detail = (
+                f"ASYMMETRIC: sop_index is semantic-ready but the persona index "
+                f"cannot be searched: it records {persona.get('model')} "
+                f"({persona.get('engine')}) and {persona['needs_engine']['reason']}. "
+                f"The index itself is intact — no re-embed is needed to fix this; "
+                f"make {persona.get('engine')} usable by the app's python3."
+            )
+    elif p_search and s_ready and p_prov and s_prov and p_prov != s_prov:
         asymmetric = True
         detail = (
             f"ASYMMETRIC: persona_index effective provider is '{p_prov}' but "
@@ -410,12 +557,19 @@ def build_report(
             f"vector spaces; matching quality is inconsistent across layers."
         )
 
-    degraded = bool(persona["degraded"] or sop["degraded"] or asymmetric)
+    degraded = bool(
+        persona["degraded"] or sop["degraded"] or asymmetric
+        or (persona["total_rows"] > 0 and not persona.get("searchable"))
+    )
 
     # Plain-language operator hint when a whole store sits on ONE known provider
     # that is not the provider the app asked for (a setting, not a fault).
+    # A persona-index engine problem is already named in `needs_engine`; the
+    # SOP-provider advice does not apply to it and must not be given for it.
     mismatch_hint = None
     for st in (sop, persona):
+        if st is persona:
+            continue
         dominant_provider = st.get("provider")
         if (st.get("total_rows") and st.get("foreign_provider_rows") == st.get("total_rows")
                 and dominant_provider in ("google", "openai", "ollama")
@@ -445,10 +599,14 @@ def format_line(report: dict) -> str:
     def one(store: dict) -> str:
         prov = store.get("provider") or "none"
         model = store.get("model") or "-"
+        searchable = store.get("searchable")
+        ready = "yes" if store["semantic_ready"] else "NO"
+        if searchable is False:
+            ready = "NO (engine unavailable)"
         return (
             f"{store['store']}={prov}/{model} "
             f"rows={store['total_rows']} stale={store['stale_rows']} "
-            f"semantic={'yes' if store['semantic_ready'] else 'NO'}"
+            f"semantic={ready}"
         )
 
     flag = "ASYMMETRIC" if report["asymmetric"] else report["status"].upper()
@@ -471,6 +629,15 @@ def main(argv=None) -> int:
                         help="ollama only: the local model the CC is configured with.")
     parser.add_argument("--sop-active-dims", type=int, default=None,
                         help="ollama only: that model's vector dims.")
+    parser.add_argument(
+        "--persona-engine-available",
+        default=None,
+        choices=["yes", "no"],
+        help="The app's own answer to 'can THIS process drive the persona "
+             "index's engine' (the CC probes it and passes it, because the "
+             "search runs in the app's python3, not this probe's). Unset: "
+             "self-probe.",
+    )
     parser.add_argument("--format", default="json", choices=["json", "line"])
     parser.add_argument(
         "--strict",
@@ -486,6 +653,10 @@ def main(argv=None) -> int:
             sop_active_provider=args.sop_active_provider,
             sop_active_model=args.sop_active_model,
             sop_active_dims=args.sop_active_dims,
+            engine_available=(
+                None if args.persona_engine_available is None
+                else args.persona_engine_available == "yes"
+            ),
         )
     except Exception as exc:  # noqa: BLE001 — last-resort guard, never crash
         report = {

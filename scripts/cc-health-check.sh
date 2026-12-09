@@ -924,6 +924,12 @@ if [[ "$EMB_PROVIDER" =~ ^(google|openai|ollama|none)$ ]]; then
     [[ "$EMB_DIMS" =~ ^[0-9]+$ ]] && EMB_ARGS+=(--sop-active-dims "$EMB_DIMS")
   fi
 fi
+# D6/WS14-c: persona semantic search runs in the app's python3 (the selector
+# spawn, no -s), so ask THAT interpreter whether it can import google.genai.
+# The probe's own interpreter (python3 -s) cannot answer for the app.
+EMB_PERSONA_ENGINE="no"
+python3 -c 'import importlib.util as u; raise SystemExit(0 if u.find_spec("google.genai") else 1)' >/dev/null 2>&1 && EMB_PERSONA_ENGINE="yes"
+EMB_ARGS+=(--persona-engine-available "$EMB_PERSONA_ENGINE")
 if [[ -f "$EMB_SCRIPT" ]]; then
   EMB_JSON=$(python3 -s "$EMB_SCRIPT" --format json --sop-db "${DATABASE_PATH:-$(pwd)/mission-control.db}" ${EMB_ARGS[@]+"${EMB_ARGS[@]}"} 2>/dev/null \
     || echo '{"check":"dual_store_embedding_health","degraded":true,"asymmetric":false,"asymmetric_detail":"embedding_health.py probe failed","source":"error"}')

@@ -104,13 +104,11 @@ export async function GET(req:NextRequest) {
     //     at readiness instead of after the owner waits for a link.
     const warnings:string[]=[];
     if(enrollment && tenantSecretIsFallback()) warnings.push('enrollment_secret_fallback');
-    // Items (9) + 13: this warning stays for the operators and older consumers
-    // that read it, but it is no longer the ONLY place the gap appears — the
-    // same condition now also fails `ready` below through the shared issuance
-    // predicate, so a readiness answer can never authorize an invitation the
-    // registry will refuse.
+    // Items (9) + 13: a warning for operators and older consumers. ROW H5:
+    // a missing registration no longer fails `ready` on a `self` box, so the
+    // warning is driven by the signal itself, not by a blocking reason.
     const invitationGate=invitationPrerequisites(context);
-    if(context.kind==='self' && !invitationGate.issuable && invitationGate.reasons.includes('access_identity_unregistered')) warnings.push('missing_registry_identity');
+    if(context.kind==='self' && invitationGate.registrationIdentityMissing) warnings.push('missing_registry_identity');
     const foundation=verifyStandardFoundation(state);
     if(state?.buildType==='standard-first' && !foundation.ready) missing.push('standard_foundation_unverified');
     // `runtimeReady` is the whole answer EXCEPT issuance eligibility: legacy

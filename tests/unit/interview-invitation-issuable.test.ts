@@ -53,16 +53,17 @@ test('predicate: a complete registered host is issuable', async () => {
   const { invitationPrerequisites } = await import('../../src/lib/auth/tenant-context');
   await withRegistry(registered, () => {
     const gate = invitationPrerequisites({ kind: 'self', installationId: identity.installationId, host });
-    assert.deepEqual(gate, { issuable: true, reasons: [] });
+    assert.deepEqual(gate, { issuable: true, reasons: [], registrationIdentityMissing: false });
   });
 });
 
-test('predicate: an identity-only registry (no Access triple) is not issuable', async () => {
+test('ROW H5: an identity-only self registration is a signal, not a block', async () => {
   const { invitationPrerequisites } = await import('../../src/lib/auth/tenant-context');
   await withRegistry({ ...identity, kind: 'self' }, () => {
     const gate = invitationPrerequisites({ kind: 'self', installationId: identity.installationId, host });
-    assert.equal(gate.issuable, false);
-    assert.deepEqual(gate.reasons, ['access_identity_unregistered']);
+    assert.equal(gate.issuable, true);
+    assert.deepEqual(gate.reasons, []);
+    assert.equal(gate.registrationIdentityMissing, true);
   });
 });
 
@@ -78,14 +79,15 @@ test('predicate: foreign installation and non-self registration fail on their ow
   });
 });
 
-test('predicate: an unregistered host is not issuable', async () => {
+test('ROW H5: a self host absent from the registry is a signal, not a block', async () => {
   const { invitationPrerequisites } = await import('../../src/lib/auth/tenant-context');
   const saved = process.env.MC_TENANT_REGISTRY_JSON;
   process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ 'someone-else.example': registered });
   try {
     const gate = invitationPrerequisites({ kind: 'self', installationId: identity.installationId, host });
-    assert.equal(gate.issuable, false);
-    assert.ok(gate.reasons.includes('access_identity_unregistered'));
+    assert.equal(gate.issuable, true);
+    assert.deepEqual(gate.reasons, []);
+    assert.equal(gate.registrationIdentityMissing, true);
   } finally {
     if (saved === undefined) delete process.env.MC_TENANT_REGISTRY_JSON;
     else process.env.MC_TENANT_REGISTRY_JSON = saved;
@@ -123,20 +125,21 @@ test.before(async () => {
   run("INSERT OR IGNORE INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)", [randomUUID(), 'General Task', 'general-task', identity.companyId]);
 });
 
-test('readiness: identity-only registry reports not-issuable AND not-ready (items 07 + 13)', async () => {
+test('ROW H5: readiness warns about a missing registration but still says ready', async () => {
   const { GET } = await import('../../src/app/api/auth/interview-ready/route');
   const req = () => new NextRequest(`https://${host}/api/auth/interview-ready`, { headers: { host, authorization: `Bearer ${token}` } });
   await withRegistry({ ...identity, kind: 'self' }, async () => {
     const response = await GET(req());
     const body = await response.json();
-    assert.equal(response.status, 503, JSON.stringify(body));
-    assert.equal(body.ready, false);
-    assert.equal(body.capabilities.invitationIssuable, false);
-    // Item 13: enrollment is issuance capability, so it is false here too, and
-    // the signing-secret diagnostic stays separate and truthful.
-    assert.equal(body.capabilities.enrollment, false);
+    // The missing registration no longer fails readiness or issuance — it is
+    // reported as a warning so the operator can still provision the real
+    // per-host issuer/audience/subjects.
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.ready, true);
+    assert.equal(body.capabilities.invitationIssuable, true);
+    assert.equal(body.capabilities.enrollment, true);
     assert.equal(body.capabilities.signingSecretConfigured, true);
-    assert.ok(body.missing.includes('access_identity_unregistered'), JSON.stringify(body.missing));
+    assert.ok(!body.missing.includes('access_identity_unregistered'), JSON.stringify(body.missing));
     assert.ok(body.warnings.includes('missing_registry_identity'), JSON.stringify(body.warnings));
     // Runtime health stays a separate, still-truthful answer.
     assert.equal(body.capabilities.runtimeReady, true, JSON.stringify(body.capabilities));
@@ -150,11 +153,12 @@ test('readiness: identity-only registry reports not-issuable AND not-ready (item
     assert.equal(body.capabilities.invitationIssuable, true);
     assert.equal(body.capabilities.enrollment, true);
     assert.equal(body.capabilities.runtimeReady, true);
+    assert.ok(!body.warnings.includes('missing_registry_identity'), JSON.stringify(body.warnings));
     assert.ok(!body.missing.includes('access_identity_unregistered'), JSON.stringify(body.missing));
   });
 });
 
-test('issuance: the unregistered host is refused by name, before any readiness claim', async () => {
+test('ROW H5: the unregistered self host still gets a minted link', async () => {
   const { createInterviewInvitation } = await import('../../src/lib/interview/invitation');
   const req = () => new NextRequest(`https://${host}/api/auth/interview-invitation`, {
     method: 'POST', headers: { host, authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ recipientHash: 'a'.repeat(64) }),
@@ -162,8 +166,9 @@ test('issuance: the unregistered host is refused by name, before any readiness c
   await withRegistry({ ...identity, kind: 'self' }, async () => {
     const response = await createInterviewInvitation(req(), 'a'.repeat(64));
     const body = await response.json();
-    assert.equal(response.status, 409, JSON.stringify(body));
-    assert.equal(body.error, 'access_identity_unregistered');
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.protocol, 'interview-invitation.v1');
+    assert.ok(String(body.url).startsWith(`https://${host}/interview?enroll=`));
   });
   await withRegistry(registered, async () => {
     const response = await createInterviewInvitation(req(), 'a'.repeat(64));

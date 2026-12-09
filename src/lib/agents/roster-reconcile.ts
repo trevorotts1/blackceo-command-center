@@ -119,9 +119,25 @@ const SEED_ROLE_TYPES = new Set(['healer', 'deep-research']);
 const MINTED_HEAD_ID = /^[0-9a-f]{16}$/;
 
 /** A row the shipped seeders wrote (never a client's own agent). */
+function isCoreSeedRow(row: { id: string; role_type?: string | null }): boolean {
+  return SEED_ID.test(row.id) || SEED_EXACT_IDS.has(row.id) || SEED_ROLE_TYPES.has(row.role_type ?? '');
+}
+
 function isShippedSeedRow(row: { id: string; role?: string | null; role_type?: string | null }): boolean {
-  if (SEED_ID.test(row.id) || SEED_EXACT_IDS.has(row.id) || SEED_ROLE_TYPES.has(row.role_type ?? '')) return true;
+  if (isCoreSeedRow(row)) return true;
   return MINTED_HEAD_ID.test(row.id) && /Department Head$/.test(row.role ?? '');
+}
+
+/**
+ * The head the departments route gives a client-created department.
+ * FIX-A6: new rows carry role "Head Of <name>"; rows minted before that
+ * change carry "<name> Department Head". Both mark a custom department's
+ * head whose rows are never retired -- accepting only the new spelling
+ * would retire every pre-existing custom head on the next reconcile.
+ */
+function isCustomDepartmentHead(row: { id: string; role?: string | null; role_type?: string | null }): boolean {
+  const role = row.role ?? '';
+  return !isShippedSeedRow(row) && (/Department Head$/.test(role) || role.startsWith('Head Of '));
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
@@ -209,6 +225,13 @@ export function reconcileAgentRoster(
     }
   } catch (err) {
     console.log(`[roster-reconcile] workspaces unreadable, treating every workspace as shipped: ${(err as Error).message}`);
+  }
+
+  // Also a client-created workspace: the departments route gives it a head
+  // whose role is "Head Of <name>" or "<name> Department Head". Its seeded
+  // head/trio rows are the client's too and are never retired.
+  for (const row of rows) {
+    if (row.workspace_id && isCustomDepartmentHead(row)) customWorkspaces.add(row.workspace_id);
   }
 
   // A head row is the one its workspace points at (migration 028). Its name is
