@@ -1,8 +1,8 @@
 /**
  * WS22-d — the agent table matches the real roster (status rows A4, A6, F6).
  *
- * PROOF (lane copy of the live database /Users/blackceomacmini/data/mission-control.db,
- * migration 187, measured 2026-12-08 6:30 PM Eastern):
+ * PROOF (lane copy of the live database — the Command Center's own
+ * DATABASE_PATH — migration 187, measured 2026-12-08 6:30 PM Eastern):
  *   414 `agents` rows for 70 registered OpenClaw agents.
  *     specialist dept-*        67   one per WORKSPACE, not per gateway agent
  *     specialist other          5
