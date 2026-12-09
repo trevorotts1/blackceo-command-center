@@ -362,7 +362,8 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
   // gets ONE short "handled" line. Never back to the address that answered.
   if (result.status === 200) {
     try {
-      announceHandledElsewhere(requestId, shortCodeOf(requestId), null, identity);
+      // The fan-out's addresses are BARE (chat id / session key), not 'channel:id'.
+      announceHandledElsewhere(requestId, shortCodeOf(requestId), null, parsed.conversationId);
     } catch { /* best-effort; the decision above stands */ }
   }
   return result;
