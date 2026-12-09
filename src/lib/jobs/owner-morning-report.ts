@@ -35,6 +35,7 @@ import { buildStatePath } from '@/lib/interview/paths';
 import {
   DEPARTMENTS,
   GENERAL_DEPARTMENT,
+  INTERVIEW_DEPARTMENTS,
   departmentHeadRuntimeId,
   departmentOf,
 } from '@/lib/routing/department-groups';
@@ -80,6 +81,20 @@ function coreRosterModel(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * M2: the marker alone is not proof the claim is true. A box can carry
+ * `core-v1` while its registered roster holds some, or even most, heads
+ * missing (the operator Mac did exactly that on Dec 8: the report claimed
+ * "a leader for each department" with none registered). The claim names
+ * every shipped department, so it is only true when the roster this report
+ * already reads for head names holds every shipped head id. Unreadable
+ * roster is zero heads, so the claim is never made blind.
+ */
+function everyShippedHeadRegistered(roster: Map<string, string>): boolean {
+  const shipped = [...INTERVIEW_DEPARTMENTS].map((d) => departmentHeadRuntimeId(d.id));
+  return shipped.every((id) => id !== null && roster.has(id));
 }
 
 /**
@@ -720,9 +735,11 @@ export async function runOwnerMorningReport(opts: {
   const config = loadMorningConfig();
   const yesterday = localDateOf(new Date(Date.parse(`${local.date}T12:00:00Z`) - 24 * 60 * 60 * 1000).toISOString());
   const done = doneYesterday(yesterday);
-  // ADDENDUM WS18-a(1): a converted box asks once; an unconverted box never
-  // shows a line naming heads it does not have yet.
-  const namingLine = coreRosterModel() && !config.agentNames && !namingShown();
+  // ADDENDUM WS18-a(1) + M2: a converted box asks once — and only when the
+  // roster it reads for head names actually holds every shipped head. A marker
+  // with missing heads is the Dec 8 false claim, not a reason to ask for names.
+  const namingLine = coreRosterModel() && !config.agentNames && !namingShown()
+    && everyShippedHeadRegistered(rosterHeadNames());
   // ADDENDUM WS18-a(3): a finished-interview box with no goal answers is asked
   // for them once, so the recommendations step has a goal to name.
   const goalsAsk = interviewFinishedOnBox() && config.ownerGoals.length === 0 && !goalsAsked();

@@ -196,16 +196,35 @@ test('the one-time naming line appears once on a converted box, never twice', as
     ownerContext: { priority90Days: 'win ten new clients' },
   }));
   // The line names the heads the conversion created, so it only shows once the
-  // box IS converted (ADDENDUM WS18-a(1)).
+  // box IS converted (ADDENDUM WS18-a(1)) AND the roster really holds every
+  // shipped head (M2: the marker alone claimed a leader for each department
+  // on a box that had none, or only some).
   writeBuildState({ rosterModel: 'core-v1' });
-  const first = sentMessages();
-  await report.runOwnerMorningReport({ now: new Date('2026-12-10T12:50:00Z'), send: first.send });
-  assert.match(first.sent[0], /Want to name them\?/);
+  const oc = fs.mkdtempSync(path.join(os.tmpdir(), 'core18-heads-'));
+  const elevenHeads = [
+    'dept-leadership-planning', 'dept-marketing-growth', 'dept-sales-partnerships',
+    'dept-creative-media', 'dept-technology-automation', 'dept-customer-success',
+    'dept-operations-delivery', 'dept-finance-legal', 'dept-quality-reliability',
+    'dept-personal-assistance', 'dept-general-task',
+  ];
+  fs.writeFileSync(path.join(oc, 'openclaw.json'), JSON.stringify({
+    agents: { list: elevenHeads.map((id) => ({ id, name: `Head Of ${id}` })) },
+  }));
+  const savedRoot = process.env.OPENCLAW_ROOT;
+  process.env.OPENCLAW_ROOT = oc;
+  try {
+    const first = sentMessages();
+    await report.runOwnerMorningReport({ now: new Date('2026-12-10T12:50:00Z'), send: first.send });
+    assert.match(first.sent[0], /Want to name them\?/);
 
-  const second = sentMessages();
-  await report.runOwnerMorningReport({ now: new Date('2026-12-11T12:50:00Z'), send: second.send });
-  assert.equal(second.sent.length, 1);
-  assert.doesNotMatch(second.sent[0], /Want to name them\?/);
+    const second = sentMessages();
+    await report.runOwnerMorningReport({ now: new Date('2026-12-11T12:50:00Z'), send: second.send });
+    assert.equal(second.sent.length, 1);
+    assert.doesNotMatch(second.sent[0], /Want to name them\?/);
+  } finally {
+    if (savedRoot === undefined) delete process.env.OPENCLAW_ROOT;
+    else process.env.OPENCLAW_ROOT = savedRoot;
+  }
 });
 
 test('DEC8 WS18: an unconverted box never shows the naming line', async () => {
