@@ -154,8 +154,10 @@ test('[WS22-d] active count equals the registered count after a reconcile', () =
     ...registered,
   );
   assert.equal(activeRegistered, reg.length, 'every registered agent is active');
+  // The MINE pattern covers the four fixture department rows and the two stale
+  // ones; the CEO row is the runtime id `main`, which the pattern does not match.
   const activeMine = count(`SELECT COUNT(*) AS n FROM agents WHERE is_active = 1 AND ${MINE}`);
-  assert.equal(activeMine, reg.length, 'the two stale fixture rows are inactive; nothing else of mine is active');
+  assert.equal(activeMine, 4, 'the four fixture department rows are active; the two stale ones are not');
   assert.ok(mineBefore >= 6, 'precondition: the fixture rows were seeded');
 
   // The stale rows are marked, never deleted, and the dispatch status is untouched.
