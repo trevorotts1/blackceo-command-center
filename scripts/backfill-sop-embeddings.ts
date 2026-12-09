@@ -168,27 +168,41 @@ async function main(): Promise<void> {
     fetchEmbedding,
     float32ToBuffer,
     countStaleGoogleEmbeddings,
+    checkSOPEmbeddingStaleness,
+    sopEmbedTextSha,
     PINNED_GOOGLE_MODEL,
     sopEmbeddingRowKey,
     sopDepartmentGroup,
   } = emb;
 
-  // ----- --check-stale: report stale gemini-embedding-001 rows and exit -----
+  // ----- --check-stale: every live procedure with no true vector, then exit -----
+  // DEC8 WS14-b (order row E5): a retired model was the ONLY thing this counted,
+  // so a live procedure with no vector at all still exited 0. It now counts all
+  // four ways a vector can be wrong (missing / wrong model / content changed /
+  // unstamped and unprovable) and exits 1 when any is non-zero.
   if (checkStale) {
-    const { stale, total, pinnedModel, retiredModel } = countStaleGoogleEmbeddings();
+    const staleGoogle = countStaleGoogleEmbeddings();
+    const s = checkSOPEmbeddingStaleness();
     console.log('[backfill-sop-embeddings] --check-stale report:');
-    console.log(`  Total SOP embeddings in DB : ${total}`);
-    console.log(`  Stale rows (${retiredModel}): ${stale}`);
-    console.log(`  Pinned model (target)      : ${pinnedModel}`);
-    if (stale > 0) {
-      console.log('');
-      console.log(`  ⚠️  ACTION REQUIRED: ${stale} row(s) must be re-embedded with ${pinnedModel}`);
-      console.log(`  Run: SOP_EMBEDDING_PROVIDER=google GOOGLE_API_KEY=<key> tsx scripts/backfill-sop-embeddings.ts`);
-      process.exit(1); // non-zero so CI / health checks can detect this state
-    } else {
-      console.log('  ✓ No stale embeddings detected. All rows use the pinned model.');
-      process.exit(0);
+    if (!s.tablePresent) {
+      console.log('  sop_embeddings table absent (migration 057 not run) — every procedure needs a vector.');
     }
+    console.log(`  Active model                        : ${s.activeModel || '(none configured)'}`);
+    console.log(`  Live procedures with NO vector      : ${s.missing}`);
+    console.log(`  Vectors on a different model        : ${s.wrongModel}`);
+    console.log(`  Vectors older than the SOP text     : ${s.contentChanged}`);
+    console.log(`  Unstamped, SOP edited since vector  : ${s.unverifiedDirty}`);
+    console.log(`  Unstamped, provably unchanged       : ${s.unverifiedSafe} (stampable, no re-embed)`);
+    console.log(`  Rows that need an embed             : ${s.needsEmbed}`);
+    console.log(`  Retired-model rows (${staleGoogle.retiredModel}): ${staleGoogle.stale} of ${staleGoogle.total}`);
+    if (s.needsEmbed > 0 || staleGoogle.stale > 0) {
+      console.log('');
+      console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale)} row(s) must be re-embedded.`);
+      console.log('  Run: tsx scripts/backfill-sop-embeddings.ts   (a normal run re-embeds exactly these rows)');
+      process.exit(1); // non-zero so CI / health checks can detect this state
+    }
+    console.log('  No stale embeddings detected. Every live procedure has a vector for its current text.');
+    process.exit(0);
   }
 
   // ----- resolve provider -----
@@ -288,22 +302,39 @@ async function main(): Promise<void> {
   if (forceReEmbed) {
     toEmbed = allSOPs;
   } else {
-    // Skip SOPs that already have a row in sop_embeddings for the ACTIVE provider model.
-    // SOPs embedded with a different provider/model are treated as unembed for this run.
-    toEmbed = allSOPs.filter((sop) => {
-      const existing = queryOne<{ sop_id: string; embedding_model: string }>(
-        'SELECT sop_id, embedding_model FROM sop_embeddings WHERE sop_id = ?',
-        [sopEmbeddingRowKey(sop)]
-      );
-      // Skip only if already embedded with the SAME model
-      return !existing || existing.embedding_model !== provider.model;
-    });
+    // DEC8 WS14-b: skip only a row that is TRUE for today's text — same model
+    // AND the same content_sha. A row whose procedure was edited after its
+    // vector was made is work again (it used to be skipped forever, which is
+    // how 426 edited procedures kept Nov-13 vectors). A row with no recorded
+    // sha is work unless the procedure was provably not edited since (the
+    // checkSOPEmbeddingStaleness rule, the same one --check-stale reports).
+    const stale = checkSOPEmbeddingStaleness();
+    const workIds = new Set(stale.needsEmbedIds);
+    toEmbed = allSOPs.filter((sop) => workIds.has(sopEmbeddingRowKey(sop)));
+
+    // Rows with no recorded sha that are provably unchanged: stamp them so the
+    // next run does no timestamp guesswork. Never touches a vector.
+    if (stale.stampIds.length > 0) {
+      const hasSha = (db.getDb().prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[])
+        .some((c) => c.name === 'content_sha');
+      if (hasSha) {
+        for (const id of stale.stampIds) {
+          const sop = allSOPs.find((s) => sopEmbeddingRowKey(s) === id);
+          if (!sop) continue;
+          run('UPDATE sop_embeddings SET content_sha = ? WHERE sop_id = ? AND (content_sha IS NULL OR content_sha = ?)',
+            [sopEmbedTextSha(sop), id, '']);
+        }
+        console.log(
+          `[backfill-sop-embeddings] Stamped content_sha on ${stale.stampIds.length} provably-unchanged row(s) — no embed call.`
+        );
+      }
+    }
   }
 
   console.log(`[backfill-sop-embeddings] Total SOPs in DB (non-deleted): ${allSOPs.length}`);
   console.log(
     `[backfill-sop-embeddings] SOPs to embed: ${toEmbed.length}` +
-    `${forceReEmbed ? ' (force mode)' : ` (skipping already-embedded with model=${provider.model})`}`
+    `${forceReEmbed ? ' (force mode)' : ` (skipping rows whose vector still matches model=${provider.model} and today's text)`}`
   );
 
   if (dryRun) {
@@ -341,14 +372,15 @@ async function main(): Promise<void> {
         const now = new Date().toISOString();
 
         run(
-          `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at, content_sha)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(sop_id) DO UPDATE SET
              embedding = excluded.embedding,
              embedding_model = excluded.embedding_model,
              embedding_dims = excluded.embedding_dims,
-             embedded_at = excluded.embedded_at`,
-          [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now]
+             embedded_at = excluded.embedded_at,
+             content_sha = excluded.content_sha`,
+          [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now, sopEmbedTextSha(sop)]
         );
         embedded++;
         process.stdout.write(`  ✓ ${sop.name}\n`);
