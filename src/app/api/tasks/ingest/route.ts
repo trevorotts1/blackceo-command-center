@@ -7,6 +7,14 @@ import { createTaskCore, resolveTaskDepartmentName, validateProducerPersonaBundl
 import { parseOperatorPresentationContract, ensureOperatorPresentationContract } from '@/lib/presentation-operator-contract';
 import type { PersonaBundle } from '@/lib/types';
 import { routeTask } from '@/lib/routing/department-router';
+import {
+  DEPARTMENT_ORDER,
+  GENERAL_DEPARTMENT,
+  specialtiesOf,
+} from '@/lib/routing/department-groups';
+import type { DepartmentConfig } from '@/lib/routing/departments.config';
+import { decideSopVote, rankDepartmentsBySops } from '@/lib/routing/sop-vote';
+import { departmentHeadAgentId } from '@/lib/routing/executor-runtime';
 import type { TaskPriority } from '@/lib/types';
 import { notifyOwnerSchemaError } from '@/lib/owner-reports';
 import { isWorkforceProvisioned } from '@/lib/routing/workforce-provisioned';
@@ -298,6 +306,69 @@ interface IngestPayload {
 }
 
 const VALID_PRIORITIES = new Set<TaskPriority>(['low', 'medium', 'high', 'critical']);
+
+/**
+ * WS11 (CC-ROUTE) — the department a `department_slug` names, or null.
+ *
+ * EXACTLY the eleven department ids (the ten + General), bare or with the
+ * Skill-23 `dept-` prefix. A specialty never matches here — `marketing` is a
+ * specialty of `marketing-growth` and must keep routing exactly as before —
+ * and a custom department is the client's own team (a workspace), which keeps
+ * resolving through `resolveWorkspaceId` as it always has (r6).
+ */
+function departmentMatch(raw: string): string | null {
+  const value = raw.trim().toLowerCase();
+  const bare = value.startsWith('dept-') ? value.slice(5) : value;
+  if (bare === GENERAL_DEPARTMENT.id) return GENERAL_DEPARTMENT.id;
+  return (DEPARTMENT_ORDER as readonly string[]).includes(bare) ? bare : null;
+}
+
+/**
+ * WS11 — choose the specialty INSIDE `departmentId` for this task text.
+ *
+ * The EXISTING procedure vote, restricted to the department's own specialties:
+ * each of the department's specialty workspaces is ranked by
+ * `rankDepartmentsBySops`, the same similarity gate and margin `decideSopVote`
+ * applies everywhere else decides confidence. No confident match (no embedding
+ * provider, no SOP index, or a gate failure) takes the department's FIRST
+ * specialty in table order — never null, so an accepted department always has
+ * a specialty.
+ */
+async function chooseSpecialtyInDepartment(
+  departmentId: string,
+  title: string,
+  description: string,
+): Promise<string | null> {
+  const specialties = specialtiesOf(departmentId);
+  if (specialties.length === 0) return null;
+  const first = specialties[0];
+  if (specialties.length === 1) return first;
+  try {
+    const rows = queryAll<{ id: string; slug: string | null; name: string; description: string | null; department_group: string | null }>(
+      `SELECT id, slug, name, description, department_group FROM workspaces WHERE archived_at IS NULL`,
+    );
+    const candidates: DepartmentConfig[] = specialties.map((specialty) => {
+      const row = rows.find((r) => (r.slug ?? '').toLowerCase() === specialty)
+        ?? rows.find((r) => (r.department_group ?? '').toLowerCase() === departmentId && (r.slug ?? '').toLowerCase() === specialty);
+      return {
+        id: specialty,
+        slug: specialty,
+        name: row?.name ?? specialty,
+        purpose: row?.description ?? specialty,
+        keywords: [],
+        agentRoles: [],
+        priority: 5,
+      };
+    });
+    const text = `${title}\n${description}`.trim();
+    const ranking = await rankDepartmentsBySops(text, candidates);
+    const winner = decideSopVote(ranking);
+    if (winner && specialties.includes(winner.department.id)) return winner.department.id;
+  } catch (err) {
+    console.warn('[INGEST] WS11 specialty vote failed (non-fatal), taking the first specialty:', (err as Error).message);
+  }
+  return first;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -596,29 +667,51 @@ export async function POST(request: NextRequest) {
     const departmentSlug =
       typeof body.department_slug === 'string' ? body.department_slug.trim() : undefined;
 
-    // WFC CC-04 — parent-identifier refusal (master section 7). A department id
-    // is NOT a specialty: the persona maps key on specialty identifiers, so a
-    // department id reaching them silently falls back to the generic pool and
-    // SOP eligibility goes unfiltered. A department with exactly one specialty
-    // resolves to it; any other department is refused 422. Old specialty
-    // payloads pass through untouched.
+    // WS11 (CC-ROUTE; supersedes CC-04's refusal) — a task sent to a
+    // DEPARTMENT is ACCEPTED. The department is the unit work is routed to:
+    // its specialty is chosen inside the department (the existing procedure
+    // vote restricted to the department's specialties; no confident match =
+    // the department's first specialty in table order), the task records the
+    // specialty as its `department` (today's meaning — the slug the workspace
+    // resolves by) plus the department and `routed_by: "department"` in its
+    // provenance, and it is assigned to the department's head.
     //
-    // WFC P-02 — the rule itself now lives in ONE shared helper
-    // (resolveTaskDepartmentName in src/lib/tasks.ts) that task create and
-    // task edit call too, so a ten-department name can never be stored by any
-    // door. Intake keeps its stricter `refuse` policy: a 422 with the teams.
-    const departmentName = resolveTaskDepartmentName(departmentSlug, ingestCompanyId, 'refuse');
-    if (!departmentName.ok) {
-      return NextResponse.json(
-        {
-          error: `department_slug '${departmentSlug}' is a department, not a specialty. Send one of: ${departmentName.valid.join(', ')}.`,
-        },
-        { status: 422 },
+    // The old HTTP 422 "is a department, not a specialty" answer is GONE —
+    // a payload that used to be refused now routes. A specialty slug routes
+    // exactly as before (resolveTaskDepartmentName's canonical fallback).
+    const departmentName = resolveTaskDepartmentName(departmentSlug, ingestCompanyId, 'clear');
+    // A live workspace of THIS company whose slug is exactly the payload's wins
+    // over the department reading (FX-11: a client's own team slugged
+    // `customer-success` keeps its tasks — it is a custom team, never
+    // force-filed). Only a slug no live workspace owns is read as a department.
+    const liveWorkspaceOwnsSlug = departmentSlug
+      ? queryOne<{ id: string }>(
+          `SELECT id FROM workspaces
+            WHERE company_id = ? AND archived_at IS NULL
+              AND (lower(slug) = ? OR lower(id) = ?) LIMIT 1`,
+          [ingestCompanyId, departmentSlug.toLowerCase(), departmentSlug.toLowerCase()],
+        )
+      : null;
+    const requestedDepartment =
+      departmentSlug && !liveWorkspaceOwnsSlug ? departmentMatch(departmentSlug) : null;
+    let routedBy: 'department' | null = null;
+    let resolvedSpecialty: string | null = null;
+    if (requestedDepartment) {
+      routedBy = 'department';
+      resolvedSpecialty = await chooseSpecialtyInDepartment(
+        requestedDepartment,
+        title,
+        description ?? '',
       );
     }
-    // Intake REFUSES a multi-team department id (it never clears), so the
-    // shared rule's value is the whole outcome here.
-    const departmentSlugFromGroup = departmentName.department ?? undefined;
+    // A department id never reaches the specialty path as itself: it would
+    // store a specialty-less department on the task (the CC-04 defect that
+    // refusal was added for). One-specialty departments already resolve to
+    // that specialty through resolveTaskDepartmentName; a multi-specialty
+    // department now resolves through the vote above.
+    const departmentSlugFromGroup = requestedDepartment
+      ? resolvedSpecialty ?? undefined
+      : departmentName.department ?? undefined;
 
     // Parent ownership must be proven by its workspace or durable creation identity.
     // An unassigned workspace is not evidence that a task belongs to this company.
@@ -774,7 +867,6 @@ export async function POST(request: NextRequest) {
       departmentSlugFromGroup && SKILL6_SURVEY_SLUGS.has(departmentSlugFromGroup.toLowerCase())
         ? 'web-development'
         : departmentSlugFromGroup;
-
     if (presentationIntake && resolvedDeptSlug?.toLowerCase() !== 'presentations') {
       return NextResponse.json({ error: 'presentation_intake requires department_slug=presentations' }, { status: 400 });
     }
@@ -959,6 +1051,35 @@ export async function POST(request: NextRequest) {
     // Preserve the requested department until the scoped router commits the actual
     // fallback worker/workspace and its [catch-all] execution authorization.
 
+    // ── WS11 (CC-ROUTE) — a department request lands on the department's HEAD ──
+    // A task addressed to the department (not to one of its specialties) has no
+    // specialty agent of its own to receive it: assign the head. An owner-named
+    // specialist (`target_agent`) below still wins — that is an explicit
+    // instruction, not forced routing.
+    const departmentHeadId = requestedDepartment ? departmentHeadAgentId(requestedDepartment) : null;
+
+    // ── WS11 — `?dry=1` (check D5): what this request WOULD do, writing nothing ──
+    // Answered before any write on this path (the only earlier writes are the
+    // ACC-001 change-request note, which a department payload never reaches).
+    const dryRun = new URL(request.url).searchParams.get('dry') === '1';
+    if (dryRun) {
+      const head = departmentHeadId
+        ? queryOne<{ id: string; name: string }>('SELECT id, name FROM agents WHERE id = ?', [departmentHeadId])
+        : null;
+      return NextResponse.json(
+        {
+          ok: true,
+          dry_run: true,
+          department: requestedDepartment ?? (departmentSlug || null),
+          specialty: requestedDepartment ? resolvedSpecialty : resolvedDeptSlug ?? null,
+          agent_id: head?.id ?? null,
+          agent_name: head?.name ?? null,
+          routed_by: routedBy,
+        },
+        { status: 200 },
+      );
+    }
+
     // ── W3.2: Owner-direct specialist pin (spec §3 owner-direct exception) ─────
     // When the OWNER names a specific AI/agent, the CEO routes STRAIGHT to it —
     // bypassing department classification + pickBestAgent. We resolve the named
@@ -1108,6 +1229,12 @@ export async function POST(request: NextRequest) {
     const provenanceLines: string[] = [];
     if (source) provenanceLines.push(`Source: ${source}`);
     if (resolvedDeptSlug) provenanceLines.push(`${REQUESTED_DEPARTMENT_LINE} ${resolvedDeptSlug}`);
+    // WS11 — a department-addressed task records WHICH department it was
+    // addressed to and that the specialty was chosen inside it, so the board,
+    // the morning report and WS19's routing table can read the department as
+    // the unit work arrived in.
+    if (requestedDepartment) provenanceLines.push(`Requested department group: ${requestedDepartment}`);
+    if (routedBy) provenanceLines.push(`Routed by: ${routedBy}`);
     if (persona) provenanceLines.push(`From persona: ${persona}`);
     if (externalSessionId) provenanceLines.push(`Session: ${externalSessionId}`);
     // FIX 56 (W4.1) — fold the caller's context_refs into the description as a
@@ -1153,7 +1280,7 @@ export async function POST(request: NextRequest) {
               description: finalDescription,
               status: 'backlog',
               priority,
-              assigned_agent_id: pinnedAgentId,
+              assigned_agent_id: pinnedAgentId ?? departmentHeadId,
               created_by_agent_id: null,
               workspace_id: workspaceId,
               department: resolvedDepartment ?? null,
@@ -1212,7 +1339,7 @@ export async function POST(request: NextRequest) {
         // named specialist to a REAL CC agent UUID above, so it is FK-safe to
         // pin here. A non-null assigned_agent_id also makes createTaskCore skip
         // its own in-process routing, preserving the owner's explicit choice.
-        assigned_agent_id: pinnedAgentId,
+        assigned_agent_id: pinnedAgentId ?? departmentHeadId,
         created_by_agent_id: null,
         workspace_id: workspaceId,
         department: resolvedDepartment ?? null,
@@ -1414,6 +1541,17 @@ export async function POST(request: NextRequest) {
         task_id: task.id,
         workspace_id: workspaceId,
         resolved_by: resolvedBy,
+        // WS11 — the department route states what it chose, in the same shape
+        // `?dry=1` answers: the department addressed, the specialty it landed
+        // in, the head it was assigned to and why it was routed that way.
+        ...(requestedDepartment
+          ? {
+              department: requestedDepartment,
+              specialty: resolvedSpecialty,
+              routed_by: routedBy,
+              agent_id: departmentHeadId,
+            }
+          : {}),
         status: task.status,
       },
       { status: 201 }
