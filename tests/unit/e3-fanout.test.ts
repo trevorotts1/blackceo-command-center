@@ -143,7 +143,7 @@ test('[E3] one seeded case per source kind: each sends exactly one four-part mes
     assert.match(m.message, /\n\nBest next step: /);
     assert.match(m.message, /\n\nOther choices: /);
     assert.match(m.message, /\n\n\(ref [^)]+\)\n\n/);
-    assert.match(m.message, /Reply YES here to go ahead/);
+    assert.match(m.message, /Best next step: Reply YES here, or say what to change\./);
   }
   assert.equal(result.sent, sent.length);
   assert.equal(result.failed, 0);

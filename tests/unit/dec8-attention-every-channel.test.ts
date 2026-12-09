@@ -136,7 +136,11 @@ function seedAll(): { skill75: string; social: string; stopTask: string; questio
   const stopTask = nid('stop');
   insertTask(stopTask, { status: 'blocked', audience: 'OWNER', title: 'Spring sale email' });
   const qTask = nid('q');
-  insertTask(qTask, { status: 'in_progress' });
+  // WS15-4: the card must still WAIT on the owner, or isQuestionStale closes the
+  // question before anyone can answer it (a question on an in_progress card is
+  // already stale by design). Blocked on the OWNER, and section 2 of the fan-out
+  // skips it because it has an open question of its own.
+  insertTask(qTask, { status: 'blocked', audience: 'OWNER' });
   const question = { ...openQuestion(qTask, 'owner_block'), taskId: qTask };
   return { skill75, social, stopTask, question };
 }
@@ -245,7 +249,8 @@ test('[WS15-4] the cleared record stops a second YES from sending anything', asy
     send: (_t, m) => { sentAfter.push(m); return true; },
   });
   assert.equal(typeof count, 'number');
-  assert.equal(db.queryAll("SELECT 1 FROM events WHERE type = 'fanout_sent'").length, 0);
+  // Only this question's record is gone; the other three kinds keep theirs (12 - 3).
+  assert.equal(db.queryAll("SELECT 1 FROM events WHERE type = 'fanout_sent'").length, 9);
 });
 
 test('[WS15-5] a money approval from a non-owner is refused (the kept gate)', async () => {
