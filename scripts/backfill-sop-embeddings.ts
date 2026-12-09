@@ -35,7 +35,7 @@
  * USAGE
  *   chmod +x scripts/backfill-sop-embeddings.ts
  *   tsx scripts/backfill-sop-embeddings.ts [--dry-run] [--batch-size=N] [--force]
- *   tsx scripts/backfill-sop-embeddings.ts --check-stale   # count stale rows, exit
+ *   tsx scripts/backfill-sop-embeddings.ts --check-stale   # live-procedure coverage + stale rows, exit 1 if any gap
  *
  *   Or via env override:
  *   DATABASE_PATH=/abs/path/to/db tsx scripts/backfill-sop-embeddings.ts
@@ -52,7 +52,8 @@
  *                      For Google, this controls how many per outer loop iteration;
  *                      the actual API is still 1 call per text.
  *   --force            Re-embed SOPs that already have an embedding (full refresh).
- *   --check-stale      Print count of stale gemini-embedding-001 rows + exit. No embeds.
+ *   --check-stale      Report live procedures with no vector, live vectors off the
+ *                      active model, and stale retired-model rows; exit 1 if any. Embeds nothing.
  *   --batch-delay-ms=N Pause between batches (default: 2000 Google, 1000 otherwise).
  *
  * LOCAL OLLAMA MODE (SOP_EMBEDDING_PROVIDER=ollama)
@@ -168,25 +169,45 @@ async function main(): Promise<void> {
     fetchEmbedding,
     float32ToBuffer,
     countStaleGoogleEmbeddings,
+    countLiveSopVectorCoverage,
     PINNED_GOOGLE_MODEL,
     sopEmbeddingRowKey,
     sopDepartmentGroup,
   } = emb;
 
-  // ----- --check-stale: report stale gemini-embedding-001 rows and exit -----
+  // ----- --check-stale: report coverage AND retired-model rows, then exit -----
+  // E4 (DEC8 order 6): every LIVE procedure must carry search data. Counting
+  // only retired-model rows called a box green while a live procedure had no
+  // vector at all (the operator Mac: "Engineering Service Change"). This check
+  // embeds nothing and needs no key; it reports the active model when one is
+  // configured and still fails on a missing vector when none is.
   if (checkStale) {
     const { stale, total, pinnedModel, retiredModel } = countStaleGoogleEmbeddings();
+    const activeModel = resolveEmbeddingProvider().model;
+    const { liveProcedures, missingVector, offActiveModel } = countLiveSopVectorCoverage(activeModel);
     console.log('[backfill-sop-embeddings] --check-stale report:');
+    console.log(`  Live procedures (non-deleted): ${liveProcedures}`);
+    console.log(`  Live procedures with no vector: ${missingVector}`);
+    console.log(`  Active model               : ${activeModel || '(none configured)'}`);
+    console.log(`  Live vectors off active model: ${offActiveModel}`);
     console.log(`  Total SOP embeddings in DB : ${total}`);
     console.log(`  Stale rows (${retiredModel}): ${stale}`);
     console.log(`  Pinned model (target)      : ${pinnedModel}`);
-    if (stale > 0) {
+    if (missingVector > 0 || offActiveModel > 0 || stale > 0) {
       console.log('');
-      console.log(`  ⚠️  ACTION REQUIRED: ${stale} row(s) must be re-embedded with ${pinnedModel}`);
+      if (missingVector > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${missingVector} live procedure(s) have NO search data (no vector).`);
+      }
+      if (offActiveModel > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${offActiveModel} live vector(s) are on a model other than ${activeModel || '(active)'}.`);
+      }
+      if (stale > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${stale} row(s) must be re-embedded with ${pinnedModel}`);
+      }
       console.log(`  Run: SOP_EMBEDDING_PROVIDER=google GOOGLE_API_KEY=<key> tsx scripts/backfill-sop-embeddings.ts`);
       process.exit(1); // non-zero so CI / health checks can detect this state
     } else {
-      console.log('  ✓ No stale embeddings detected. All rows use the pinned model.');
+      console.log('  ✓ Every live procedure has search data on the active model.');
       process.exit(0);
     }
   }

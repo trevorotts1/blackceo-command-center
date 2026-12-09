@@ -136,30 +136,39 @@ function secret(): string {
  *  `providerLiveness`. Reasons are machine-readable keys, never values, and
  *  nothing here invents an issuer, an audience or a subject.
  *
- *  A `client`-kind registration is intentionally NOT issuable here: issuance is
- *  a self-registration (dedicated) operation, exactly as the operator:api gate
- *  above it already requires. */
+ *  ROW H5 overrides the original refusal on a `self` box: a missing
+ *  registration is reported (`registrationIdentityMissing`) but no longer
+ *  listed as a blocking reason there. A `client`-kind host still refuses:
+ *  issuance is never a self-registration operation for a client, and a client
+ *  host accepting an unlisted identity is BLOCKING. */
 export interface InvitationPrerequisites {
   issuable: boolean;
   reasons: string[];
+  /** True when the host's registry entry carries no Access triple. A SIGNAL,
+   *  never a wall on a `self` box: Trevor's order (row H5) is that a missing
+   *  registration no longer blocks sending the link. Readiness still surfaces
+   *  it as `missing_registry_identity`; issuance proceeds and the link is
+   *  minted, with redemption anchored by the signed enrollment grant. */
+  registrationIdentityMissing: boolean;
 }
 export function invitationPrerequisites(context: { kind: TenantContext['kind']; installationId: string; host: string }): InvitationPrerequisites {
   const reasons: string[] = [];
   if (context.kind !== 'self') reasons.push('dedicated_self_registration');
   if (context.installationId !== process.env.MC_INSTALLATION_ID) reasons.push('installation_id');
-  // The Access triple (issuer + audience + subjects) is an issuance
-  // prerequisite, not merely an edge-login one: readiness and issuance must
-  // answer the SAME question the same way (items 07 + 13), so a host whose
-  // registry cannot verify the owner who opens a link is refused BY NAME here
-  // rather than promised a ticket it will never mint.
+  // ROW H5 (Trevor): the Access triple (issuer + audience + subjects) is no
+  // longer an issuance prerequisite on a `self` box — a box whose registration
+  // is missing still sends its owner the link. It stays a first-class SIGNAL
+  // (readiness warning) and stays a refusal for every other kind of host: a
+  // `client` host accepting an unlisted identity is BLOCKING.
   let registration: TenantRegistration | null = null;
   try {
     registration = tenantRegistration(context.host);
   } catch {
     registration = null;
   }
-  if (!registration?.issuer || !registration?.audience || !registration.subjects?.length) reasons.push('access_identity_unregistered');
-  return { issuable: reasons.length === 0, reasons };
+  const registrationIdentityMissing = !registration?.issuer || !registration?.audience || !registration.subjects?.length;
+  if (registrationIdentityMissing && context.kind !== 'self') reasons.push('access_identity_unregistered');
+  return { issuable: reasons.length === 0, reasons, registrationIdentityMissing };
 }
 
 export function tenantSecretIsFallback(): boolean {

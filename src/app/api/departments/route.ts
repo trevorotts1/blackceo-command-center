@@ -139,8 +139,8 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       departments,
-      roster_agent_count: rosterCount,
       groups: departmentGroups(workspaces),
+      roster_agent_count: rosterCount,
     });
   } catch (err) {
     if (err instanceof BoardScopeError) {
