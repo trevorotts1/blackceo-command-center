@@ -70,5 +70,24 @@ if git show v7.6.103:scripts/cc-health-check.sh > "$WORK/app/scripts/old.sh" 2>/
     && ok "control: the v7.6.103 script omits the provider" || bad "control: v7.6.103 probe args were [$(cat "$WORK/log")]"
 fi
 
+# 4. D6/WS14-c: the probe is told whether the APP's python3 can drive the
+# persona index engine. Without it a correct gemini persona index reads as
+# "keyword-only" on every local-Ollama box.
+printf 'SOP_EMBEDDING_PROVIDER=ollama\n' > "$WORK/app/.env.local"
+run "$S"
+expected_persona=no
+python3 -c 'import importlib.util as u; raise SystemExit(0 if u.find_spec("google.genai") else 1)' >/dev/null 2>&1 && expected_persona=yes
+grep -q -- "--persona-engine-available $expected_persona" "$WORK/log" \
+  && ok "persona engine: the app interpreter's SDK answer ($expected_persona) reaches the probe" \
+  || bad "persona engine: probe args were [$(cat "$WORK/log")]"
+
+# Control: without the app-side answer the probe has no way to know.
+if git show v7.6.103:scripts/cc-health-check.sh > "$WORK/app/scripts/old.sh" 2>/dev/null; then
+  run "$WORK/app/scripts/old.sh"
+  ! grep -q -- '--persona-engine-available' "$WORK/log" \
+    && ok "control: the v7.6.103 script has no persona engine answer" \
+    || bad "control: v7.6.103 probe args were [$(cat "$WORK/log")]"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" == 0 ]]
