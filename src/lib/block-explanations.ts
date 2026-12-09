@@ -67,6 +67,18 @@ export const BLOCK_EXPLANATIONS: Record<string, BlockExplanation> = {
     who: 'itself',
     code: 'B-LINK',
   },
+  // E5 / row G16: 'gateway_down' means "fixes itself" ONLY while the dispatcher
+  // still has a retry cycle left. Once every cycle is spent the card is stopped
+  // for good, and a stop the client can do something about must reach them —
+  // exactly once — instead of staying quiet under the 'itself' entry.
+  gateway_down_exhausted: {
+    happened: 'This work could not start. Our link to your assistants stayed down too long.',
+    why: 'This is on our side. None of your work is lost.',
+    best: 'Ask support to check the link.',
+    others: ['Try the card again in a few minutes.'],
+    who: 'support',
+    code: 'B-LINK2',
+  },
   triad_incomplete: {
     happened: 'This work is paused. It is missing its setup on our side.',
     why: 'This is on our side. Your request is safe.',
