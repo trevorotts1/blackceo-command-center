@@ -152,6 +152,9 @@ test('[WS15-1,2] each of the four kinds reaches exactly one message per address,
   const sent: Array<{ channel: string; address: string; message: string }> = [];
   fanOut(sent);
 
+  // The code rides at the END of the fan-out message, so total sends once per
+  // address is checked first, then the per-code count (codes never collide).
+  assert.equal(sent.length, 12, `four kinds x three addresses, got ${sent.length}`);
   const codes = [skill75.slice(0, 6), social.slice(0, 6), `T-${stopTask.slice(0, 6).toUpperCase()}`, question.code];
   for (const code of codes) {
     const mine = sent.filter((m) => m.message.includes(code));
@@ -161,8 +164,6 @@ test('[WS15-1,2] each of the four kinds reaches exactly one message per address,
     }
     for (const m of mine) assertPlain(m.message, code, code);
   }
-  // Nothing went anywhere else.
-  assert.equal(sent.length, 12, `four kinds x three addresses, got ${sent.length}`);
 });
 
 test('[WS15-2] every kind names what happened, why it matters, and the best next step', () => {
