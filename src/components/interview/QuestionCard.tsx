@@ -700,7 +700,10 @@ function TextControl({
             if (error) setError(null);
           }}
           disabled={busy}
-          className="mb-1 h-10 w-10 shrink-0"
+          /* K4 (DEC8): min-h/min-w rather than h-10/w-10, because MicDictateButton
+             ships w-8 h-8 and same-property utilities resolve by stylesheet order
+             (measured 32x32 on an iPhone 15). A minimum cannot be overridden. */
+          className="mb-1 min-h-[2.75rem] min-w-[2.75rem] shrink-0"
         />
       </div>
 

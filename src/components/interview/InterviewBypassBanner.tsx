@@ -42,6 +42,8 @@ export default function InterviewBypassBanner() {
       </button>
       <button type="button" onClick={() => setVisible(false)} aria-label="Dismiss"
         style={{ background:'none',border:'none',borderRadius:'4px',padding:'0.15rem',
+          /* K4 (DEC8): a 21x21 close target was below the 44px phone tap minimum. */
+          display:'grid',placeItems:'center',minWidth:'2.75rem',minHeight:'2.75rem',
           cursor:'pointer',color:'inherit',marginLeft:'0.25rem' }}>
         <X className="h-4 w-4" aria-hidden />
       </button>
