@@ -14,6 +14,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { queryAll, queryOne, run } from '@/lib/db';
 import type { SOP } from '@/lib/sops';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 import { isKnownPersonaId } from '@/lib/persona-library';
 
 // ---------- types ----------
@@ -525,19 +526,25 @@ export function approveProposal(proposalId: string, reviewer: string | null): Ap
   const finalSlug = collision ? `${slug}-${sopId.slice(0, 6)}` : slug;
 
   const now = new Date().toISOString();
+  // WS6: one helper resolves the four department columns.
+  const dept = sopDepartmentFields(proposal.proposed_department ?? null);
   run(
-    `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, created_at, updated_at,
+                       department_original, specialty, home_department)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       sopId,
       proposal.proposed_name,
       finalSlug,
       proposal.evidence_summary,
-      proposal.proposed_department,
+      dept.department,
       null,
       proposal.draft_steps,
       now,
       now,
+      dept.department_original,
+      dept.specialty,
+      dept.home_department,
     ]
   );
 
