@@ -196,12 +196,19 @@ test('the one-time naming line appears once on a converted box, never twice', as
     ownerContext: { priority90Days: 'win ten new clients' },
   }));
   // The line names the heads the conversion created, so it only shows once the
-  // box IS converted (ADDENDUM WS18-a(1)) AND the roster really holds a head
-  // (M2: the marker alone claimed heads on a box that had none).
+  // box IS converted (ADDENDUM WS18-a(1)) AND the roster really holds every
+  // shipped head (M2: the marker alone claimed a leader for each department
+  // on a box that had none, or only some).
   writeBuildState({ rosterModel: 'core-v1' });
   const oc = fs.mkdtempSync(path.join(os.tmpdir(), 'core18-heads-'));
+  const elevenHeads = [
+    'dept-leadership-planning', 'dept-marketing-growth', 'dept-sales-partnerships',
+    'dept-creative-media', 'dept-technology-automation', 'dept-customer-success',
+    'dept-operations-delivery', 'dept-finance-legal', 'dept-quality-reliability',
+    'dept-personal-assistance', 'dept-general-task',
+  ];
   fs.writeFileSync(path.join(oc, 'openclaw.json'), JSON.stringify({
-    agents: { list: [{ id: 'dept-marketing-growth', name: 'Head Of Marketing & Growth' }] },
+    agents: { list: elevenHeads.map((id) => ({ id, name: `Head Of ${id}` })) },
   }));
   const savedRoot = process.env.OPENCLAW_ROOT;
   process.env.OPENCLAW_ROOT = oc;

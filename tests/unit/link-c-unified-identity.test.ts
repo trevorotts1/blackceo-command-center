@@ -128,13 +128,21 @@ test('an explicit allowedEmails list is still honoured on a self box', async () 
   });
 });
 
-test('issuance: a self registration without the Access triple is refused by name (items 07 + 13)', async () => {
+test('ROW H5: a self registration without the Access triple still sends the link', async () => {
   const { invitationPrerequisites } = await import('../../src/lib/auth/tenant-context');
   await withRegistry({ [selfHost]: { ...identity, kind: 'self' } }, () => {
     const gate = invitationPrerequisites({ kind: 'self', installationId: identity.installationId, host: selfHost });
-    assert.equal(gate.issuable, false);
-    assert.deepEqual(gate.reasons, ['access_identity_unregistered']);
+    // Trevor's order (row H5): the missing registration is a signal, never a
+    // block on sending the link.
+    assert.equal(gate.issuable, true);
+    assert.deepEqual(gate.reasons, []);
+    assert.equal(gate.registrationIdentityMissing, true);
   });
+  // The completeness rule the review bar calls BLOCKING is unchanged: a
+  // `client` host never becomes issuable through this relaxation.
+  const client = invitationPrerequisites({ kind: 'client', installationId: identity.installationId, host: clientHost });
+  assert.equal(client.issuable, false);
+  assert.ok(client.reasons.includes('dedicated_self_registration'));
 });
 
 test('a session signed with the main token still verifies after a dedicated secret is added (LINK-9)', async () => {

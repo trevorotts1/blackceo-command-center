@@ -48,6 +48,7 @@ import { notifySystem, ownerSendsSuppressed, ownerSendsHeld } from '@/lib/notify
 import { sendRequesterAudienceAsk, sendProviderChoiceAsk, isQuietHour } from './trust-engine';
 import { recoverFinishedTaskToReview } from './finished-work-recovery';
 import { runStaleReturnNoteCleanup } from './stale-return-note-cleanup';
+import { releaseGatewayDownCards } from './gateway-down-release';
 import { resolveStaleTaskSweepKillFlag, killFlagSkipReason } from '@/lib/ops/operator-kill-flags';
 import { resolveSlaThreshold, minPossibleSlaThreshold } from '@/lib/board-slas';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
@@ -204,6 +205,8 @@ export interface StaleSweepResult {
   /** SWEEP-LOOP: backlog cards past the stale threshold that are already with
    *  the orchestrator. Counted, never "returned" (no transition, no event). */
   alreadyInBacklog?: number;
+  /** WS16: gateway_down cards this tick returned to the queue (gateway healthy). */
+  gatewayReleased?: number;
   /**
    * PD-TEST-063: blocked tasks whose DISPATCH budget was already exhausted, and
    * which were therefore kept OUT of backlog (never laundered into a fresh
@@ -552,6 +555,23 @@ export async function runStaleTaskSweep(): Promise<StaleSweepResult> {
     return { scanned: 0, returned: 0, repinged: 0, skippedReason: killFlagSkipReason(killFlag) };
   }
 
+  // ── WS16: release gateway_down cards once the gateway is back ───────────────
+  // A card blocked for `gateway_down` never leaves blocked on its own: the
+  // dispatcher writes `next_dispatch_eligible_at = NULL` at the cap and no
+  // advancer selects a blocked row. The release runs HERE, once per tick, so the
+  // 10-minute cron is its schedule (SPEC WS16 item 3; block-explanations.ts
+  // says this class "fixes itself"). It is bounded (two automatic releases, then
+  // ONE operator notice and a hold) and it probes health FIRST — a release while
+  // the gateway is down would only bounce the card back into blocked.
+  // A refusal or error here must never stop the sweep; the rest of the tick runs.
+  let gatewayReleased = 0;
+  try {
+    const release = await releaseGatewayDownCards();
+    gatewayReleased = release.released;
+  } catch (err) {
+    console.warn('[stale-task-sweep] gateway-down release failed (non-fatal):', (err as Error).message);
+  }
+
   // U-25: remove the [STALE-RETURN] notes this job used to write into task
   // descriptions. Bounded (200 cards per run); a no-op once none are left.
   try { runStaleReturnNoteCleanup(); } catch (err) {
@@ -869,5 +889,9 @@ export async function runStaleTaskSweep(): Promise<StaleSweepResult> {
   if (alreadyInBacklog > 0) {
     console.log(`[stale-task-sweep] ${alreadyInBacklog} backlog card(s) past the stale threshold are already with the orchestrator — nothing to return (no event written)`);
   }
-  return { scanned: candidates.length, returned, repinged, recovered, recoveredIds, budgetEndStated, budgetEndStatedIds, alreadyInBacklog };
+  return {
+    scanned: candidates.length, returned, repinged, recovered, recoveredIds,
+    budgetEndStated, budgetEndStatedIds, alreadyInBacklog,
+    gatewayReleased,
+  };
 }

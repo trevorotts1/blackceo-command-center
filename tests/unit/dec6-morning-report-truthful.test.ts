@@ -142,6 +142,25 @@ test('M2: a marker with no registered head never claims "a leader for each depar
   );
 });
 
+test('M2: a marker with some but not every head still never claims every department has a leader', async () => {
+  // One registered head proves the claim is about EACH department, not any:
+  // the printed sentence says "a leader for each department", so a partial
+  // roster must suppress it exactly like the empty roster does.
+  writeConfig({ priority90Days: 'win ten new clients' });
+  writeBuildState({ rosterModel: 'core-v1' });
+  writeRoster(['dept-general-task']);
+  db.run(`DELETE FROM events WHERE type = ?`, [report.MORNING_REPORT_NAMING_EVENT]);
+  const { sent, send } = sender();
+  const res = await report.runOwnerMorningReport({ now: at(18), send });
+  assert.equal(res.sent, 1);
+  assert.doesNotMatch(sent[0], /leader for each department/);
+  assert.equal(
+    db.queryOne<{ n: number }>(`SELECT COUNT(*) AS n FROM events WHERE type = ?`, [report.MORNING_REPORT_NAMING_EVENT])?.n,
+    0,
+    'the shown mark is written only when every shipped head is registered',
+  );
+});
+
 test('the stored text equals the sent text — no 200-character cut', async () => {
   writeConfig({ priority90Days: 'win ten new clients' });
   writeBuildState({ rosterModel: 'core-v1' });
