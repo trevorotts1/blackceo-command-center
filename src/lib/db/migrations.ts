@@ -9562,6 +9562,17 @@ export const migrations: Migration[] = [
       // before this column existed" and is reported stale (never guessed fresh).
       //
       // Additive and idempotent: no row is read, changed or deleted here.
+      const table = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sop_embeddings'")
+        .get() as { name: string } | undefined;
+      if (!table) {
+        // Partial/pre-schema fixture DBs run the full chain without ever
+        // creating sop_embeddings (e.g. migration-114 identity fixtures).
+        // The column lands when the table is created on a real box; ALTER
+        // on a missing table would throw and abort the whole boot chain.
+        console.log('[Migration 191] sop_embeddings table absent — nothing to alter');
+        return;
+      }
       const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map(
         (c) => c.name,
       );
