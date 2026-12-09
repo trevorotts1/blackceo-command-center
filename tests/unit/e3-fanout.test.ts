@@ -125,10 +125,16 @@ test('[E3] one seeded case per source kind: each sends exactly one four-part mes
   }
 
   // Approval (agent-raised, no task): the owner chat is the address it has.
+  // WS15 item 4: an approval carries no task, but the client's own addresses are
+  // the most recent card's task chat and session plus the owner chat, so it goes
+  // to all three -- one message per address, never twice.
   const approvalSends = byCode(approvalId.slice(0, 6));
-  assert.equal(approvalSends.length, 1);
-  assert.equal(approvalSends[0].channel, 'owner_chat');
-  assert.equal(approvalSends[0].address, OWNER_CHAT);
+  assert.equal(approvalSends.length, 3);
+  for (const [channel, address] of taskChannels()) {
+    const hit = approvalSends.filter((m) => m.channel === channel);
+    assert.equal(hit.length, 1, `approval: exactly one ${channel} message`);
+    assert.equal(hit[0].address, address);
+  }
 
   // Every message is the four-part shape (E1's order, WS22-f) and ends with
   // the code line the reply door matches on.
@@ -154,13 +160,13 @@ test('[E3] a second fan-out run sends nothing (one send per item per channel)', 
 
   const first: string[] = [];
   te.fanOutOpenItems(te.loadOpenFanoutItems(), { send: (_t, m) => { first.push(m); return true; } });
-  assert.equal(first.length, 7, '3 blocked + 3 question + 1 approval');
+  assert.equal(first.length, 9, '3 blocked + 3 question + 3 approval (WS15: one per address)');
 
   const second: string[] = [];
   const again = te.fanOutOpenItems(te.loadOpenFanoutItems(), { send: (_t, m) => { second.push(m); return true; } });
   assert.equal(second.length, 0, 'second run is silent');
   assert.equal(again.sent, 0);
-  assert.equal(again.duplicate, 7);
+  assert.equal(again.duplicate, 9);
 });
 
 test('[E3] answering the item clears it from the record; a refused send is released and retried', async () => {

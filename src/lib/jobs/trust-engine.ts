@@ -1540,7 +1540,8 @@ export interface FanoutItem {
   already_sent_address?: string | null;
 }
 
-/** The four-part text, in order, ending with the code every channel carries. */
+/** The four-part text, in order, the code above the last line, so every message
+ *  ENDS with something the client can do (PLAIN_STOP_MESSAGE_V1's last-line rule). */
 export function composeFanoutMessage(item: FanoutItem): string {
   // WS22-f: the last two lines are the action line then E1's "Code:" line, so
   // `checkPlainMessage` can judge the whole text (G2, G14). "Other choices"
@@ -1689,13 +1690,80 @@ function sendFanout(target: FanoutChannel, message: string): boolean {
  */
 function tenantFanoutTargets(): FanoutChannel[] {
   const out: FanoutChannel[] = [];
+  const seen = new Set<string>();
+  const push = (channel: FanoutChannel['channel'], raw: string | null | undefined) => {
+    const address = (raw ?? '').trim();
+    if (!address || seen.has(address)) return;   // one message per ADDRESS, never twice
+    seen.add(address);
+    out.push({ channel, address });
+  };
+  // WS15 item 4: an approval carries no task, but the client still has every
+  // address their cards use. The most recent card's task chat and app session
+  // are that client's own addresses (same box, same client); the owner chat is
+  // the third. This board is single-client per tenant today -- the same seam
+  // note above -- so the newest task with a requester is the right source.
   let owner: string | null = null;
   try { owner = resolveOwnerChatId(); } catch { owner = null; }
-  if (owner) out.push({ channel: 'owner_chat', address: owner });
+  let recent: { requester_chat_id: string | null; requester_session_key: string | null } | null = null;
+  try {
+    recent = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
+      `SELECT requester_chat_id, requester_session_key FROM tasks
+        WHERE (requester_chat_id IS NOT NULL AND TRIM(requester_chat_id) <> '')
+           OR (requester_session_key IS NOT NULL AND TRIM(requester_session_key) <> '')
+        ORDER BY updated_at DESC LIMIT 1`,
+    ) ?? null;
+  } catch { recent = null; }
+  push('task_chat', recent?.requester_chat_id);
+  push('owner_chat', owner);
+  push('task_session', recent?.requester_session_key);
   return out;
 }
 
 export interface FanoutResult { items: number; sent: number; duplicate: number; failed: number }
+
+/**
+ * WS15 item 4 (one record, cleared everywhere): an item answered in ONE address
+ * clears the shared record and sends ONE short "handled" line to every OTHER
+ * address that had it -- never back to the address that answered. The line is
+ * plain, says nothing is needed, and carries the item's code.
+ *
+ * The other addresses are re-derived from the same resolvers the fan-out used
+ * (never guessed, never a stored hash). Returns how many lines went out.
+ * Never throws.
+ */
+export function announceHandledElsewhere(
+  itemId: string,
+  code: string,
+  taskId: string | null,
+  answeredAddress: string | null,
+  opts: { send?: (target: FanoutChannel, message: string) => boolean } = {},
+): number {
+  const dispatch = opts.send ?? sendFanout;
+  // The shared record clears first: the item is gone from every list at once.
+  try {
+    run(`DELETE FROM events WHERE type = ? AND json_extract(metadata, '$.item_id') = ?`,
+      [FANOUT_SENT_EVENT_TYPE, itemId]);
+  } catch { /* best-effort: the stores decide liveness on the next read */ }
+  let targets: FanoutChannel[] = [];
+  if (!taskId) {
+    targets = tenantFanoutTargets();   // the client's other addresses, re-derived
+  } else {
+    try {
+      const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
+        'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [taskId],
+      );
+      if (task) targets = resolveFanoutChannels(task);
+    } catch { targets = []; }
+  }
+  // Two lines so the LAST one is the plain "nothing needed" line the checker wants.
+  const line = `This one is handled: ${code}.\nNothing for you to do.`;
+  let sent = 0;
+  for (const t of targets) {
+    if (answeredAddress && t.address === answeredAddress) continue;
+    try { if (dispatch(t, line)) sent++; } catch { /* best-effort */ }
+  }
+  return sent;
+}
 
 /**
  * Send every open item's four-part message once to every channel its client has.

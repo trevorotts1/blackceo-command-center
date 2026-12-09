@@ -52,6 +52,10 @@ export const MAX_APPROVAL_REMINDERS = 3;
 const ALLOWED_FIELDS = new Set([
   'kind', 'location_id', 'action', 'object_key', 'plan_sha256', 'title', 'summary',
   'preview', 'requested_by', 'expires_at', 'valid_until', 'cap_minor', 'currency',
+  // K1: the onboarding selftest walks every kind through this same door in dry
+  // mode. `dry_run: true` runs every check below and returns the verdict WITHOUT
+  // inserting a row, minting anything or messaging anybody.
+  'dry_run',
 ]);
 /** Fields only the server sets; naming one is a direct-write attempt. */
 const SERVER_OWNED = [
@@ -265,6 +269,8 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
   if (SERVER_OWNED.some((k) => k in b)) return refuse(403, 'server_owned_field', 'status, approver and approval fields are set by the server only');
   const unknown = Object.keys(b).find((k) => !ALLOWED_FIELDS.has(k));
   if (unknown) return refuse(400, 'unknown_field', unknown);
+  if (b.dry_run !== undefined && typeof b.dry_run !== 'boolean') return refuse(400, 'invalid_dry_run', 'dry_run is true or false');
+  const dryRun = b.dry_run === true;
 
   const kind = b.kind as RequestKind;
   if (!REQUEST_KINDS.includes(kind)) return refuse(400, 'invalid_kind', REQUEST_KINDS.join(', '));
@@ -300,6 +306,11 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
     const t = typeof b.valid_until === 'string' ? Date.parse(b.valid_until) : NaN;
     if (!Number.isFinite(t) || t <= now || t > now + MAX_TTL_MS) return refuse(400, 'invalid_valid_until');
     validUntil = new Date(t).toISOString();
+  }
+
+  if (dryRun) {
+    // K1: every check above ran on the real body; nothing is written, minted or sent.
+    return { status: 200, payload: { dry_run: true, accepted: true, kind, would_expire_at: new Date(expires).toISOString() } };
   }
 
   const existing = queryAll<Row>(
