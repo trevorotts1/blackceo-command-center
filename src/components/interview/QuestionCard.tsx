@@ -25,6 +25,7 @@
 
 import { useInterviewDraft } from './useInterviewDraft';
 import { INTERVIEW_SIGN_IN_HELP } from '@/lib/interview/browser-recovery';
+import { plainError } from '@/lib/plain-error';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { HelpCircle, ShieldCheck } from 'lucide-react';
@@ -182,14 +183,10 @@ export async function submitInterviewAnswer(
     if (res.status === 503) {
       return { ok: false, status: 503, message: GATE_UNAVAILABLE };
     }
-    return {
-      ok: false,
-      status: res.status,
-      message:
-        data.message ??
-        data.error ??
-        'Something went wrong saving that. Please try again.',
-    };
+    // G6 (WS18-c): the server's own text is machine text. It never reaches the
+    // screen. `plainError` ignores the body and returns words the client can act
+    // on, checked by the same builder every other screen uses.
+    return { ok: false, status: res.status, message: plainError(data, 'INTERVIEW-ANSWER') };
   };
 
   const succeed = (res: Response, data: AnswerResponse): SubmitResult => {
