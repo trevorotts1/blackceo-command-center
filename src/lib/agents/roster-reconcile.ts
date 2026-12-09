@@ -48,6 +48,7 @@
  */
 
 import type Database from 'better-sqlite3';
+import { departmentGroupForWorkspaceRow } from '@/lib/routing/departments.config';
 
 export interface RegistryEntry {
   id: string;
@@ -112,11 +113,19 @@ export function registeredIdForRow(
 }
 
 const SEED_ID = /^(head-agent|qc-agent|research-agent|da-agent|dept)-/;
+const SEED_EXACT_IDS = new Set(['podcast-editor', 'podcast-producer', 'show-notes-writer']);
 const SEED_ROLE_TYPES = new Set(['healer', 'deep-research']);
+/** The 16-hex head the departments route mints (randomBytes(8)). */
+const MINTED_HEAD_ID = /^[0-9a-f]{16}$/;
 
 /** A row the shipped seeders wrote (never a client's own agent). */
-function isShippedSeedRow(row: { id: string; role_type?: string | null }): boolean {
-  return SEED_ID.test(row.id) || SEED_ROLE_TYPES.has(row.role_type ?? '');
+function isCoreSeedRow(row: { id: string; role_type?: string | null }): boolean {
+  return SEED_ID.test(row.id) || SEED_EXACT_IDS.has(row.id) || SEED_ROLE_TYPES.has(row.role_type ?? '');
+}
+
+function isShippedSeedRow(row: { id: string; role?: string | null; role_type?: string | null }): boolean {
+  if (isCoreSeedRow(row)) return true;
+  return MINTED_HEAD_ID.test(row.id) && /Department Head$/.test(row.role ?? '');
 }
 
 /**
@@ -198,6 +207,33 @@ export function reconcileAgentRoster(
     openclaw_agent_id?: string | null;
   }>;
 
+  // Workspaces that are a CLIENT'S OWN team, not a shipped department. The one
+  // rule the rest of the app uses: `departmentGroupForWorkspaceRow` returns the
+  // shipped group for a department row and NULL for a client-created team. A
+  // client's rows in their own team are never retired; a shipped department's
+  // stale seed rows ARE (that is the Mac's 414-for-70 defect: `billing-finance`,
+  // `legal` and `podcast` seed rows no longer registered yet kept active).
+  // The workspaces query is read with the columns that exist on this DB, and a
+  // missing table degrades to "no custom teams" rather than aborting the pass.
+  const customWorkspaces = new Set<string>();
+  try {
+    const wsRows = db
+      .prepare('SELECT id, slug, name FROM workspaces')
+      .all() as Array<{ id: string; slug: string | null; name: string | null }>;
+    for (const ws of wsRows) {
+      if (departmentGroupForWorkspaceRow(ws) === null) customWorkspaces.add(ws.id);
+    }
+  } catch (err) {
+    console.log(`[roster-reconcile] workspaces unreadable, treating every workspace as shipped: ${(err as Error).message}`);
+  }
+
+  // Also a client-created workspace: the departments route gives it a head
+  // whose role is "Head Of <name>" or "<name> Department Head". Its seeded
+  // head/trio rows are the client's too and are never retired.
+  for (const row of rows) {
+    if (row.workspace_id && isCustomDepartmentHead(row)) customWorkspaces.add(row.workspace_id);
+  }
+
   // A head row is the one its workspace points at (migration 028). Its name is
   // the runtime's to spell; every other row keeps the name the operator gave it.
   const headIds = new Set(
@@ -214,39 +250,40 @@ export function reconcileAgentRoster(
 
   const activeRowFor = new Map<string, string>(); // registered id -> its active CC row
 
-  // Workspaces a client created in the Command Center: the departments route
-  // gives them a hex-id head whose role is "<name> Department Head". Their
-  // seeded head/trio rows are the client's too and are never retired.
-  const customWorkspaces = new Set<string>();
-  for (const row of rows) {
-    if (row.workspace_id && isCustomDepartmentHead(row)) customWorkspaces.add(row.workspace_id);
-  }
-
   const tx = db.transaction(() => {
     for (const row of rows) {
-      // Only a SHIPPED seed row can be retired. A client's own agent (uuid id,
-      // no registry id) and a custom department's rows are never touched.
-      if (!isShippedSeedRow(row) || (row.workspace_id && customWorkspaces.has(row.workspace_id))) {
-        if ((row.is_active ?? 1) !== 1) {
-          // A row an earlier build wrongly retired comes back.
-          setActive.run(1, now, row.id);
-          result.reactivated++;
+      const regId = registeredIdForRow(row, registered);
+      // ACTIVE means "the runtime runs this agent", plus whatever sits in a team
+      // the CLIENT created (status row A16: a custom team's agents are never
+      // hidden) and a non-seed row with no workspace at all.
+      // The ONE exception inside a client team is a Skill-23 artifact (the
+      // `healer` / `deep-research` rows the 2026-12-06 pass wrote): that is not
+      // the client's agent, it is a retired build's leftover.
+      // A shipped seeder row (`head-agent-*`, `qc/research/da-*`, `dept-*`, the
+      // podcast seeds, a 16-hex minted head) is active ONLY when the runtime
+      // registers it — exactly what "414 records for 70 agents" means. Never
+      // deleted: registering the agent again reactivates its row next pass.
+      const inClientTeam = row.workspace_id !== null && customWorkspaces.has(row.workspace_id);
+      const skill23Artifact = SEED_ROLE_TYPES.has(row.role_type ?? '');
+      const keep =
+        regId !== null ||
+        (inClientTeam && !skill23Artifact) ||
+        (row.workspace_id === null && !isShippedSeedRow(row));
+      const want = keep ? 1 : 0;
+      // One active row per registered id: the first row that IS that id wins.
+      if (regId !== null && activeRowFor.has(regId)) {
+        if ((row.is_active ?? 1) !== 0) {
+          setActive.run(0, now, row.id);
+          result.markedInactive++;
         }
-        const own = registeredIdForRow(row, registered);
-        if (own && !activeRowFor.has(own)) activeRowFor.set(own, row.id);
         continue;
       }
-      const regId = registeredIdForRow(row, registered);
-      // One active row per registered id: the first row that IS that id wins;
-      // a second row claiming the same registry id (a duplicate binding) does not.
-      const keep = regId !== null && !activeRowFor.has(regId);
-      const want = keep ? 1 : 0;
       if ((row.is_active ?? 1) !== want) {
         setActive.run(want, now, row.id);
         if (want === 1) result.reactivated++;
         else result.markedInactive++;
       }
-      if (keep && regId) activeRowFor.set(regId, row.id);
+      if (regId) activeRowFor.set(regId, row.id);
     }
 
     // A head's record carries the runtime's spelling ("Head Of ...", cap O,
