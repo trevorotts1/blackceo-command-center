@@ -1,0 +1,127 @@
+name: Presentation engine pin parity (stale-pin half)
+
+# DEC8 WS13-a (SPEC-DEC8-ADDENDUM Part B, row D4): presentation_job/ in
+# trevorotts1/blackceo-command-center is GENERATED from
+# trevorotts1/openclaw-onboarding and pinned by
+# presentation_job/PARITY-MANIFEST.json. The audit proved the pin still read
+# `generated_at 2026-11-16` / canonical_commit 5263f7967 while Onboarding
+# main had moved: this repo's persona-selector-v2.py held the 2026-11-09
+# bytes (163,897) and 999's vendored copy held main's (184,996), and nothing
+# failed, because this repo's own gate (presentation-engine-parity.yml)
+# verifies the copy against its pin -- and the pin had stopped moving.
+#
+# This job runs the other direction: the manifest's pin against Onboarding
+# main, file by file, and the 999 copy against main too. It is the same
+# checker the canonical repo delivers (scripts/check-presentation-engine-
+# pin-parity.py), run here so the stale-pin half fails on THIS repository's
+# CI instead of once a day from the other side.
+#
+# The fix for a red run is to re-run the existing sync (never hand-edit):
+#   bash scripts/sync-presentation-engine.sh sync \
+#     --source <openclaw-onboarding checkout> --commit <onboarding main sha>
+# and commit the regenerated presentation_job/ with its manifest.
+#
+# The cross-repo verdict runs on main, daily and on demand; on a pull
+# request it runs only when labelled `cross-repo-verdict`, because it is
+# composed of other repositories' state and must not block unrelated work.
+# The checker's own tests run on every event: they prove it discriminates.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/check-presentation-engine-pin-parity.py'
+      - 'tests/unit/presentation-engine-pin-parity.test.py'
+      - 'presentation_job/**'
+      - '.github/workflows/presentation-engine-pin-parity.yml'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'scripts/check-presentation-engine-pin-parity.py'
+      - 'tests/unit/presentation-engine-pin-parity.test.py'
+      - 'presentation_job/**'
+      - '.github/workflows/presentation-engine-pin-parity.yml'
+  schedule:
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pin-parity:
+    if: ${{ !startsWith(github.head_ref, 'batch/') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    name: pin parity (checker tests always; the cross-repo verdict on main and daily)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout trevorotts1/blackceo-command-center (the generated copy)
+        uses: actions/checkout@v4
+        with:
+          path: cc-checkout
+
+      - name: Checkout openclaw-onboarding (the canonical source and pin)
+        uses: actions/checkout@v4
+        with:
+          repository: trevorotts1/openclaw-onboarding
+          ref: main
+          fetch-depth: 0
+          path: onboarding-checkout
+
+      # The checker reads `origin/main:<package path>` with git cat-file, and
+      # resolves the manifest's pin as a commit in this clone. fetch-depth: 0
+      # brings the history; this step pins the ref name explicitly so the
+      # check never depends on checkout@v4's refspec choices.
+      - name: Pin the onboarding origin/main ref the check reads
+        working-directory: onboarding-checkout
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+
+      - name: Checkout trevorotts1/999-setup (the vendored copy)
+        uses: actions/checkout@v4
+        with:
+          repository: trevorotts1/999-setup
+          ref: main
+          path: nine-checkout
+
+      # The checker's own tests build fixture repos in the runner's temp
+      # folder; they depend on nothing outside these checkouts.
+      - name: The check's own tests (fail on a stale pin, pass on a moving one)
+        working-directory: cc-checkout
+        run: python3 -I -B tests/unit/presentation-engine-pin-parity.test.py
+
+      - name: Pin parity -- CC copy, 999 copy, and the pin against Onboarding main
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'cross-repo-verdict')
+        working-directory: cc-checkout
+        run: |
+          python3 -I -B scripts/check-presentation-engine-pin-parity.py \
+            --command-center . \
+            --onboarding ../onboarding-checkout \
+            --nine ../nine-checkout \
+            --json "$RUNNER_TEMP/presentation-engine-pin-parity.json"
+
+      - name: Summarize the verdict in the job log
+        if: always()
+        working-directory: cc-checkout
+        run: |
+          python3 - "$RUNNER_TEMP/presentation-engine-pin-parity.json" <<'EOF'
+          import json, sys
+          try:
+              d = json.load(open(sys.argv[1]))
+          except (OSError, ValueError):
+              print("no report was written (the check did not run)"); raise SystemExit(0)
+          print(f"verdict: {d['verdict']}  pin: {d['canonical_commit']}  generated_at: {d['generated_at']}")
+          print(f"selector manifest {d['selector_sha256_manifest']}")
+          print(f"selector main     {d['selector_sha256_onboarding_main']}")
+          print(f"problems: {len(d['problems'])}")
+          EOF
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: presentation-engine-pin-parity
+          path: ${{ runner.temp }}/presentation-engine-pin-parity.json
+          if-no-files-found: ignore
