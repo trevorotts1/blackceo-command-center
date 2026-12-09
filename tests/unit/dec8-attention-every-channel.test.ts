@@ -181,7 +181,7 @@ test('[WS15-4] a YES in ONE address clears the record and sends ONE handled line
   });
   // The owner chat never hears its own answer echoed back.
   assert.equal(handled.filter((h) => h.address === OWNER_CHAT).length, 0, 'no handled line to the answerer');
-  assert.equal(count, 0, 'an approval with no task has only the owner chat as an address');
+  assert.equal(handled.length, 0, 'an approval with no task has only the owner chat as an address');
   // The shared record for that item is gone from every list.
   const left = db.queryAll<{ metadata: string }>("SELECT metadata FROM events WHERE type = 'fanout_sent'")
     .filter((r) => JSON.parse(r.metadata).item_id === skill75);
