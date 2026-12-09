@@ -46,11 +46,33 @@ import { runQCOnReview } from '@/lib/qc-scorer';
 import { transition, TransitionError } from '@/lib/task-lifecycle';
 import { resolveSpecialistSessionKey, deterministicOpenclawSessionId } from '@/lib/task-dispatcher';
 import { recoverFinishedTaskToReview } from './finished-work-recovery';
+import { parseCompletionReport, renderCompletionReport, openNeedsOwnerQuestion } from '@/lib/completion-report';
 import { v4 as uuidv4 } from 'uuid';
 import type { Task, Agent } from '@/lib/types';
 
 // Matches the same completion marker the webhook + dispatch instructions use.
 const TASK_COMPLETE_RE = /TASK_COMPLETE:\s*(.+)/i;
+
+/**
+ * CORE-16 — the four-line report, read off the agent's own last message.
+ *
+ * Both reconcile paths used to close a card with a canned line, so a real
+ * completion that DID carry TASK_COMPLETE / WHERE / NEEDS OWNER / NEXT reached
+ * review with the report dropped. Same parser and same renderer as the webhook,
+ * so a card reads identically whichever path closed it.
+ */
+export function completionReportIn(
+  messages: RawHistoryMessage[],
+): { text: string; needsOwner: string | null } | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (String(m.role ?? '').toLowerCase() !== 'assistant') continue;
+    const content = typeof m.content === 'string' ? m.content : '';
+    const report = parseCompletionReport(content);
+    if (report) return { text: renderCompletionReport(report), needsOwner: report.needsOwner };
+  }
+  return null;
+}
 
 interface InProgressRow {
   id: string;
@@ -611,11 +633,20 @@ export async function reconcileStalledExecutions(
     const status = String(entry?.status ?? '').toLowerCase();
 
     if (status === 'done') {
+      // CORE-16: prefer the agent's own four-line report. The stall path sees the
+      // same finished session and its history still holds the report; closing on
+      // a canned line here is what left 0 of 4 completions carrying one.
+      let doneSummary = 'gateway session reported done (stall reconcile)';
+      let doneNeedsOwner: string | null = null;
+      if (messages.length > 0) {
+        const report = completionReportIn(messages);
+        if (report) { doneSummary = report.text; doneNeedsOwner = report.needsOwner; }
+      }
       const advanced = await advanceToReview(
         row.task_id,
         row.agent_id,
         row.agent_name,
-        'gateway session reported done (stall reconcile)',
+        doneSummary,
         row.id,
       ).catch((err: unknown) => {
         console.warn(`[execution-watcher] stall-reconcile advance failed for ${row.task_id}:`, (err as Error).message);
@@ -623,6 +654,10 @@ export async function reconcileStalledExecutions(
       });
       if (advanced) {
         result.completed++;
+        if (doneNeedsOwner) {
+          const t = queryOne<{ title: string }>('SELECT title FROM tasks WHERE id = ?', [row.task_id]);
+          openNeedsOwnerQuestion(row.task_id, t?.title ?? '', doneNeedsOwner);
+        }
         recordReconcileActivity(row, 'Gateway reports this session finished; the execution was completed and the card moved to review.');
         runQCOnReview(row.task_id).catch((err) => console.error('[execution-watcher] QC error:', err));
       } else {
@@ -910,6 +945,7 @@ export async function runExecutionCompletionReconcile(): Promise<{ skippedReason
       // NAMESPACE FIX: probe the resolved dept session key first, then the legacy
       // agent:main: key — so a dept agent's late TASK_COMPLETE is actually found.
       let match: string | null = null;
+      let matchNeedsOwner: string | null = null;
       let anySessionResponded = false;
       for (const sessionKey of candidateSessionKeys(task)) {
         let messages: Array<{ role: string; content: string }> = [];
@@ -920,13 +956,17 @@ export async function runExecutionCompletionReconcile(): Promise<{ skippedReason
           console.warn(`[execution-watcher] history read failed for ${task.id} (${sessionKey}):`, (err as Error).message);
           continue; // bad/absent key — try the next candidate.
         }
-        // Scan most-recent messages for the completion marker.
+        // Scan most-recent messages for the completion marker. CORE-16: keep the
+        // WHOLE four-line report, not just the first line — the webhook and this
+        // path must store the same text for the same reply.
         for (let i = messages.length - 1; i >= 0; i--) {
           const m = messages[i];
           if (m.role !== 'assistant') continue;
           const found = m.content.match(TASK_COMPLETE_RE);
           if (found) {
-            match = found[1].trim();
+            const report = parseCompletionReport(m.content);
+            match = report ? renderCompletionReport(report) : found[1].trim();
+            matchNeedsOwner = report?.needsOwner ?? null;
             break;
           }
         }
@@ -947,6 +987,7 @@ export async function runExecutionCompletionReconcile(): Promise<{ skippedReason
             return false;
           });
         if (advanced) {
+          if (matchNeedsOwner) openNeedsOwnerQuestion(task.id, task.title, matchNeedsOwner);
           runQCOnReview(task.id).catch(err => console.error('[execution-watcher] QC error:', err));
           continue; // task advanced — don't fall back to deliverable check.
         }
