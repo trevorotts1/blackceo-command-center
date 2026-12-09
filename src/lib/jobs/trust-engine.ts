@@ -62,6 +62,7 @@ import { parseDbTime, queryAll, queryOne, run, transaction, timeNow } from '@/li
 import {
   notifyTelegram,
   notifySession,
+  notifySessionNotice,
   notifySystem,
   recordUndeliverable,
   resolveOperatorChatId,
@@ -1677,7 +1678,15 @@ function releaseFanoutClaim(item: FanoutItem, target: FanoutChannel): void {
 }
 
 function sendFanout(target: FanoutChannel, message: string): boolean {
-  if (target.channel === 'task_session') return notifySession({ sessionKey: target.address, message });
+  // G25: a fan-out line is a NOTICE about a board item, not something the owner
+  // typed. It rides the notice lane so the OpenClaw app renders it as a notice
+  // (internal_system provenance) instead of as a user bubble the agent answers.
+  // Dispatch-only, exactly like the Telegram lane: `true` means attempted; the
+  // receipt (delivered / refused) is written durably by notifySessionNotice.
+  if (target.channel === 'task_session') {
+    void notifySessionNotice({ sessionKey: target.address, message });
+    return true;
+  }
   return notifyTelegram({ chatId: target.address, message });
 }
 
