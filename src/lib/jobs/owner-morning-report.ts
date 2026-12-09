@@ -63,6 +63,8 @@ export const OWNER_MORNING_REPORT_CRON_TIMEZONE = 'America/New_York';
 export const MORNING_REPORT_SENT_EVENT = 'owner_morning_report_sent';
 /** The one-time naming line (plan section 5.4) is shown once, ever. */
 export const MORNING_REPORT_NAMING_EVENT = 'owner_morning_report_naming_shown';
+/** The one-time goals ask (ADDENDUM WS18-a(3)) is shown once, ever. */
+export const MORNING_REPORT_GOALS_ASKED_EVENT = 'owner_morning_report_goals_asked';
 
 /**
  * DEC8 WS18 (ADDENDUM WS18-a(1)): the naming line only makes sense after the
@@ -79,6 +81,28 @@ function coreRosterModel(): boolean {
     return false;
   }
 }
+
+/**
+ * ADDENDUM WS18-a(3), second half: a box interviewed before the goal keys
+ * existed has no goals, so the recommendations step answers nothing. Ask for
+ * the goals once, the same way the naming line is asked once. Only a box whose
+ * interview finished is asked — an un-interviewed box has nothing to report.
+ */
+function interviewFinishedOnBox(): boolean {
+  try {
+    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as {
+      interviewComplete?: unknown;
+      buildCompletedAt?: unknown;
+    };
+    return state?.interviewComplete === true
+      || (typeof state?.buildCompletedAt === 'string' && state.buildCompletedAt.trim() !== '');
+  } catch {
+    return false;
+  }
+}
+
+/** The one-time goals ask, in plain words a grade-6 reader can act on. */
+const GOALS_ASK_LINE = 'I do not have your goals yet.\nReply with your top goal, in your own words.';
 
 export const MORNING_REPORT_CODE = 'MORNING';
 const MAX_CHARS = 1200;
@@ -351,6 +375,8 @@ export interface ComposeInput {
   waiting: AttentionRow[];
   stuck: number;
   namingLine: boolean;
+  /** ADDENDUM WS18-a(3): the one-time goals ask for a box with no goals. */
+  goalsAsk?: boolean;
   /** CORE-19: already-formatted numbered lines, placed before the action line. */
   recommendationLines?: string[];
 }
@@ -487,6 +513,9 @@ export function composeMorningReportUntruncated(input: ComposeInput, limits: Ite
     if (input.namingLine) {
       quiet.push('Your team now has a leader for each department.\nWant to name them?\nTell me, like: name Marketing Tom.');
     }
+    if (input.goalsAsk) {
+      quiet.push(GOALS_ASK_LINE);
+    }
     const quietRecs = recommendationBlock(input.recommendationLines);
     if (quietRecs) quiet.push(quietRecs);
     quiet.push('Nothing for you to do.');
@@ -538,6 +567,10 @@ export function composeMorningReportUntruncated(input: ComposeInput, limits: Ite
     );
   }
 
+  if (input.goalsAsk) {
+    blocks.push(GOALS_ASK_LINE);
+  }
+
   blocks.push(ACTION_LINE);
   blocks.push(`Code: ${MORNING_REPORT_CODE}`);
   return `${blocks.join('\n\n')}\n`;
@@ -557,6 +590,14 @@ function alreadySentToday(localDate: string): boolean {
 function namingShown(): boolean {
   try {
     return Boolean(queryOne('SELECT 1 FROM events WHERE type = ? LIMIT 1', [MORNING_REPORT_NAMING_EVENT]));
+  } catch {
+    return false;
+  }
+}
+
+function goalsAsked(): boolean {
+  try {
+    return Boolean(queryOne('SELECT 1 FROM events WHERE type = ? LIMIT 1', [MORNING_REPORT_GOALS_ASKED_EVENT]));
   } catch {
     return false;
   }
@@ -590,6 +631,13 @@ function markNaming(): void {
     run('INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, NULL, NULL, ?, ?)',
       [uuidv4(), MORNING_REPORT_NAMING_EVENT, 'one-time naming line shown', new Date().toISOString()]);
   } catch { /* best-effort: at worst the line shows once more */ }
+}
+
+function markGoalsAsked(): void {
+  try {
+    run('INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, NULL, NULL, ?, ?)',
+      [uuidv4(), MORNING_REPORT_GOALS_ASKED_EVENT, 'one-time goals ask shown', new Date().toISOString()]);
+  } catch { /* best-effort: at worst the ask shows once more */ }
 }
 
 /**
@@ -675,9 +723,12 @@ export async function runOwnerMorningReport(opts: {
   // ADDENDUM WS18-a(1): a converted box asks once; an unconverted box never
   // shows a line naming heads it does not have yet.
   const namingLine = coreRosterModel() && !config.agentNames && !namingShown();
+  // ADDENDUM WS18-a(3): a finished-interview box with no goal answers is asked
+  // for them once, so the recommendations step has a goal to name.
+  const goalsAsk = interviewFinishedOnBox() && config.ownerGoals.length === 0 && !goalsAsked();
   const base = {
     config, local: { weekday: local.weekday, monthDay: local.monthDay },
-    done, working: workingNow(), waiting: waitingRows(), stuck: stuckCount(),
+    done, working: workingNow(), waiting: waitingRows(), stuck: stuckCount(), goalsAsk,
   };
 
   // CORE-19: one CEO call for up to three recommendations. Never throws and
@@ -712,7 +763,7 @@ export async function runOwnerMorningReport(opts: {
     // The words must be readable: fall back to the quiet-day shape, never drop
     // the report itself. The problems are logged for the operator.
     console.warn(`[cron] owner-morning-report: plain check failed — ${plainCheck.problems.join('; ')}`);
-    text = composeMorningReport({ ...base, done: [], working: [], waiting: [], stuck: 0, namingLine: false });
+    text = composeMorningReport({ ...base, done: [], working: [], waiting: [], stuck: 0, namingLine: false, goalsAsk: false });
     plainCheck = checkPlainMessage(text);
   }
 
@@ -745,6 +796,7 @@ export async function runOwnerMorningReport(opts: {
     return { skippedReason: 'no channel delivered', sent: 0, plainCheck, text };
   }
   if (namingLine) markNaming();
+  if (goalsAsk) markGoalsAsked();
   return { sent, plainCheck, text, ceoChatSession: ceoSession ?? null };
 }
 
