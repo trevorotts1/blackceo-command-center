@@ -86,10 +86,13 @@ function assertPlain(message: string, label: string): void {
     const words = sentence.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
     assert.ok(words.length <= 15, `${label}: sentence over 15 words: "${sentence}"`);
   }
-  // Ends with the exact reply or tap, or "Nothing for you to do.".
+  // Ends with the exact reply or tap, or "Nothing for you to do." Both shipped
+  // checkers accept exactly: a line starting "Best next step:", a line starting
+  // "Or:", or the literal "Nothing for you to do." -- on the LAST non-blank line.
   const lines = message.split('\n').map((l) => l.trim()).filter(Boolean);
-  const tail = lines.slice(-2).join(' ');
-  assert.match(tail, /Reply|tap|Nothing for you to do/, `${label}: does not end with a reply or tap`);
+  const last = lines[lines.length - 1];
+  assert.match(last, /^(?:Best next step:|Or:|Nothing for you to do\.)/,
+    `${label}: last line is not a reply, a tap or "Nothing for you to do.": ${JSON.stringify(last)}`);
   assert.doesNotMatch(message, /https?:\/\/|[A-Za-z]:\\|\/Users\/|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/,
     `${label}: carries a link, path or reason code`);
 }
