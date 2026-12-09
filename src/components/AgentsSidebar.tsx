@@ -7,11 +7,16 @@ import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
 import {
   DEPARTMENTS,
+  GENERAL_DEPARTMENT,
+  departmentOf,
   screenDepartmentOf,
   groupedDepartments,
+  specialtiesOf,
   type DepartmentListing,
 } from '@/lib/routing/department-groups';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+
+export const CUSTOM_TEAMS_LABEL = 'Your custom teams';
 
 type FilterTab = 'all' | 'active' | 'idle';
 /**
@@ -58,6 +63,8 @@ interface Department {
   workspaceId: string;
   emoji: string;
   name: string;
+  /** The box's canonical home column (migrations 182/183); '' = client team. */
+  departmentGroup: string | null;
   /** Name of the department's head agent, or null if none is assigned. */
   headName: string | null;
   status: DepartmentStatus;
@@ -127,6 +134,95 @@ export function sidebarDepartmentCards(): DepartmentListing[] {
   return groupedDepartments();
 }
 
+/* ================================================================== *
+ * WS5 — the TWELVE top-level headings the rail renders: the ten
+ * departments, General, then "Your custom teams". A specialty is never a
+ * top-level heading; it sits under exactly one of the twelve.
+ * ================================================================== */
+
+export interface RailHeading {
+  id: string;
+  label: string;
+  specialties: string[];
+}
+
+export function sidebarDepartmentHeadings(): RailHeading[] {
+  return [
+    ...groupedDepartments(),
+    { id: GENERAL_DEPARTMENT.id, label: GENERAL_DEPARTMENT.label, specialties: specialtiesOf(GENERAL_DEPARTMENT.id) },
+    { id: 'custom', label: CUSTOM_TEAMS_LABEL, specialties: [] },
+  ];
+}
+
+/** Exactly the twelve top-level labels, in screen order. */
+export function sidebarHeadingLabels(): string[] {
+  return sidebarDepartmentHeadings().map((h) => h.label);
+}
+
+/**
+ * WS5 — group rail entries under the TWELVE headings, in screen order. An
+ * entry's own `department_group` wins when it names one of the eleven
+ * departments (that column is the box's canonical answer after migration
+ * 182/183); an EMPTY department_group row is a client-created team and lands
+ * under "Your custom teams" — reported by `emptyGroupIds`, never dropped. A
+ * row with no group falls back to the slug resolver (older rows).
+ */
+export function groupItemsByHeading<T extends { id: string; department_group?: string | null }>(
+  items: T[],
+): { heading: RailHeading; items: T[]; emptyGroupIds: string[] }[] {
+  const headingIds = new Set(sidebarDepartmentHeadings().map((h) => h.id));
+  // `custom` is a heading but not a department the slug resolver can name.
+  const departmentIds = new Set([...headingIds].filter((id) => id !== 'custom'));
+  const buckets = new Map<string, T[]>();
+  const emptyGroupIds: string[] = [];
+  for (const item of items) {
+    const raw = item.department_group;
+    const group = (raw ?? '').trim().toLowerCase();
+    let home: string;
+    if (raw !== null && raw !== undefined && group === '') {
+      // An explicitly EMPTY department_group row is a client-created team: it is
+      // shown under Your custom teams and REPORTED, never dropped — whatever its
+      // slug happens to be.
+      home = 'custom';
+      emptyGroupIds.push(item.id);
+    } else if (group) {
+      home = departmentIds.has(group) ? group : 'custom';
+    } else {
+      // Older payloads carry no department_group column at all: the slug
+      // resolver keeps today's behaviour.
+      const resolved = departmentOf(canonicalDeptSlug(item.id));
+      home = departmentIds.has(resolved) ? resolved : 'custom';
+    }
+    const bucket = buckets.get(home);
+    if (bucket) bucket.push(item);
+    else buckets.set(home, [item]);
+  }
+  return sidebarDepartmentHeadings().map((heading) => ({
+    heading,
+    items: buckets.get(heading.id) ?? [],
+    emptyGroupIds: heading.id === 'custom' ? emptyGroupIds : [],
+  }));
+}
+
+
+/**
+ * The roster's agent count from a `/api/departments` payload — the configured
+ * roster's size (`openclaw.json` `agents.entries` / `agents.list`; see the
+ * route's `rosterAgentCount`). null when the payload does not declare it, so
+ * the screen shows no number rather than a wrong one.
+ *
+ * NEVER the `GET /api/agents` row count: that table also holds the specialty
+ * rows a consolidated box folds away (414 on the operator Mac against a
+ * 15-agent roster — cc-agent-count-dedupe-scope.test.ts documents the same
+ * defect class). A number that is not the roster's is worse than no number.
+ */
+export function rosterAgentCount(departmentsPayload: unknown): number | null {
+  const declared = (departmentsPayload as { roster_agent_count?: unknown } | null | undefined)
+    ?.roster_agent_count;
+  if (typeof declared === 'number' && Number.isSafeInteger(declared) && declared > 0) return declared;
+  return null;
+}
+
 interface AgentsSidebarProps {
   workspaceId?: string;
   isOpen?: boolean;
@@ -188,7 +284,7 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
 
         const enriched = await Promise.all(
           workspaces.map(
-            async (ws: { id: string; name: string; icon?: string; slug: string; head_agent_name?: string | null; taskCounts?: { total?: number; done?: number } }) => {
+            async (ws: { id: string; name: string; icon?: string; slug: string; department_group?: string | null; head_agent_name?: string | null; taskCounts?: { total?: number; done?: number } }) => {
               let agentStatus: AgentStatus = 'standby';
               try {
                 const ar = await fetch(
@@ -224,6 +320,7 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
                 // if unset — the render layer shows "—" rather than repeating the
                 // department name.
                 headName: ws.head_agent_name || null,
+                departmentGroup: ws.department_group ?? null,
                 status: deptStatus,
                 agentStatus,
                 openTaskCount: Math.max(0, (ws.taskCounts?.total ?? 0) - (ws.taskCounts?.done ?? 0)),
@@ -309,9 +406,11 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     return () => clearInterval(interval);
   }, []);
 
-  // CORE-20: the head each department's tasks resolve to, from /api/departments
-  // (roster name, else "Head Of <label>"). Rendered on the group header.
+  // CORE-20 / WS5: the head each department's tasks resolve to, from
+  // /api/departments (roster name, else "Head Of <label>"), and the roster's
+  // own agent count for the header badge.
   const [headRows, setHeadRows] = useState<{ department?: string | null; headTitle?: string | null }[]>([]);
+  const [rosterCount, setRosterCount] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -319,9 +418,11 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
         const res = await fetch('/api/departments', { cache: 'no-store' });
         if (!res.ok) return;
         const body = await res.json();
-        if (!cancelled && Array.isArray(body?.departments)) setHeadRows(body.departments);
+        if (cancelled) return;
+        if (Array.isArray(body?.departments)) setHeadRows(body.departments);
+        setRosterCount(rosterAgentCount(body));
       } catch {
-        // Non-fatal: the header falls back to "Head Of <label>".
+        // Non-fatal: the header falls back to "Head Of <label>" and shows no count.
       }
     })();
     return () => {
@@ -334,23 +435,36 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     return dept.status === filter;
   });
 
-  // R9-SIDEBAR: the ten canonical cards, each holding the workspaces that home
-  // to it; "Your custom teams" stays last and only when it has entries.
-  const itemGroups = groupByDepartment(filteredDepartments);
+  // WS5: the TWELVE top-level headings (ten departments, General, Your custom
+  // teams). Each specialty sits under exactly one; an empty department_group
+  // row is shown under Your custom teams and reported, never dropped.
+  const headingGroups = groupItemsByHeading(
+    filteredDepartments.map((d) => ({
+      id: d.id,
+      department_group: d.departmentGroup,
+      dept: d,
+    })),
+  );
   const railGroups: {
     id: string;
     label: string;
     items: Department[];
     specialties?: string[];
-  }[] = [
-    ...sidebarDepartmentCards().map((card) => ({
-      id: card.id,
-      label: card.label,
-      specialties: card.specialties,
-      items: itemGroups.find((g) => g.id === card.id)?.items ?? [],
-    })),
-    ...itemGroups.filter((g) => g.id === 'custom'),
-  ];
+    head: string;
+  }[] = headingGroups.map(({ heading, items }) => ({
+    id: heading.id,
+    label: heading.label,
+    specialties: heading.specialties,
+    items: items.map((i) => i.dept),
+    head:
+      heading.id === 'custom'
+        ? ''
+        : (headRows.find((r) => r.department === heading.id)?.headTitle?.trim() ||
+          `Head Of ${heading.label}`),
+  }));
+
+  // The header badge is the ROSTER's agent count, never the specialty count.
+  const headerCount = rosterCount ?? null;
 
   const getStatusBadge = (status: DepartmentStatus) => {
     const styles = {
@@ -493,9 +607,15 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
           {!isMinimized && (
             <>
               <span className="text-sm font-semibold text-gray-900 ml-1">Departments</span>
-              <span className="bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full ml-2 font-medium">
-                {departments.length}
-              </span>
+              {headerCount !== null && (
+                <span
+                  data-testid="dept-roster-count"
+                  title={`${headerCount} agent${headerCount === 1 ? '' : 's'} in the roster`}
+                  className="bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full ml-2 font-medium"
+                >
+                  {headerCount}
+                </span>
+              )}
             </>
           )}
         </div>
@@ -576,12 +696,14 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
                 <div className="px-2.5 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                   {group.label}
                 </div>
-                <div
-                  data-testid={`dept-head-${group.id}`}
-                  className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
-                >
-                  {departmentHeadLabel(headRows, group.id, group.label)}
-                </div>
+                {group.id !== 'custom' && (
+                  <div
+                    data-testid={`dept-head-${group.id}`}
+                    className="px-2.5 pb-1 text-[11px] leading-snug text-gray-400"
+                  >
+                    {group.head || departmentHeadLabel(headRows, group.id, group.label)}
+                  </div>
+                )}
                 {group.specialties && (
                   <div
                     data-testid={`dept-specialties-${group.id}`}
