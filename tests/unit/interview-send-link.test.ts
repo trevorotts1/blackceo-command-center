@@ -139,61 +139,43 @@ test('saved interview receives fresh enrollment with resume copy without resetti
   assert.match(sentMessage(), /[?&]enroll=/); assert.ok(!sentMessage().includes('/onboarding/resume/'));
   assert.equal(fs.readFileSync(statePath, 'utf8'), before);
 });
-test('unregistered Access identity refuses issuance with a safe compatibility error', async () => {
+test('ROW H5: an unregistered self box still sends the link', async () => {
   const saved = process.env.MC_TENANT_REGISTRY_JSON;
   process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ 'send.example': {
     kind: 'self', tenantId: 'send-tenant', companyId: 'send-company', installationId: 'send-install',
   } });
   try {
+    // Trevor's order (row H5): a missing registration no longer blocks sending
+    // the link. The ticket is still minted and delivered; nothing leaks that
+    // did not leak before.
     const response = await POST(req());
-    assert.equal(response.status, 409);
+    assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
     const body = await response.json();
-    // Decision 2 (item 12), OLD SHAPE: byte-identical contract for every
-    // caller that parses only `error`.
-    assert.equal(body.error, 'interview_not_ready');
-    // NEW SHAPE: the precise, allowlisted cause as a first-class field.
-    assert.equal(body.reason, 'access_identity_unregistered');
-    // Nothing leaks: no ticket, no url, no raw issuer body, no secrets.
-    assert.ok(!('url' in body));
-    assert.ok(!JSON.stringify(body).includes('enroll='));
-    assert.equal(fs.existsSync(capture), false);
-    // The dispatch log carries the same reason.
+    assert.equal(body.ok, true);
+    assert.ok(!JSON.stringify(body).includes('enroll='), 'response never carries the ticket');
+    assert.equal(fs.existsSync(capture), true, 'the link was dispatched');
+    assert.match(sentMessage(), /\/interview\?enroll=/);
     const rows = ledger();
     assert.equal(rows.length, 1);
     const meta = JSON.parse(rows[0].metadata);
-    assert.equal(meta.status, 'not-dispatched');
-    assert.equal(meta.reason, 'access_identity_unregistered');
+    assert.equal(meta.status, 'accepted');
   } finally {
     process.env.MC_TENANT_REGISTRY_JSON = saved;
   }
 });
-test('a non-allowlisted or malformed issuer body adds no reason, never the body', async () => {
-  const saved = process.env.MC_TENANT_REGISTRY_JSON;
-  process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ 'send.example': {
-    kind: 'self', tenantId: 'send-tenant', companyId: 'send-company', installationId: 'send-install',
-  } });
-  try {
-    // Wrong-registration (stale/foreign identity) -> readiness fails for a
-    // different allowlisted-adjacent reason; whatever the issuer answers, only
-    // allowlisted codes may surface and `error` must stay byte-identical.
-    const response = await POST(req());
-    assert.equal(response.status, 409);
-    const body = await response.json();
-    assert.equal(body.error, 'interview_not_ready');
-    if ('reason' in body) {
-      assert.ok(typeof body.reason === 'string' &&
-        ['access_identity_unregistered', 'interview_not_ready', 'operator_required',
-         'public_origin_unconfigured', 'public_origin_mismatch', 'recipient_binding_required',
-         'invitation_unavailable'].includes(body.reason), `unexpected reason: ${String(body.reason)}`);
-    }
-    assert.ok(!JSON.stringify(body).includes('enroll='));
-    const meta = JSON.parse(ledger()[0].metadata);
-    assert.equal(meta.status, 'not-dispatched');
-    if ('reason' in body) assert.equal(meta.reason, body.reason);
-    else assert.ok(!('reason' in meta), 'dispatch log must not carry a reason the response did not');
-  } finally {
-    process.env.MC_TENANT_REGISTRY_JSON = saved;
-  }
+test('ROW H5: the invitation reason allowlist still carries no ticket on a refusal', async () => {
+  // The refusal paths that survive ROW H5 are identity/state/origin fences,
+  // not the missing registration. Whatever they answer, the wire contract
+  // holds: no url, no ticket, and only allowlisted codes may surface.
+  const completed = { ...fresh(), interviewComplete: true };
+  fs.writeFileSync(statePath, JSON.stringify(completed));
+  const response = await POST(req());
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.equal(body.error, 'interview_complete');
+  assert.ok(!JSON.stringify(body).includes('enroll='));
+  assert.ok(!('url' in body));
+  fs.writeFileSync(statePath, JSON.stringify(fresh()));
 });
 test('completed, foreign state, and unverified public origins never send', async () => {
   fs.writeFileSync(statePath, JSON.stringify({ ...fresh(), interviewComplete: true }));

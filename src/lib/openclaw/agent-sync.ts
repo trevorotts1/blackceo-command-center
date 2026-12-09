@@ -41,6 +41,7 @@
 import { getDb } from '@/lib/db';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import { departmentGroupOf } from '@/lib/routing/departments.config';
+import { reconcileAgentRoster, type ReconcileResult } from '@/lib/agents/roster-reconcile';
 import {
   getOpenClawClient,
   type OpenClawAgentEntry,
@@ -174,6 +175,8 @@ export interface SyncResult {
   skipped: number;
   /** Summary message suitable for logging. */
   message: string;
+  /** WS22-d roster reconciliation, when the sync ran one. */
+  roster?: ReconcileResult;
 }
 
 /**
@@ -359,9 +362,33 @@ export async function syncSpecialistAgentsFromOpenClaw(): Promise<SyncResult> {
     }
   }
 
-  result.message =
-    `Ingested ${result.inserted} new + updated ${result.updated} Skill-23 specialist agent(s) ` +
-    `from OpenClaw gateway (${result.skipped} agent(s) skipped).`;
+  // ── 4. WS22-d: reconcile the table against the full registry ───────────────
+  // The ingest above only ever ADDED rows. Nothing retired the row of an agent
+  // the runtime stopped registering, and nothing guaranteed a single master row
+  // (measured: 414 rows for 70 registered agents, 0 marked master). The registry
+  // this call just read is the authority: rows that ARE a registered id stay
+  // active, every other row is marked inactive (never deleted), the CEO's own row
+  // carries is_master = 1, and a head's row carries the runtime's spelling.
+  try {
+    const roster = reconcileAgentRoster(
+      db,
+      gatewayAgents.map((a) => ({
+        id: String(a?.id ?? ''),
+        name: a?.name ?? null,
+        identity: a?.identity ?? null,
+      })).filter((a) => a.id),
+    );
+    result.roster = roster;
+    result.message =
+      `Ingested ${result.inserted} new + updated ${result.updated} Skill-23 specialist agent(s) ` +
+      `from OpenClaw gateway (${result.skipped} agent(s) skipped). ` +
+      `Roster: ${roster.active}/${roster.total} active, ${roster.markedInactive} marked inactive, ` +
+      `master row=${roster.masterRowId ?? 'none'}, ${roster.missingRegistered.length} registered with no row.`;
+  } catch (err) {
+    // A reconcile failure is non-fatal to the ingest and vice versa: both are
+    // best-effort boot work and neither may take the other down.
+    console.log(`[Agent-Sync] roster reconcile failed (non-fatal): ${(err as Error).message}`);
+  }
 
   return result;
 }

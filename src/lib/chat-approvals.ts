@@ -107,8 +107,13 @@ interface Parsed {
   verbatimText: string; senderRef: string; receivedAt: string; verificationClass: string;
 }
 
-/** The keys the Dec 2 helper sends; the first four were the whole body before it. */
-const BODY_FIELDS = ['decision', 'channel', 'source_message_ref', 'note',
+/**
+ * The keys the Dec 2 helper sends; the first four were the whole body before it.
+ * Exported so dec6-f3-contract.test.ts can prove this set EQUALS the shared
+ * contract file's required+optional union: a field added here without the file
+ * (or the reverse) fails that test instead of drifting silently (G9).
+ */
+export const BODY_FIELDS = ['decision', 'channel', 'source_message_ref', 'note',
   'verification_class', 'received_at', 'verbatim_text', 'sender_ref'];
 
 function parseBody(input: unknown): Parsed | RequestResult {

@@ -1,3 +1,39 @@
+## [v8.0.21] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.20
+
+- Merge pull request #1002 from trevorotts1/batch/blackceo-command-center/20261209-142756-n1
+
+## [v8.0.20] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.19
+
+- Merge pull request #991 from trevorotts1/batch/blackceo-command-center/20261209-122602-n2
+
+## [v8.0.19] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.18
+
+- Merge pull request #976 from trevorotts1/batch/blackceo-command-center/20261209-113234-n1
+
+## [v8.0.18] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.17
+
+- Merge pull request #968 from trevorotts1/batch/blackceo-command-center/20261209-082416-n1
+
+## [v8.0.17] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.16
+
+- Merge pull request #967 from trevorotts1/batch/blackceo-command-center/20261209-070344-n2
+
+## [v8.0.16] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.15
+
+- Merge pull request #966 from trevorotts1/batch/blackceo-command-center/20261209-063949-n1
+
+## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
+
+- WS18: an unconverted box never shows the one-time naming line; a converted one shows it once.
+- WS18: the morning report is stored whole (the 200-character cut removed).
+- WS18: every interview goal key feeds the recommendations step.
+- WS18: every owner channel the box records gets one copy.
+- WS18: the overview reads the exact event type the job writes, so the report card can appear.
+
+## [Unreleased] - 2026-12-09 - ROW E4 (Command Center)
+
+- E4: `backfill-sop-embeddings.ts --check-stale` reports live-procedure coverage — live procedures with no vector, live vectors off the active model, and retired-model rows — and exits 1 if any is non-zero. It counted retired-model rows alone, so a box with a live procedure missing its vector ("Engineering Service Change" on the operator Mac) still exited 0: a false green. Embeds nothing, needs no key.
+
 ## [v8.0.15] - 2026-12-08 - Auto-tagged: shipped changes merged since v8.0.14
 
 - Merge pull request #960 from trevorotts1/batch/blackceo-command-center/20261208-063802-n1
@@ -50,7 +86,12 @@
 - Merge pull request #890 from trevorotts1/batch/blackceo-command-center/20261206-104502-n1
 - Merge pull request #888 from trevorotts1/batch/blackceo-command-center/20261206-101514-n1
 
-## [Unreleased] - 2026-12-06 - Auto-tag on merge actually tags (pins U1)
+## [Unreleased] - 2026-12-08 - DEC8 WS18: the December 6 delivery proof, and the morning report's eleven departments
+
+- feat(proof): `scripts/dec6-delivery-proof.ts`, run as `npm run dec6:proof` (`-- --item <ID>` for one row, `-- --json` for machine output). One check per SPEC-DEC8 Part 1.4 row that lists WS18 — X-LINK (b), X-DONE (a), X-CUST, X-UX, X-RV, X-AM, CORE-16, CORE-17, CORE-20 — each printing exactly `DEC6-PROOF <ID>: DELIVERED`, `NOT DELIVERED (<reason>)` or `UNREAD (<what>)`. A check reads BEHAVIOUR, never the merge: a suite that executes zero tests, a run that executes fewer tests than the spec commits, and a deleted proof file are all failures, never passes. Exit 0 only when every requested item is DELIVERED.
+- fix(morning report): DONE YESTERDAY and WORKING ON NOW group by the ELEVEN departments (the shared `department-groups.json` table), never by one of the ~70 specialty names `tasks.department` stores, and each line names the head — "Head Of Marketing & Growth: 4 done" — read from the box's own roster with the plain "Head Of <label>" fallback. A department with one finished card keeps its WHERE line; a long head name and summary are trimmed so E1's 15-word sentence limit holds. A client's own department keeps exactly the name it was given. CORE-18's own test expectations follow the new labels; every assertion is kept.
+
+
 
 - fix(release): `scripts/bump-version.sh` read the CHANGELOG top version through `grep | head -1`, which under pipefail on Linux fails with SIGPIPE and prints a second MISSING line, so `--check` reported DRIFT and the auto-bump never tagged. It now uses `grep -m1`. `auto-bump-if-shipped-changed.sh` keeps creation date as the main tag order with a version tiebreak, and no longer hides `bump-version.sh` output, so a failure says why.
 

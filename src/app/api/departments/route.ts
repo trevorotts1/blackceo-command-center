@@ -9,7 +9,7 @@ import { getSession } from '@/lib/interview/store';
 import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
 import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '@/lib/routing/canonical-slug';
-import { DEPARTMENTS, departmentHeadRuntimeId, screenDepartmentOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, INTERVIEW_DEPARTMENTS, departmentHeadRuntimeId, screenDepartmentOf, specialtiesOf } from '@/lib/routing/department-groups';
 import { resolveActiveCompanyId } from '@/lib/company';
 import { boardWhereClause, assertBoardNotSilentlyEmpty, BoardScopeError } from '@/lib/workspaces/board-query';
 
@@ -60,6 +60,27 @@ function rosterNames(): Map<string, string> {
   return names;
 }
 
+/**
+ * WS5 — the ROSTER's agent count: the number of agents the box is actually
+ * configured with (`openclaw.json` `agents.entries` / `agents.list`, the same
+ * registry `rosterNames` reads for head names). NOT `COUNT(*) FROM agents`:
+ * that table also holds the specialty rows a consolidated box folds away (414
+ * on the operator Mac against a 15-agent roster — the "288 agents for a
+ * 36-agent workforce" defect class in cc-agent-count-dedupe-scope.test.ts).
+ * null when the registry cannot be read: an honest gap, never a wrong number.
+ */
+function rosterAgentCount(): number | null {
+  try {
+    const configPath = path.join(resolveOpenClawRuntimeRoot(), 'openclaw.json');
+    if (statSync(configPath).size > 1024 * 1024) return null;
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const count = runtimeRegistryEntries(config).length;
+    return Number.isSafeInteger(count) && count > 0 ? count : null;
+  } catch {
+    return null;
+  }
+}
+
 /** "Head Of <label>" — the fallback Trevor wrote (capital O, conflict 24). */
 function headOfFallback(ws: { name: string; department: string }): string {
   const label = DEPARTMENTS.find((d) => d.id === ws.department)?.label;
@@ -99,6 +120,7 @@ export async function GET() {
     // resolve to, falling back to "Head Of <label>". A workspace with no
     // department group (a client-created team) keeps today's exact line.
     const names = rosterNames();
+    const rosterCount = rosterAgentCount();
     const departments: DepartmentEntry[] = workspaces.map((ws) => {
       const department = screenDepartmentOf(canonicalDeptSlug(ws.slug || ws.id));
       const headRuntimeId = departmentHeadRuntimeId(ws.department_group);
@@ -114,7 +136,12 @@ export async function GET() {
       };
     });
 
-    return NextResponse.json({ success: true, departments });
+    return NextResponse.json({
+      success: true,
+      departments,
+      groups: departmentGroups(workspaces),
+      roster_agent_count: rosterCount,
+    });
   } catch (err) {
     if (err instanceof BoardScopeError) {
       console.error('[GET /api/departments] refusing to render an empty department list:', err.message);
@@ -135,6 +162,77 @@ export async function GET() {
       { status: 500 }
     );
   }
+}
+
+/**
+ * WS11 (CC-ROUTE) — the department top level: the ten departments, General and
+ * the client's own custom departments, each with its head and its specialties
+ * underneath. Pure projection of the rows already read by GET, so the existing
+ * `departments` array and every field in it stay byte-identical (MR-47's
+ * contract); this is an ADDITIVE `groups` key for the department-first screens.
+ * A custom department's `specialties` is its own workspace rows filed under it
+ * (`departmentOf` -> `custom`); a shipped department's is master-document order.
+ */
+interface DeptGroupView {
+  id: string;
+  label: string;
+  head: { title: string; workspace_id: string | null } | null;
+  specialties: string[];
+  custom: boolean;
+}
+
+function headView(
+  row: { id: string; name: string; head_agent_name: string | null },
+  departmentId: string,
+): { title: string; workspace_id: string | null } {
+  const runtimeId = departmentHeadRuntimeId(departmentId);
+  const title = runtimeId
+    ? rosterNames().get(runtimeId) || row.head_agent_name || headOfFallback({ name: row.name, department: departmentId })
+    : row.head_agent_name || `Head of ${row.name}`;
+  return { title, workspace_id: row.id };
+}
+
+function departmentGroups(
+  workspaces: { id: string; name: string; slug: string; department_group: string | null; head_agent_name: string | null }[],
+): DeptGroupView[] {
+  const groups: DeptGroupView[] = [];
+  for (const { id, label } of INTERVIEW_DEPARTMENTS) {
+    const rows = workspaces.filter(
+      (ws) => ws.department_group === id || canonicalDeptSlug(ws.slug || ws.id) === id,
+    );
+    const headRow = rows.find((ws) => ws.head_agent_name) ?? rows[0];
+    groups.push({
+      id,
+      label,
+      head: headRow ? headView(headRow, id) : null,
+      specialties: specialtiesOf(id),
+      custom: false,
+    });
+  }
+  // The client's own teams — a real workspace whose identity is not one of the
+  // eleven departments and carries no department group. Never force-filed.
+  const customBySlug = new Map<string, DeptGroupView>();
+  for (const ws of workspaces) {
+    if (ws.department_group) continue;
+    const identity = canonicalDeptSlug(ws.slug || ws.id);
+    if ((INTERVIEW_DEPARTMENTS as readonly { id: string }[]).some((d) => d.id === identity)) continue;
+    const existing = customBySlug.get(identity);
+    if (existing) {
+      existing.specialties.push(ws.slug || ws.id);
+      if (!existing.head && ws.head_agent_name) {
+        existing.head = { title: ws.head_agent_name, workspace_id: ws.id };
+      }
+      continue;
+    }
+    customBySlug.set(identity, {
+      id: ws.slug || ws.id,
+      label: ws.name,
+      head: ws.head_agent_name ? { title: ws.head_agent_name, workspace_id: ws.id } : null,
+      specialties: [ws.slug || ws.id],
+      custom: true,
+    });
+  }
+  return [...groups, ...customBySlug.values()];
 }
 
 // Locate the add-department.sh host script. The script ships in skill 32 under

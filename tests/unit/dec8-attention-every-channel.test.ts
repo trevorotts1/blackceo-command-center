@@ -95,7 +95,10 @@ function assertPlain(message: string, label: string, code: string): void {
   // Ends with the exact reply or tap, or "Nothing for you to do." Both shipped
   // checkers accept exactly: a line starting "Best next step:", a line starting
   // "Or:", or the literal "Nothing for you to do." -- on the LAST non-blank line.
+  // origin/main's shipped checker (checkPlainMessage) puts a final "Code:" line
+  // after the reply, so the reply is the last line once that code line is set aside.
   const lines = message.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (/^Code: \S+$/.test(lines[lines.length - 1] ?? '')) lines.pop();
   const last = lines[lines.length - 1];
   assert.match(last, /^(?:Best next step:|Or:|Nothing for you to do\.)/,
     `${label}: last line is not a reply, a tap or "Nothing for you to do.": ${JSON.stringify(last)}`);

@@ -15,6 +15,8 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { seedStarterSOPs } from '../sops-seed';
+import { sopDepartmentFields } from '../sop-departments';
+import { createHash } from 'crypto';
 import { canonicalDeptSlug, normalizeDeptPrefixedId } from '../routing/canonical-slug';
 import { departmentGroupForWorkspaceRow, departmentGroupOf } from '../routing/departments.config';
 import {
@@ -9013,6 +9015,33 @@ export const migrations: Migration[] = [
     },
   },
   {
+    id: '189',
+    name: 'agents_is_active',
+    up: (db) => {
+      // WS22-d (status rows A4, A6, F6): the agents table held 414 rows for 70
+      // registered agents and none of them was marked master. `status` cannot
+      // carry the roster marker — its CHECK admits only
+      // ('standby','working','busy','degraded','offline') and 'offline' is a real
+      // dispatch state, so marking 363 stale rows offline would change dispatch
+      // behaviour. This is the additive column instead: 1 = shown on every agent
+      // screen, 0 = the runtime no longer registers it (the row, its tasks and its
+      // history stay — nothing is deleted).
+      //
+      // The backfill is deliberately conservative: every existing row starts
+      // active. `reconcileAgentRoster()` (src/lib/agents/roster-reconcile.ts) is
+      // the only thing that flips rows to 0, and only from a live registry read —
+      // never from a guess inside a migration.
+      const cols = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.includes('is_active')) {
+        console.log('[Migration 189] agents.is_active already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE agents ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agents_is_active ON agents(is_active)');
+      console.log('[Migration 189] agents.is_active added (every existing row active)');
+    },
+  },
+  {
     id: '187',
     name: 'owner_questions_social_kinds',
     up: (db) => {
@@ -9070,6 +9099,353 @@ export const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_owner_questions_target ON owner_questions(target_ref);
       `);
       console.log('[Migration 187] owner_questions social kinds ready');
+    },
+  },
+  {
+    id: '188',
+    name: 'sops_department_move',
+    up: (db) => {
+      // WS6 (DEC8 order 3, row 18): every procedure moves into its department.
+      //
+      // Before this migration `sops.department` carried the SPECIALTY identity
+      // ("marketing", "billing-finance", "Presentations") and nothing carried
+      // the home department. After it, four columns exist:
+      //
+      //   department_original  the spelling exactly as written, never lost
+      //   specialty            the craft identity (aliases applied, 65 spellings
+      //                        on the operator Mac: 70 raw -> 65)
+      //   home_department      one of the ten shipped departments, 'general' for
+      //                        General Task, 'custom' for a client's own name
+      //   department           MOVED to home_department for the eleven shipped
+      //                        values; a client's own name is left as written
+      //
+      // Nothing else about a row changes: the after manifest hash must equal the
+      // before manifest hash or the whole migration throws and rolls back. No row
+      // is deleted, merged or re-keyed, and sop_embeddings is never touched (the
+      // embedded text is name/description/keywords/step names — test s9).
+      console.log('[Migration 188] sops department move...');
+
+      const table = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sops'")
+        .get() as { sql: string } | undefined;
+      if (!table) {
+        console.log('[Migration 188] sops table absent — nothing to move');
+        return;
+      }
+
+      type Row = {
+        id: string;
+        department: string | null;
+        name: string | null;
+        slug: string | null;
+        description: string | null;
+        steps: string | null;
+        success_criteria: string | null;
+        task_keywords: string | null;
+        persona_hints: string | null;
+        deleted_at: string | null;
+        department_original?: string | null;
+      };
+
+      const cols = (): string[] =>
+        (db.prepare('PRAGMA table_info(sops)').all() as { name: string }[]).map((c) => c.name);
+
+      // A FOREIGN/LEGACY sops shape (a `department_id` column, no `department`)
+      // is not the table this migration moves. There is no old spelling to
+      // preserve, and touching it would crash the boot path — the exact
+      // warn-mode contract `departments-manifest-empty-guard` pins. Skip, and
+      // say so; a box with the real shape always has `department` (schema.ts).
+      if (!new Set(cols()).has('department')) {
+        console.log(
+          '[Migration 188] sops has no `department` column (foreign/legacy shape) — nothing to move',
+        );
+        return;
+      }
+
+      // The manifest is computed over the CONTENT columns only — the department
+      // family is deliberately excluded, because moving it is this migration's
+      // whole job. Equality before/after therefore proves no row lost or changed
+      // its content.
+      const manifestHash = (rows: Row[]): string => {
+        const lines = rows
+          .map((r) => {
+            const content = createHash('sha256')
+              .update(
+                JSON.stringify([
+                  r.name,
+                  r.slug,
+                  r.description,
+                  r.steps,
+                  r.success_criteria,
+                  r.task_keywords,
+                  r.persona_hints,
+                ]),
+              )
+              .digest('hex');
+            return `${r.id}||${content}`;
+          })
+          .sort();
+        return createHash('sha256').update(lines.join('\n')).digest('hex');
+      };
+
+      const selectRows = (extra: string[]): Row[] => {
+        const have = new Set(cols());
+        // Every base column is optional: a legacy/foreign sops table may carry
+        // only some of them, and a missing content column reads as NULL (the
+        // manifest then proves nothing about it changed, which is true).
+        const select = [
+          'id',
+          'department',
+          'name',
+          'slug',
+          'description',
+          'steps',
+          'success_criteria',
+          'task_keywords',
+          'persona_hints',
+          'deleted_at',
+          ...['department_original', ...extra].filter((c) => have.has(c)),
+        ]
+          .filter((c) => c === 'id' || have.has(c))
+          .map((c) => (c === 'id' ? 'id' : c))
+          .join(', ');
+        const rows = db.prepare(`SELECT ${select} FROM sops`).all() as Partial<Row>[];
+        // Fill every absent column with null so downstream code sees one shape.
+        return rows.map((r) => ({
+          id: r.id as string,
+          department: r.department ?? null,
+          name: r.name ?? null,
+          slug: r.slug ?? null,
+          description: r.description ?? null,
+          steps: r.steps ?? null,
+          success_criteria: r.success_criteria ?? null,
+          task_keywords: r.task_keywords ?? null,
+          persona_hints: r.persona_hints ?? null,
+          deleted_at: r.deleted_at ?? null,
+          department_original: r.department_original ?? null,
+        }));
+      };
+
+      const haveBefore = new Set(cols());
+      const beforeRows = selectRows([]);
+      const before_total = beforeRows.length;
+      const before_live = beforeRows.filter((r) => !r.deleted_at).length;
+      const manifest_before_sha = manifestHash(beforeRows);
+
+      // ── 1. Add the three columns, each only when missing. ──────────────────
+      const have = new Set(haveBefore);
+      for (const col of ['department_original', 'specialty', 'home_department']) {
+        if (!have.has(col)) db.exec(`ALTER TABLE sops ADD COLUMN ${col} TEXT`);
+      }
+
+      // ── 2. Fill the three new columns from the spelling as it was written. ──
+      // department_original is stamped ONCE: a value already present is never
+      // overwritten, so a re-run cannot lose the original spelling.
+      const rows = selectRows([]);
+      const resolved = new Map<string, ReturnType<typeof sopDepartmentFields>>();
+      const fill = db.prepare(
+        `UPDATE sops SET department_original = ?, specialty = ?, home_department = ? WHERE id = ?`,
+      );
+      for (const r of rows) {
+        // The ORIGINAL spelling is the only safe base: on a second run
+        // `department` already holds the home (a home id is itself a shipped
+        // identity, so resolving from it would overwrite the real specialty).
+        const original = r.department_original ?? r.department ?? null;
+        const g = sopDepartmentFields(original);
+        // s2 (zero rows with an empty home_department): an unassigned row files
+        // under `custom` in the column, never blank. The helper itself keeps
+        // "an empty identity files nothing" for writers; the COLUMN is what s2
+        // measures, so the blank is normalized here only.
+        const home = g.home_department ?? 'custom';
+        resolved.set(r.id, { ...g, home_department: home, department_original: original });
+        // Write only when a value actually changed, so a second run is a true
+        // no-op (test s6) and never rewrites the row.
+        if (
+          r.department_original !== original ||
+          (r as unknown as { specialty?: string | null }).specialty !== g.specialty ||
+          (r as unknown as { home_department?: string | null }).home_department !== home
+        ) {
+          fill.run(original, g.specialty, home, r.id);
+        }
+      }
+
+      // ── 3. Unique-key collision check, BEFORE the move. ────────────────────
+      // If any UNIQUE index/constraint on sops includes `department`, moving
+      // could make two rows collide. Such rows keep their department, still get
+      // the three new columns, and are listed as skipped-collision. Everything
+      // else moves. (The real schema has UNIQUE(slug) only, so this is a no-op
+      // on every live box — kept because a client schema may differ.)
+      const uniques: { name: string; cols: string[] }[] = [];
+      const indexList = db.prepare("PRAGMA index_list('sops')").all() as {
+        name: string;
+        unique: number;
+        origin: string;
+      }[];
+      for (const ix of indexList) {
+        if (!ix.unique) continue;
+        const info = db.prepare(`PRAGMA index_info('${ix.name.replace(/'/g, "''")}')`).all() as {
+          name: string | null;
+        }[];
+        const ixCols = info.map((i) => i.name ?? '').filter(Boolean);
+        if (ixCols.includes('department')) uniques.push({ name: ix.name, cols: ixCols });
+      }
+
+      const moved: Row[] = [];
+      const skipped: { id: string; reason: string }[] = [];
+      for (const r of rows) {
+        const f = resolved.get(r.id)!;
+        const isHome = f.home_department !== 'custom';
+        if (!isHome) continue; // client's own name: department stays as written
+        if ((r.department ?? null) === f.department) continue; // already moved
+        moved.push(r);
+      }
+
+      const skippedIds = new Set<string>();
+      if (uniques.length > 0) {
+        const movedIds = new Set(moved.map((r) => r.id));
+        for (const u of uniques) {
+          // Key over every unique column except department, valued from the row.
+          const keyOf = (r: Row, dept: string | null): string => {
+            const f = resolved.get(r.id)!;
+            const vals = u.cols.map((c) => {
+              if (c === 'department') return dept ?? '';
+              if (c === 'specialty') return f.specialty ?? '';
+              if (c === 'home_department') return f.home_department ?? '';
+              if (c === 'department_original') return f.department_original ?? '';
+              const v = (r as unknown as Record<string, unknown>)[c];
+              return v === null || v === undefined ? '' : String(v);
+            });
+            return JSON.stringify(vals);
+          };
+          const seen = new Map<string, string>(); // key -> row id holding it
+          // Rows that stay put claim their keys first.
+          for (const r of rows) {
+            if (movedIds.has(r.id)) continue;
+            seen.set(keyOf(r, r.department), r.id);
+          }
+          for (const r of moved) {
+            const f = resolved.get(r.id)!;
+            const k = keyOf(r, f.department);
+            const holder = seen.get(k);
+            if (holder !== undefined && holder !== r.id) {
+              skippedIds.add(r.id);
+              skipped.push({
+                id: r.id,
+                reason: `skipped-collision: unique index ${u.name}(${u.cols.join(', ')}) would collide with ${holder}`,
+              });
+              // The mover keeps its old department and claims that key instead.
+              seen.set(keyOf(r, r.department), r.id);
+            } else {
+              seen.set(k, r.id);
+            }
+          }
+        }
+      }
+
+      const moveStmt = db.prepare('UPDATE sops SET department = ? WHERE id = ?');
+      const changed: unknown[] = [];
+      for (const r of moved) {
+        const f = resolved.get(r.id)!;
+        if (skippedIds.has(r.id)) {
+          continue; // department left exactly as written
+        }
+        moveStmt.run(f.department, r.id);
+        changed.push({
+          id: r.id,
+          from: r.department,
+          to: f.department,
+          specialty: f.specialty,
+          home_department: f.home_department,
+        });
+      }
+      for (const s of skipped) changed.push(s);
+
+      // ── 4. Prove the move changed nothing else. ────────────────────────────
+      const afterRows = selectRows([]);
+      const after_total = afterRows.length;
+      const after_live = afterRows.filter((r) => !r.deleted_at).length;
+      const manifest_after_sha = manifestHash(afterRows);
+
+      if (after_total !== before_total) {
+        throw new Error(
+          `[Migration 188] row count changed ${before_total} -> ${after_total}; rolling back`,
+        );
+      }
+      if (after_live !== before_live) {
+        throw new Error(
+          `[Migration 188] live row count changed ${before_live} -> ${after_live}; rolling back`,
+        );
+      }
+      if (manifest_after_sha !== manifest_before_sha) {
+        throw new Error(
+          `[Migration 188] content manifest changed ${manifest_before_sha} -> ${manifest_after_sha}; rolling back`,
+        );
+      }
+      // s2: no row may be left without a home.
+      const noHome = (
+        db.prepare(
+          "SELECT COUNT(*) AS n FROM sops WHERE home_department IS NULL OR TRIM(home_department) = ''",
+        ).get() as { n: number }
+      ).n;
+      if (noHome > 0) {
+        throw new Error(`[Migration 188] ${noHome} row(s) left without home_department; rolling back`);
+      }
+
+      // ── 5. Indexes for the two columns readers now query. ──────────────────
+      db.exec('CREATE INDEX IF NOT EXISTS idx_sops_home_department ON sops(home_department)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_sops_specialty ON sops(specialty)');
+
+      // ── 6. Audit row — one row for this migration, not one per run, so a
+      //      second run leaves the database byte-identical (test s6). ────────
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS sop_move_audit (
+          id TEXT PRIMARY KEY,
+          ran_at TEXT NOT NULL,
+          before_total INTEGER NOT NULL,
+          before_live INTEGER NOT NULL,
+          after_total INTEGER NOT NULL,
+          after_live INTEGER NOT NULL,
+          manifest_before_sha TEXT NOT NULL,
+          manifest_after_sha TEXT NOT NULL,
+          changed_json TEXT NOT NULL
+        )
+      `);
+      const existingAudit = db
+        .prepare('SELECT changed_json FROM sop_move_audit WHERE id = ?')
+        .get('188') as { changed_json: string } | undefined;
+      const changedJson = JSON.stringify(changed);
+      if (!existingAudit) {
+        db.prepare(
+          `INSERT INTO sop_move_audit
+             (id, ran_at, before_total, before_live, after_total, after_live,
+              manifest_before_sha, manifest_after_sha, changed_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          '188',
+          new Date().toISOString(),
+          before_total,
+          before_live,
+          after_total,
+          after_live,
+          manifest_before_sha,
+          manifest_after_sha,
+          changedJson,
+        );
+      } else if (changed.length > 0) {
+        // A later run that really did move rows (e.g. rows inserted between
+        // runs by an older writer) refreshes the row; a no-op run leaves it
+        // untouched so s6 holds literally.
+        db.prepare(
+          `UPDATE sop_move_audit SET ran_at = ?, after_total = ?, after_live = ?,
+             manifest_after_sha = ?, changed_json = ? WHERE id = ?`,
+        ).run(new Date().toISOString(), after_total, after_live, manifest_after_sha, changedJson, '188');
+      }
+
+      const movedCount = changed.length - skipped.length;
+      console.log(
+        `[Migration 188] sops department move done: ${before_total} rows (${before_live} live), ` +
+          `${movedCount} moved, ${skipped.length} skipped-collision, manifest ${manifest_before_sha.slice(0, 12)}`,
+      );
     },
   },
 ];

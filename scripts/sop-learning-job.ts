@@ -38,8 +38,8 @@ async function main() {
 
   // Step 2 — performance scoring
   console.log('\n[2/2] Computing 30-day performance scores...');
-  const sops = queryAll<{ id: string; name: string; department: string | null }>(
-    `SELECT id, name, department FROM sops WHERE deleted_at IS NULL`,
+  const sops = queryAll<{ id: string; name: string; specialty: string | null }>(
+    `SELECT id, name, COALESCE(specialty, department) AS specialty FROM sops WHERE deleted_at IS NULL`,
     []
   );
 

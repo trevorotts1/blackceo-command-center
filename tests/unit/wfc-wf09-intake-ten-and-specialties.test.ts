@@ -2,10 +2,12 @@
  * WF-09 — intake accepts a department identifier or a specialty identifier and
  * routes to the specialty; an old identifier still lands in the same place.
  *
- * The ten-department contract on `department_slug` is master section 7 CC-04:
+ * The department contract on `department_slug` is WS11 (CC-ROUTE), which
+ * supersedes CC-04's refusal:
  *   (a) a department with exactly one specialty resolves to it;
- *   (b) any other department id is refused HTTP 422 naming every specialty to
- *       send instead — never silently unfiltered.
+ *   (b) any other department id is ACCEPTED — the specialty is chosen inside
+ *       the department (the procedure vote; first specialty in table order
+ *       when it is not confident). Never a 422.
  * Specialty identifiers and old specialty spellings route exactly as before,
  * through the same `canonicalDeptSlug` fallback the screens use.
  *
@@ -119,7 +121,7 @@ test('[WF-09] every single-specialty department resolves to its one specialty', 
   }
 });
 
-test('[WF-09] every multi-specialty department is refused naming its specialties', async () => {
+test('[WF-09/WS11] every multi-specialty department is accepted onto one of its specialties', async () => {
   const multi = DEPARTMENTS.filter((d) => specialtiesOf(d.id).length > 1);
   assert.ok(multi.length > 0);
   for (const department of multi) {
@@ -128,16 +130,21 @@ test('[WF-09] every multi-specialty department is refused naming its specialties
       department_slug: department.id,
       idempotency_key: randomUUID(),
     });
-    assert.equal(res.status, 422, `${department.id} refused`);
-    const body = (await res.json()) as { error?: string };
-    assert.equal(
-      body.error,
-      `department_slug '${department.id}' is a department, not a specialty. Send one of: ${specialtiesOf(department.id).join(', ')}.`,
+    const text = await res.clone().text();
+    assert.equal(res.status, 201, `${department.id} accepted: ${text}`);
+    const body = (await res.json()) as { task_id?: string };
+    const row = db.queryOne<{ department: string | null }>(
+      'SELECT department FROM tasks WHERE id = ?',
+      [body.task_id!],
+    );
+    assert.ok(
+      specialtiesOf(department.id).includes(row!.department ?? ''),
+      `${department.id} -> one of its specialties, got ${row!.department}`,
     );
   }
 });
 
-test('[WF-09] every one of the ten department identifiers is handled, never silently routed', async () => {
+test('[WF-09/WS11] every one of the ten department identifiers is accepted and routed', async () => {
   assert.equal(DEPARTMENTS.length, 10);
   for (const department of DEPARTMENTS) {
     const res = await ingest({
@@ -145,15 +152,13 @@ test('[WF-09] every one of the ten department identifiers is handled, never sile
       department_slug: department.id,
       idempotency_key: randomUUID(),
     });
-    const single = specialtiesOf(department.id).length === 1;
-    assert.equal(res.status, single ? 201 : 422, `${department.id} status`);
-    if (single) {
-      const body = (await res.json()) as { workspace_id?: string };
-      assert.equal(body.workspace_id, workspaceIds[specialtiesOf(department.id)[0]]);
-    } else {
-      const body = (await res.json()) as { error?: string };
-      assert.match(body.error ?? '', /is a department, not a specialty\. Send one of: /);
-    }
+    const text = await res.clone().text();
+    assert.equal(res.status, 201, `${department.id} status: ${text}`);
+    const body = (await res.json()) as { workspace_id?: string };
+    assert.ok(
+      Object.values(workspaceIds).includes(body.workspace_id ?? ''),
+      `${department.id} lands in a specialty workspace, got ${body.workspace_id}`,
+    );
   }
 });
 
@@ -188,20 +193,11 @@ test('[WF-09] each of the ten department identifiers is matched case-insensitive
       department_slug: department.id.toUpperCase(),
       idempotency_key: randomUUID(),
     });
+    const text = await res.clone().text();
+    assert.equal(res.status, 201, `${department.id.toUpperCase()}: ${text}`);
     if (specialties.length === 1) {
-      const text = await res.clone().text();
-      assert.equal(res.status, 201, `${department.id.toUpperCase()}: ${text}`);
       const body = (await res.json()) as { workspace_id?: string };
       assert.equal(body.workspace_id, workspaceIds[specialties[0]], `${department.id} upper`);
-    } else {
-      assert.equal(res.status, 422, `${department.id.toUpperCase()} refused`);
-      const body = (await res.json()) as { error?: string };
-      for (const specialty of specialties) {
-        assert.ok(
-          (body.error ?? '').includes(specialty),
-          `${department.id.toUpperCase()} refusal names ${specialty}`,
-        );
-      }
     }
   }
 });

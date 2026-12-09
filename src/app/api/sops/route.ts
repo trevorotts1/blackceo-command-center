@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
 import { queryAll, queryOne, run } from '@/lib/db';
 import { parseAndValidateSteps, type SOP } from '@/lib/sops';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 import { storeEmbeddingForSOP } from '@/lib/sop-embeddings';
 import { expandDeptSlugAliases } from '@/lib/routing/canonical-slug';
 import { TEST_RESIDUE_SOP_DEPARTMENTS } from '@/lib/test-residue';
@@ -13,10 +14,19 @@ export const revalidate = 0;
  * GET /api/sops
  *
  * Query params:
- *   ?department=<slug>   — filter to SOPs bound to this department (alias-aware,
- *                          see C10 note below)
- *   ?keywords=<comma>    — at least one keyword must appear in task_keywords
- *   ?include_deleted=1   — include soft-deleted rows (off by default)
+ *   ?department=<home id> — filter to SOPs whose HOME is this department (one of
+ *                           the ten ids, General, or a client's own name), alias-aware
+ *                           (see C10 note below). This is the HOME since WS6 moved
+ *                           `department`; the craft identity is `specialty`.
+ *   ?specialty=<craft>    — filter to SOPs whose CRAFT is this specialty
+ *                           ('marketing', 'billing-finance', 'presentations', ...),
+ *                           alias-aware. New in WS6.
+ *   ?keywords=<comma>     — at least one keyword must appear in task_keywords
+ *   ?include_deleted=1    — include soft-deleted rows (off by default)
+ *
+ * Every row returned carries all four department fields: `department` (the home
+ * after the move), `department_original`, `specialty`, `home_department` — the
+ * SELECT is `*`, so nothing is dropped.
  *
  * C8 — test/fixture-residue gate: rows keyed to an exact TEST_RESIDUE_SOP_
  * DEPARTMENTS value are EXCLUDED unconditionally (even with include_deleted=1)
@@ -28,6 +38,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const department = searchParams.get('department');
+    const specialty = searchParams.get('specialty');
     const keywords = searchParams.get('keywords');
     const includeDeleted = searchParams.get('include_deleted') === '1';
 
@@ -71,6 +82,21 @@ export async function GET(request: NextRequest) {
       }
       const deptPlaceholders = aliases.map(() => '?').join(',');
       sql += ` AND LOWER(TRIM(COALESCE(department, ''))) IN (${deptPlaceholders})`;
+      params.push(...aliases);
+    }
+
+    // WS6 — the craft filter. `?department=` is the HOME after the move; a
+    // caller that wants "the marketing procedures" asks for ?specialty=marketing.
+    // A row written before migration 188 (or by a not-yet-upgraded writer) has
+    // no specialty, so its pre-move `department` value IS its craft — the
+    // COALESCE keeps it matchable rather than silently dropping it.
+    if (specialty) {
+      const aliases = expandDeptSlugAliases(specialty);
+      if (aliases.length === 0) {
+        return NextResponse.json([]);
+      }
+      const specPlaceholders = aliases.map(() => '?').join(',');
+      sql += ` AND LOWER(TRIM(COALESCE(specialty, department, ''))) IN (${specPlaceholders})`;
       params.push(...aliases);
     }
 
@@ -130,6 +156,7 @@ export async function POST(request: NextRequest) {
 
     const id = uuidv4();
     const now = new Date().toISOString();
+    const dept = sopDepartmentFields(body.department ?? null);
 
     let personaHints: string | null = null;
     if (body.persona_hints !== undefined && body.persona_hints !== null) {
@@ -140,20 +167,25 @@ export async function POST(request: NextRequest) {
     }
 
     run(
-      `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, success_criteria, persona_hints, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, success_criteria, persona_hints, created_at, updated_at, department_original, specialty, home_department)
+       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         name,
         slug,
         body.description ?? null,
-        body.department ?? null,
+        // WS6: one helper resolves the four department columns, so a new row can
+        // never bring the old double spellings back.
+        dept.department,
         body.task_keywords ?? null,
         JSON.stringify(steps),
         body.success_criteria ?? null,
         personaHints,
         now,
         now,
+        dept.department_original,
+        dept.specialty,
+        dept.home_department,
       ]
     );
 
