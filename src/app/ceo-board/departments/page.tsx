@@ -3,10 +3,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
-import { ChevronLeft, ChevronDown, ChevronRight, Users } from 'lucide-react';
+import { ChevronLeft, ChevronDown, ChevronRight } from 'lucide-react';
 import { DepartmentPerformanceSection } from '@/components/ceo-board/DepartmentPerformanceSection';
 import { Breadcrumb } from '@/components/Breadcrumb';
-import { standardSpecialties, rollUpDepartments } from './_lib';
+import {
+  standardSpecialties,
+  departmentHeadings,
+  headsByGroup,
+  rosterAgentCount,
+} from './_lib';
 
 /**
  * UI-07 — ten department view with specialty roll-up.
@@ -61,6 +66,8 @@ export default function DepartmentBreakdownsPage() {
   const router = useRouter();
   const [activeIdentities, setActiveIdentities] = useState<string[]>(() => standardSpecialties());
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [heads, setHeads] = useState<Record<string, string | null>>({});
+  const [rosterCount, setRosterCount] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -79,6 +86,20 @@ export default function DepartmentBreakdownsPage() {
       } catch {
         // The standard floor list stays in place; the view is never empty.
       }
+      // WS5: head names and the roster's own agent count.
+      try {
+        const [deptRes, agentsRes] = await Promise.all([
+          fetch('/api/departments', { cache: 'no-store' }),
+          fetch('/api/agents', { cache: 'no-store' }),
+        ]);
+        if (cancelled) return;
+        const deptBody = deptRes.ok ? await deptRes.json() : null;
+        const agentsBody = agentsRes.ok ? await agentsRes.json() : null;
+        setHeads(headsByGroup(deptBody));
+        setRosterCount(rosterAgentCount(deptBody, agentsBody));
+      } catch {
+        // Non-fatal: heads fall back to "Head Of <label>", no count is shown.
+      }
     }
     loadDepartments();
     return () => {
@@ -86,7 +107,10 @@ export default function DepartmentBreakdownsPage() {
     };
   }, []);
 
-  const rollUp = useMemo(() => rollUpDepartments(activeIdentities), [activeIdentities]);
+  const headings = useMemo(
+    () => departmentHeadings(activeIdentities, heads),
+    [activeIdentities, heads],
+  );
 
   return (
     <motion.div
@@ -132,45 +156,70 @@ export default function DepartmentBreakdownsPage() {
       {/* Main Content */}
       <main className="p-4 sm:p-6 lg:p-8">
         <div className="max-w-[1600px] mx-auto space-y-8">
-          {/* Ten departments, specialties rolled up underneath */}
+          {/* WS5 — the TWELVE top-level headings: ten departments, General,
+              Your custom teams. Every specialty sits under exactly one; none is
+              a top-level card. The head line names the department's head. */}
           <motion.section variants={sectionVariants}>
             <div className="flex items-center gap-3 mb-4">
               <div className="w-1.5 h-8 rounded-full bg-indigo-500 flex-shrink-0" />
               <div>
                 <h2 className="text-xl font-bold text-gray-900 tracking-tight">
-                  Ten Departments
+                  Departments
                 </h2>
                 <p className="text-sm text-gray-500">
-                  Every active specialty sits under exactly one department
+                  {rosterCount !== null
+                    ? `${rosterCount} agents in the roster, led by ${headings.length} departments`
+                    : 'Every active specialty sits under exactly one department'}
                 </p>
               </div>
+              {rosterCount !== null && (
+                <span
+                  data-testid="dept-roster-count"
+                  className="ml-auto bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full font-medium"
+                >
+                  {rosterCount} agents
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {rollUp.departments.map((department) => {
-                const isOpen = expanded === department.id;
-                const shown =
-                  department.active.length > 0 ? department.active : department.specialties;
+              {headings.map((heading) => {
+                const isOpen = expanded === heading.id;
+                const isCustom = heading.id === 'custom';
+                const shown = heading.active.length > 0 ? heading.active : heading.specialties;
                 return (
                   <div
-                    key={department.id}
-                    className="rounded-2xl bg-white shadow-sm border border-gray-100"
+                    key={heading.id}
+                    data-testid={`heading-${heading.id}`}
+                    className={`rounded-2xl bg-white shadow-sm border ${
+                      isCustom ? 'border-dashed border-gray-300' : 'border-gray-100'
+                    }`}
                   >
                     <button
                       type="button"
-                      onClick={() => setExpanded(isOpen ? null : department.id)}
+                      onClick={() => setExpanded(isOpen ? null : heading.id)}
                       aria-expanded={isOpen}
                       className="w-full flex items-center justify-between gap-3 p-4 text-left hover:bg-gray-50 rounded-2xl"
                     >
                       <span className="min-w-0">
                         <span className="block text-sm font-semibold text-gray-900 truncate">
-                          {department.label}
+                          {heading.label}
                         </span>
-                        <span className="block text-xs text-gray-500 mt-0.5">
-                          {shown.length} {shown.length === 1 ? 'specialty' : 'specialties'}
-                          {department.active.length > 0
-                            ? ` active of ${department.specialties.length} standard`
-                            : ' standard'}
+                        {heading.head && (
+                          <span
+                            data-testid={`heading-head-${heading.id}`}
+                            className="block text-xs text-gray-500 mt-0.5 truncate"
+                          >
+                            {heading.head}
+                          </span>
+                        )}
+                        <span className="block text-xs text-gray-400 mt-0.5">
+                          {isCustom
+                            ? `${shown.length} ${shown.length === 1 ? 'team' : 'teams'}`
+                            : `${shown.length} ${shown.length === 1 ? 'specialty' : 'specialties'}`}
+                          {!isCustom && heading.active.length > 0
+                            ? ` active of ${heading.specialties.length} standard`
+                            : ''}
                         </span>
                       </span>
                       {isOpen ? (
@@ -180,13 +229,13 @@ export default function DepartmentBreakdownsPage() {
                       )}
                     </button>
 
-                    {isOpen && (
+                    {isOpen && shown.length > 0 && (
                       <div className="px-4 pb-4 flex flex-wrap gap-1.5">
                         {shown.map((identity) => (
                           <span
                             key={identity}
                             className={`text-xs px-2 py-1 rounded-full ${
-                              department.active.includes(identity)
+                              heading.active.includes(identity)
                                 ? 'bg-indigo-50 text-indigo-700 font-medium'
                                 : 'bg-gray-100 text-gray-600'
                             }`}
@@ -196,29 +245,15 @@ export default function DepartmentBreakdownsPage() {
                         ))}
                       </div>
                     )}
+                    {isOpen && isCustom && shown.length === 0 && (
+                      <div className="px-4 pb-4 text-xs text-gray-400">
+                        No client-created teams yet.
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
-
-            {rollUp.custom.length > 0 && (
-              <div className="mt-4 rounded-2xl bg-white shadow-sm border border-dashed border-gray-300 p-4">
-                <div className="flex items-center gap-2 mb-2">
-                  <Users className="h-4 w-4 text-gray-500" />
-                  <h3 className="text-sm font-semibold text-gray-900">Your custom teams</h3>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {rollUp.custom.map((identity) => (
-                    <span
-                      key={identity}
-                      className="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-600"
-                    >
-                      {identity}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
           </motion.section>
 
           <motion.section variants={sectionVariants}>

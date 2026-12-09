@@ -14,6 +14,9 @@ export default defineConfig({
     include: ['tests/unit/ws5/*.render.test.tsx'],
     env: { NODE_ENV: 'test' },
     testTimeout: 30000,
+    // Building the seeded SQLite file in beforeAll can exceed the 10s default
+    // on a loaded operator Mac; the seed itself is unchanged.
+    hookTimeout: 90000,
   },
   resolve: {
     alias: { '@': path.resolve(__dirname, 'src') },
