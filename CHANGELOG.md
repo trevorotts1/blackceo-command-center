@@ -18,6 +18,10 @@
 - WS18: every owner channel the box records gets one copy.
 - WS18: the overview reads the exact event type the job writes, so the report card can appear.
 
+## [Unreleased] - 2026-12-09 - ROW E4 (Command Center)
+
+- E4: `backfill-sop-embeddings.ts --check-stale` reports live-procedure coverage — live procedures with no vector, live vectors off the active model, and retired-model rows — and exits 1 if any is non-zero. It counted retired-model rows alone, so a box with a live procedure missing its vector ("Engineering Service Change" on the operator Mac) still exited 0: a false green. Embeds nothing, needs no key.
+
 ## [v8.0.15] - 2026-12-08 - Auto-tagged: shipped changes merged since v8.0.14
 
 - Merge pull request #960 from trevorotts1/batch/blackceo-command-center/20261208-063802-n1
