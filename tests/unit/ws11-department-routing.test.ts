@@ -52,6 +52,7 @@ delete process.env.OPENAI_API_KEY;
 
 let db: typeof import('../../src/lib/db');
 let POST: typeof import('../../src/app/api/tasks/ingest/route')['POST'];
+let GET_DEPARTMENTS: typeof import('../../src/app/api/departments/route')['GET'];
 
 const ALL_SPECIALTIES = DEPARTMENTS.flatMap((d) => specialtiesOf(d.id));
 const workspaceIds: Record<string, string> = {};
@@ -62,6 +63,7 @@ test.before(async () => {
   db = await import('../../src/lib/db');
   db.getDb();
   POST = (await import('../../src/app/api/tasks/ingest/route')).POST;
+  GET_DEPARTMENTS = (await import('../../src/app/api/departments/route')).GET;
   fs.mkdirSync(path.join(root, 'openclaw', 'agents'), { recursive: true });
   fs.writeFileSync(path.join(root, 'openclaw', 'openclaw.json'), JSON.stringify({ agents: { list: [] } }));
 
@@ -339,4 +341,31 @@ test('change 3: specialty agent off the roster -> the HEAD answers, one shared r
     'dispatch route carries no private copy (one shared answer)',
   );
   assert.match(code, /resolveSpecialistSessionKey\(agent,/, 'dispatch route calls the shared resolver');
+});
+
+// ── change 4 — GET /api/departments: groups top level ────────────────────
+test('change 4: GET /api/departments returns the eleven + custom as groups with heads and specialties', async () => {
+  const res = (await GET_DEPARTMENTS()) as unknown as Response;
+  const body = (await res.json()) as {
+    success: boolean;
+    departments: Array<{ id: string; emoji: string; name: string; headTitle: string; department: string }>;
+    groups: Array<{ id: string; label: string; head: { title: string; workspace_id: string | null } | null; specialties: string[]; custom: boolean }>;
+  };
+  assert.equal(body.success, true);
+  // Every existing field is still there, unchanged in shape.
+  for (const d of body.departments) {
+    for (const key of ['id', 'emoji', 'name', 'headTitle', 'department'] as const) {
+      assert.ok(key in d, `existing field ${key} kept`);
+    }
+  }
+  const shipped = body.groups.filter((g) => !g.custom);
+  assert.equal(shipped.length, 11, 'ten departments + General');
+  assert.deepEqual(shipped.map((g) => g.id), INTERVIEW_DEPARTMENTS.map((d) => d.id));
+  const marketing = shipped.find((g) => g.id === 'marketing-growth')!;
+  assert.deepEqual(marketing.specialties, specialtiesOf('marketing-growth'));
+  assert.ok(marketing.head, 'a shipped department carries its head');
+  const custom = body.groups.find((g) => g.id === 'grant-writing');
+  assert.ok(custom, 'the client\'s own team is a top-level custom department');
+  assert.equal(custom!.custom, true);
+  assert.deepEqual(custom!.specialties, ['grant-writing']);
 });
