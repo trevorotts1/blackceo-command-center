@@ -204,11 +204,18 @@ async function main(): Promise<void> {
     console.log(`  Live vectors off active model: ${cov.offActiveModel}`);
     if (s.needsEmbed > 0 || staleGoogle.stale > 0 || cov.missingVector > 0 || cov.offActiveModel > 0) {
       console.log('');
+      if (cov.missingVector > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${cov.missingVector} live procedure(s) have NO search data (no vector).`);
+      }
+      if (cov.offActiveModel > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${cov.offActiveModel} live vector(s) are on a model other than ${s.activeModel || '(active)'}.`);
+      }
       console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale, cov.missingVector, cov.offActiveModel)} row(s) must be re-embedded.`);
       console.log('  Run: tsx scripts/backfill-sop-embeddings.ts   (a normal run re-embeds exactly these rows)');
       process.exit(1); // non-zero so CI / health checks can detect this state
     }
     console.log('  No stale embeddings detected. Every live procedure has a vector for its current text.');
+    console.log('  ✓ Every live procedure has search data on the active model.');
     process.exit(0);
   }
 
