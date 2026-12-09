@@ -52,7 +52,14 @@
 // test that never reaches the lane proves nothing. The double is the safety.
 // SAFETY-01's test-runner refusal is opted out of ON PURPOSE so the lane runs;
 // the transport it would reach is the hand-built double below, never a socket.
+// BOTH gates must lift: `ownerSendsSuppressed()` refuses when EITHER
+// OWNER_NOTIFY_TELEGRAM_DISABLED=1 (Layer 2, tests/setup/no-owner-telegram.ts,
+// loaded by `npm run test:unit` BEFORE this file) OR a test runner without
+// the ALLOW opt-in (Layer 1). Deleting only the opt-in half left the lane
+// `suppressed` under the suite and the U55 CI job red — the fix is the pair,
+// exactly as report-back-invariant / w08-u2-requester-routing do it.
 process.env.OWNER_NOTIFY_ALLOW_SEND_IN_TEST = '1';
+delete process.env.OWNER_NOTIFY_TELEGRAM_DISABLED;
 delete process.env.OPENCLAW_OWNER_CHAT_ID;
 delete process.env.RESCUE_RANGERS_WEBHOOK_URL;
 
