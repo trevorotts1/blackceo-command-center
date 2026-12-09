@@ -1,3 +1,7 @@
+## [v8.0.16] - 2026-12-09 - Auto-tagged: shipped changes merged since v8.0.15
+
+- Merge pull request #966 from trevorotts1/batch/blackceo-command-center/20261209-063949-n1
+
 ## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
 
 - WS18: an unconverted box never shows the one-time naming line; a converted one shows it once.
