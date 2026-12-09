@@ -45,6 +45,26 @@ function writeBuildState(state: Record<string, unknown>): void {
   fs.writeFileSync(path.join(WS_ROOT, '.workforce-build-state.json'), JSON.stringify(state));
 }
 
+/**
+ * M2: the roster the report reads for head names. A "converted" fixture must
+ * register at least one `dept-` head, or the naming line's claim ("a leader for
+ * each department") is exactly the Dec 8 falsehood this suite guards.
+ */
+function writeRoster(ids: string[]): void {
+  fs.writeFileSync(path.join(WS_ROOT, 'openclaw.json'), JSON.stringify({
+    agents: { entries: Object.fromEntries(ids.map((id) => [id, { name: id }])) },
+  }));
+  process.env.OPENCLAW_ROOT = WS_ROOT;
+}
+
+/** The eleven shipped heads with no owner-given names: enough to be true. */
+const ELEVEN_HEADS = [
+  'dept-leadership-planning', 'dept-marketing-growth', 'dept-sales-partnerships',
+  'dept-creative-media', 'dept-technology-automation', 'dept-customer-success',
+  'dept-operations-delivery', 'dept-finance-legal', 'dept-quality-reliability',
+  'dept-personal-assistance', 'dept-general-task',
+];
+
 type Report = typeof import('../../src/lib/jobs/owner-morning-report');
 type Db = typeof import('../../src/lib/db');
 type Transport = import('../../src/lib/ceo-chat/gateway').ChatTransport;
@@ -94,6 +114,7 @@ test('an unconverted box never shows the naming line', async () => {
 test('a converted box shows the naming line once, never twice', async () => {
   writeConfig({ priority90Days: 'win ten new clients' });
   writeBuildState({ rosterModel: 'core-v1' });
+  writeRoster(ELEVEN_HEADS);
   const first = sender();
   await report.runOwnerMorningReport({ now: at(8), send: first.send });
   assert.match(first.sent[0], /Want to name them\?/);
@@ -102,6 +123,23 @@ test('a converted box shows the naming line once, never twice', async () => {
   await report.runOwnerMorningReport({ now: at(9), send: second.send });
   assert.equal(second.sent.length, 1);
   assert.doesNotMatch(second.sent[0], /Want to name them\?/);
+});
+
+test('M2: a marker with no registered head never claims "a leader for each department"', async () => {
+  // The operator Mac's Dec 8 state exactly: rosterModel core-v1, zero heads.
+  writeConfig({ priority90Days: 'win ten new clients' });
+  writeBuildState({ rosterModel: 'core-v1' });
+  writeRoster([]);
+  db.run(`DELETE FROM events WHERE type = ?`, [report.MORNING_REPORT_NAMING_EVENT]);
+  const { sent, send } = sender();
+  const res = await report.runOwnerMorningReport({ now: at(17), send });
+  assert.equal(res.sent, 1);
+  assert.doesNotMatch(sent[0], /leader for each department/);
+  assert.equal(
+    db.queryOne<{ n: number }>(`SELECT COUNT(*) AS n FROM events WHERE type = ?`, [report.MORNING_REPORT_NAMING_EVENT])?.n,
+    0,
+    'the shown mark is written only when the claim was true',
+  );
 });
 
 test('the stored text equals the sent text — no 200-character cut', async () => {

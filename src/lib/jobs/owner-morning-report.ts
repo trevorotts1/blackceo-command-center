@@ -79,6 +79,20 @@ function coreRosterModel(): boolean {
   }
 }
 
+/**
+ * M2: the marker alone is not a head count. A box can carry `core-v1` while its
+ * registered roster holds no department head at all (the operator Mac did
+ * exactly that on Dec 8: the report claimed "a leader for each department" with
+ * none registered). The claim is only true when the roster this report already
+ * reads for head names holds at least one registered head. Unreadable roster is
+ * zero heads, so the claim is never made blind.
+ */
+function registeredHeadCount(roster: Map<string, string>): number {
+  let heads = 0;
+  for (const id of roster.keys()) if (id.startsWith('dept-')) heads += 1;
+  return heads;
+}
+
 export const MORNING_REPORT_CODE = 'MORNING';
 const MAX_CHARS = 1200;
 const MAX_DONE = 5;
@@ -635,9 +649,11 @@ export async function runOwnerMorningReport(opts: {
   const config = loadMorningConfig();
   const yesterday = localDateOf(new Date(Date.parse(`${local.date}T12:00:00Z`) - 24 * 60 * 60 * 1000).toISOString());
   const done = doneYesterday(yesterday);
-  // ADDENDUM WS18-a(1): a converted box asks once; an unconverted box never
-  // shows a line naming heads it does not have yet.
-  const namingLine = coreRosterModel() && !config.agentNames && !namingShown();
+  // ADDENDUM WS18-a(1) + M2: a converted box asks once — and only when the
+  // roster it reads for head names actually holds a head. A marker with no
+  // registered head is the Dec 8 false claim, not a reason to ask for names.
+  const namingLine = coreRosterModel() && !config.agentNames && !namingShown()
+    && registeredHeadCount(rosterHeadNames()) > 0;
   const base = {
     config, local: { weekday: local.weekday, monthDay: local.monthDay },
     done, working: workingNow(), waiting: waitingRows(), stuck: stuckCount(),
