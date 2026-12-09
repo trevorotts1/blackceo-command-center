@@ -175,16 +175,18 @@ test('[WS15-4] a YES in ONE address clears the record and sends ONE handled line
   const { skill75 } = seedAll();
   const sent: Array<{ channel: string; address: string; message: string }> = [];
   fanOut(sent);
-  assert.equal(db.queryAll("SELECT 1 FROM events WHERE type = 'fanout_sent'").length, 12, 'seeded fan-out record');
+  assert.equal(db.queryAll("SELECT 1 FROM events WHERE type = 'fanout_sent'").length, 12, 'seeded fan-out record: four items, three addresses each');
 
   // The owner answers the skill-75 approval in the OWNER chat.
   const handled: Array<{ channel: string; address: string; message: string }> = [];
   const count = te.announceHandledElsewhere(skill75, skill75.slice(0, 6), null, OWNER_CHAT, {
     send: (target, message) => { handled.push({ channel: target.channel, address: target.address, message }); return true; },
   });
-  // The owner chat never hears its own answer echoed back.
+  // The owner chat never hears its own answer echoed back; the other two addresses do, once.
   assert.equal(handled.filter((h) => h.address === OWNER_CHAT).length, 0, 'no handled line to the answerer');
-  assert.equal(handled.length, 0, 'an approval with no task has only the owner chat as an address');
+  assert.equal(count, 2, 'the task chat and the app session get one line each');
+  assert.deepEqual(handled.map((h) => h.address).sort(), [TASK_CHAT, TASK_SESSION].sort());
+  for (const h of handled) assertPlain(h.message, `${skill75.slice(0, 6)} handled`);
   // The shared record for that item is gone from every list.
   const left = db.queryAll<{ metadata: string }>("SELECT metadata FROM events WHERE type = 'fanout_sent'")
     .filter((r) => JSON.parse(r.metadata).item_id === skill75);

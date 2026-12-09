@@ -1606,9 +1606,32 @@ function sendFanout(target: FanoutChannel, message: string): boolean {
  */
 function tenantFanoutTargets(): FanoutChannel[] {
   const out: FanoutChannel[] = [];
+  const seen = new Set<string>();
+  const push = (channel: FanoutChannel['channel'], raw: string | null | undefined) => {
+    const address = (raw ?? '').trim();
+    if (!address || seen.has(address)) return;   // one message per ADDRESS, never twice
+    seen.add(address);
+    out.push({ channel, address });
+  };
+  // WS15 item 4: an approval carries no task, but the client still has every
+  // address their cards use. The most recent card's task chat and app session
+  // are that client's own addresses (same box, same client); the owner chat is
+  // the third. This board is single-client per tenant today -- the same seam
+  // note above -- so the newest task with a requester is the right source.
   let owner: string | null = null;
   try { owner = resolveOwnerChatId(); } catch { owner = null; }
-  if (owner) out.push({ channel: 'owner_chat', address: owner });
+  let recent: { requester_chat_id: string | null; requester_session_key: string | null } | null = null;
+  try {
+    recent = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
+      `SELECT requester_chat_id, requester_session_key FROM tasks
+        WHERE (requester_chat_id IS NOT NULL AND TRIM(requester_chat_id) <> '')
+           OR (requester_session_key IS NOT NULL AND TRIM(requester_session_key) <> '')
+        ORDER BY updated_at DESC LIMIT 1`,
+    ) ?? null;
+  } catch { recent = null; }
+  push('task_chat', recent?.requester_chat_id);
+  push('owner_chat', owner);
+  push('task_session', recent?.requester_session_key);
   return out;
 }
 
@@ -1639,7 +1662,7 @@ export function announceHandledElsewhere(
   } catch { /* best-effort: the stores decide liveness on the next read */ }
   let targets: FanoutChannel[] = [];
   if (!taskId) {
-    targets = tenantFanoutTargets();
+    targets = tenantFanoutTargets();   // the client's other addresses, re-derived
   } else {
     try {
       const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
