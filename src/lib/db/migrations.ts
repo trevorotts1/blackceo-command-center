@@ -9448,6 +9448,103 @@ export const migrations: Migration[] = [
       );
     },
   },
+  {
+    id: '190',
+    name: 'persona_on_every_non_mechanical_card',
+    up: (db) => {
+      // DEC8 order D7 (row 35): every non-mechanical card carries a persona.
+      //
+      // Measured on the operator Mac at 4:00 AM Dec 9: 24 of the last 50
+      // finished cards had a persona; the other 26 did not. Classified against
+      // the live database instead of guessed: 25 were `source='ad-campaign'`
+      // (Skill 48/75 ad-run stage cards, inserted by a DIRECT INSERT in
+      // ad-campaigns.ts that never selected a persona — and engine-owned cards
+      // are never board-dispatched, so the dispatch-time heal never ran on
+      // them), and 1 was a content card whose selection returned no blend
+      // bundle and left both persona_reason and persona_id empty.
+      //
+      // Two bounded repairs, both additive:
+      //   (a) ad-run stage cards with no persona get the SAME deterministic
+      //       department-default the live code now stamps at create
+      //       (deriveDepartmentDefaultPersona's tiers: department sticky ->
+      //       house-voice constant), flagged persona_fallback=1, with a reason.
+      //   (b) cards that durable evidence already marks persona_blend_missing
+      //       and that still carry no reason get the logged reason (the audit
+      //       trail says a bundle was required and never arrived; nothing is
+      //       invented beyond that evidence).
+      // No row is deleted or re-keyed; a second run is a true no-op.
+      console.log('[Migration 190] persona on every non-mechanical card...');
+      const cols = (t: string): string[] =>
+        (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+      const taskCols = cols('tasks');
+      if (!taskCols.includes('persona_id')) {
+        console.log('[Migration 190] tasks.persona_* absent — nothing to stamp');
+        return;
+      }
+      if (!taskCols.includes('source')) {
+        // Pre-089 shape: no producer source, so no card can be identified as an
+        // ad-run stage card. Nothing to classify here.
+        console.log('[Migration 190] tasks.source absent (pre-089) — nothing to classify');
+        return;
+      }
+      const hasFallback = taskCols.includes('persona_fallback');
+      const hasReason = taskCols.includes('persona_reason');
+      const hasAssignment = cols('persona_assignment').includes('department_id');
+
+      // (a) every ad-run stage card carries a persona (the tiers the create
+      // path now uses, in SQL, so the backfill and the steady state agree).
+      const sticky = hasAssignment
+        ? `(SELECT pa.persona_id FROM persona_assignment pa
+             WHERE pa.department_id = lower(COALESCE(tasks.department, ''))
+               AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
+             ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
+        : 'NULL';
+      const stickyName = hasAssignment
+        ? `(SELECT pa.persona_name FROM persona_assignment pa
+             WHERE pa.department_id = lower(COALESCE(tasks.department, ''))
+               AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
+             ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
+        : 'NULL';
+      const stickyMode = hasAssignment
+        ? `(SELECT pa.persona_mode FROM persona_assignment pa
+             WHERE pa.department_id = lower(COALESCE(tasks.department, ''))
+               AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
+             ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
+        : 'NULL';
+      const reasonSql = hasReason
+        ? `, persona_reason = 'Ad-run stage card (engine-owned; never board-dispatched) had no persona; pinned the department default so every non-mechanical card carries one.'`
+        : '';
+      const fallbackSql = hasFallback ? ', persona_fallback = 1' : '';
+      const ad = db
+        .prepare(
+          `UPDATE tasks
+              SET persona_id = COALESCE(${sticky}, 'blackceo-house-voice'),
+                  persona_name = COALESCE(${stickyName}, 'Blackceo House Voice'),
+                  persona_mode = COALESCE(${stickyMode}, 'leadership')${fallbackSql}${reasonSql}
+            WHERE source = 'ad-campaign'
+              AND (persona_id IS NULL OR persona_id = '')`,
+        )
+        .run();
+      console.log(`[Migration 190] ad-run stage cards stamped: ${ad.changes}`);
+
+      // (b) a held content card keeps persona_id NULL by design (delivery needs
+      // a bundle), but it never stays unexplained.
+      if (!hasReason) {
+        console.log('[Migration 190] tasks.persona_reason absent (pre-099) — reason backfill skipped');
+        return;
+      }
+      const held = db
+        .prepare(
+          `UPDATE tasks
+              SET persona_reason = 'Content card held for a persona bundle: the selector returned no blend bundle, so no persona was pinned (persona_bundle_required).'
+            WHERE (persona_id IS NULL OR persona_id = '')
+              AND (persona_reason IS NULL OR persona_reason = '')
+              AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = tasks.id AND e.type = 'persona_blend_missing')`,
+        )
+        .run();
+      console.log(`[Migration 190] held content cards given their logged reason: ${held.changes}`);
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner

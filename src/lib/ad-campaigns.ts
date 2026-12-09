@@ -51,6 +51,7 @@ import { openOwnerQuestion, buildOwnerBlockRecommendation, claimPush } from '@/l
 import { isBlankAsk } from '@/lib/blocked-ask';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
 import { normalizeRequesterSessionKey } from '@/lib/requester-session';
+import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import {
   SKILL75_TYPED_CONTRACT,
   LEGACY_CONTRACT,
@@ -84,6 +85,52 @@ export type AdCardStatus = 'backlog' | 'in_progress' | 'review' | 'blocked' | 'd
  * in their SELECTs and the dispatcher's GUARD 4d refuses them on a direct call.
  */
 export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
+
+/**
+ * DEC8 order D7 (row 35) — every non-mechanical card carries a persona.
+ * These cards are created by a DIRECT INSERT below (never createTaskCore) and
+ * are engine-owned (never board-dispatched), so neither the create-time
+ * selection nor the dispatch-time heal gate ever runs on them. On the operator
+ * Mac that left 25 of the last 50 finished cards persona-less. The pin is the
+ * same deterministic department default the rest of the board uses (sticky
+ * lead → house voice), flagged persona_fallback=1 for audit.
+ */
+function pinAdCardPersona(taskId: string, department: string): void {
+  try {
+    const dept = canonicalDeptSlug(department || '') || 'general-task';
+    const sticky = queryOne<{ persona_id: string; persona_name: string | null; persona_mode: string | null }>(
+      `SELECT persona_id, persona_name, persona_mode
+         FROM persona_assignment
+        WHERE department_id = ? AND persona_id IS NOT NULL AND persona_id != ''
+        ORDER BY last_assigned_at DESC, switch_count DESC, persona_id ASC
+        LIMIT 1`,
+      [dept],
+    );
+    const personaId = sticky?.persona_id || 'blackceo-house-voice';
+    const personaName = sticky?.persona_name || 'Blackceo House Voice';
+    const personaMode = sticky?.persona_mode || 'leadership';
+    const now = new Date().toISOString();
+    run(
+      `UPDATE tasks
+          SET persona_id = ?, persona_name = ?, persona_mode = ?,
+              persona_score = NULL, persona_version = 1,
+              persona_selected_at = ?, persona_fallback = 1,
+              persona_reason = ?
+        WHERE id = ? AND (persona_id IS NULL OR persona_id = '')`,
+      [
+        personaId,
+        personaName,
+        personaMode,
+        now,
+        'Ad-run stage card (engine-owned; never board-dispatched) has no selector turn, so it carries the department default persona.',
+        taskId,
+      ],
+    );
+  } catch (err) {
+    // Never fail card creation on the persona pin: the card is the work.
+    console.warn('[ad-campaigns] persona pin skipped for card', taskId, (err as Error).message);
+  }
+}
 
 export interface AdStageInput {
   slug: string;
@@ -693,6 +740,9 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
         [uuidv4(), card.id, `Ad card created: ${card.title}`, now],
       );
 
+      // DEC8 D7: the pin runs inside the same transaction, BEFORE the row is
+      // read for broadcast, so the SSE payload already carries the persona.
+      pinAdCardPersona(card.id, department);
       const taskRow = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [card.id]);
       if (taskRow) insertedTasks.push(taskRow);
     }
