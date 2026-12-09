@@ -24,6 +24,7 @@ import { useInterviewDraft } from './useInterviewDraft';
 import { useCallback, useMemo, useState } from 'react';
 import { Check, Palette } from 'lucide-react';
 import { iv } from '@/components/interview/interview-theme';
+import { plainError } from '@/lib/plain-error';
 import { resolveBrandColor } from '@/lib/branding';
 import {
   CardActions,
@@ -81,7 +82,7 @@ export default function ColorPickerCard({
     });
     setBusy(false);
     if (!result.ok) {
-      setError(result.message);
+      setError(plainError(result, 'BRAND-COLOR'));
       return;
     }
     clearDraft();

@@ -37,7 +37,10 @@ export default defineConfig({
   outputDir: './test-results/interview-lock-browser',
   // UX-A: the phone walk-through runs on the same self-contained fixture and the
   // same two phone profiles (webkit-iphone, chromium-pixel7) as the lock proof.
-  testMatch: /interview-(?:lock|phone-walkthrough)\.spec\.ts$/,
+  // 'walkthrough-phone' is the DEC6 skeleton's filename: it shipped matching no
+  // config, so it never ran. tests/unit/ws22c-integration-specs-wired.test.ts
+  // pins the coverage so a new spec cannot land unwired again.
+  testMatch: /interview-(?:lock|phone-walkthrough|walkthrough-phone)\.spec\.ts$/,
   timeout: 60_000,
   expect: { timeout: 15_000 },
   // Flake control in CI: a first-request `next dev` compile or a fire-and-forget

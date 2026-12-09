@@ -25,7 +25,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { latestMorningReport } from '@/lib/morning-report';
+import { MORNING_REPORT_EVENT_TYPE, latestMorningReport } from '@/lib/morning-report';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   LayoutGrid,
@@ -166,11 +166,13 @@ export default function HomePage() {
           fetch('/api/agents', { cache: 'no-store' }),
           fetch('/api/workspaces', { cache: 'no-store' }),
           fetch('/api/events', { cache: 'no-store' }),
-          // CORE-20: the latest morning report CORE-18 records into `events`
-          // (type `owner_morning_report`). The feed endpoint has no type
-          // filter, so a recent window is read and `latestMorningReport` picks
-          // the newest send. The card is absent when the job has never sent.
-          fetch('/api/events?limit=200', { cache: 'no-store' }),
+          // CORE-20: the latest morning report CORE-18 records into `events`.
+          // DEC8 WS18: ask for its exact type, never a newest-200 window — the
+          // once-a-day row is otherwise pushed out by heartbeats and probes.
+          // The type string is the job's own MORNING_REPORT_SENT_EVENT
+          // (src/lib/jobs/owner-morning-report.ts), asserted equal by
+          // tests/unit/dec6-morning-report-truthful.test.ts.
+          fetch(`/api/events?type=${encodeURIComponent(MORNING_REPORT_EVENT_TYPE)}&limit=50`, { cache: 'no-store' }),
         ]);
         if (cancelled) return;
         if (tasksRes.ok) setTasks(await tasksRes.json());

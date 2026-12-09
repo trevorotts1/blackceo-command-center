@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Users, Loader2, CheckCircle2, Lightbulb } from 'lucide-react';
 import { labelFromRecommendation } from '@/lib/owner-question-text';
+import { plainError } from '@/lib/plain-error';
 
 interface AudienceGateStatus {
   hold: boolean;
@@ -80,8 +81,7 @@ export function AudienceConfirmPanel({ taskId, onConfirmed, autoFocus, assumedLa
           body: JSON.stringify({ audienceLabel: trimmed }),
         });
         if (!res.ok) {
-          const body = await res.json().catch(() => ({}) as { error?: string });
-          setError(body.error || 'Could not save your answer');
+          setError(plainError(res, 'AUDIENCE-SAVE'));
           return;
         }
         setCustomLabel('');

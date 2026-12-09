@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
-import { queryAll, queryOne, run } from '@/lib/db';
+import { getDb, queryAll, queryOne, run } from '@/lib/db';
 import { createAgentFolder } from '@/lib/agent-files';
 import { resolveDepartment } from '@/lib/routing/resolve-department';
 import type { Agent, CreateAgentRequest } from '@/lib/types';
@@ -25,22 +25,34 @@ export async function GET(request: NextRequest) {
     const departmentParam = request.nextUrl.searchParams.get('department');
     const workspaceIdParam = request.nextUrl.searchParams.get('workspace_id');
 
+    // WS22-d (status row F6): the table holds a row per seeded trio/head per
+    // WORKSPACE, plus rows for agents the runtime no longer registers. Every
+    // screen reads this route, so it — not each screen — is where the roster is
+    // told the truth: only rows migration 189 marks active (is_active = 1) are
+    // listed. A pre-189 database has no such column and keeps listing every row.
+    const db = getDb();
+    const hasIsActive = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[])
+      .some((c) => c.name === 'is_active');
+    const activeOnly = hasIsActive
+      ? 'is_active = 1'
+      : '1 = 1';
+
     let agents: Agent[];
     if (departmentParam) {
       const resolved = await resolveDepartment(departmentParam);
       agents = resolved
         ? queryAll<Agent>(
-            `SELECT * FROM agents WHERE workspace_id = ? ORDER BY is_master DESC, name ASC`,
+            `SELECT * FROM agents WHERE workspace_id = ? AND ${activeOnly} ORDER BY is_master DESC, name ASC`,
             [resolved.id],
           )
         : [];
     } else if (workspaceIdParam) {
       agents = queryAll<Agent>(`
-        SELECT * FROM agents WHERE workspace_id = ? ORDER BY is_master DESC, name ASC
+        SELECT * FROM agents WHERE workspace_id = ? AND ${activeOnly} ORDER BY is_master DESC, name ASC
       `, [workspaceIdParam]);
     } else {
       agents = queryAll<Agent>(`
-        SELECT * FROM agents ORDER BY is_master DESC, name ASC
+        SELECT * FROM agents WHERE ${activeOnly} ORDER BY is_master DESC, name ASC
       `);
     }
     return NextResponse.json({ agents });

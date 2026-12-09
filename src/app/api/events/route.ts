@@ -31,6 +31,10 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const limit = parseInt(searchParams.get('limit') || '50', 10);
     const since = searchParams.get('since'); // ISO timestamp for polling
+    // DEC8 WS18: exact-type read, so a once-a-day row (the morning report) is
+    // found among twenty-thousand others instead of being pushed out of the
+    // newest-N window by heartbeats.
+    const type = searchParams.get('type');
 
     let sql = `
       SELECT e.*, a.name as agent_name, a.avatar_emoji as agent_emoji, t.title as task_title
@@ -44,6 +48,11 @@ export async function GET(request: NextRequest) {
     if (since) {
       sql += ' AND e.created_at > ?';
       params.push(since);
+    }
+
+    if (type) {
+      sql += ' AND e.type = ?';
+      params.push(type);
     }
 
     sql += ' ORDER BY e.created_at DESC LIMIT ?';
