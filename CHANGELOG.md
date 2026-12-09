@@ -1,3 +1,11 @@
+## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
+
+- WS18: an unconverted box never shows the one-time naming line; a converted one shows it once.
+- WS18: the morning report is stored whole (the 200-character cut removed).
+- WS18: every interview goal key feeds the recommendations step.
+- WS18: every owner channel the box records gets one copy.
+- WS18: the overview reads the exact event type the job writes, so the report card can appear.
+
 ## [v8.0.15] - 2026-12-08 - Auto-tagged: shipped changes merged since v8.0.14
 
 - Merge pull request #960 from trevorotts1/batch/blackceo-command-center/20261208-063802-n1

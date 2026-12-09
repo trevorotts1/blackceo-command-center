@@ -31,6 +31,16 @@ fs.writeFileSync(path.join(CFG_ROOT, 'config', 'company-config.json'), JSON.stri
 }));
 process.chdir(CFG_ROOT);
 
+// DEC8 WS18: the naming line is gated on the CONVERTED marker (rosterModel
+// "core-v1", ADDENDUM WS18-a(1)), read from the box's own build state. Point
+// the workspace at a throwaway dir so the real box's state is never read.
+const WS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'core18-ws-'));
+process.env.OPENCLAW_WORKSPACE_ROOT = WS_ROOT;
+/** Write the box's build state; `rosterModel` absent = unconverted. */
+function writeBuildState(state: Record<string, unknown>): void {
+  fs.writeFileSync(path.join(WS_ROOT, '.workforce-build-state.json'), JSON.stringify(state));
+}
+
 process.env.TRUST_ENGINE_TIMEZONE = 'America/New_York';
 process.env.OPENCLAW_OWNER_CHAT_ID = '555000111'; // a client id, never an operator id
 process.env.OPENCLAW_ROOT = '/nonexistent/openclaw-root-for-tests';
@@ -179,12 +189,15 @@ test('an empty day sends the three-line version', async () => {
   assert.equal(lines[2], 'Code: MORNING');
 });
 
-test('the one-time naming line appears once, never twice', async () => {
+test('the one-time naming line appears once on a converted box, never twice', async () => {
   // A box that never answered the names question: no `agentNames` at all.
   fs.writeFileSync(path.join(CFG_ROOT, 'config', 'company-config.json'), JSON.stringify({
     companyName: 'Fixture Co',
     ownerContext: { priority90Days: 'win ten new clients' },
   }));
+  // The line names the heads the conversion created, so it only shows once the
+  // box IS converted (ADDENDUM WS18-a(1)).
+  writeBuildState({ rosterModel: 'core-v1' });
   const first = sentMessages();
   await report.runOwnerMorningReport({ now: new Date('2026-12-10T12:50:00Z'), send: first.send });
   assert.match(first.sent[0], /Want to name them\?/);
@@ -193,6 +206,25 @@ test('the one-time naming line appears once, never twice', async () => {
   await report.runOwnerMorningReport({ now: new Date('2026-12-11T12:50:00Z'), send: second.send });
   assert.equal(second.sent.length, 1);
   assert.doesNotMatch(second.sent[0], /Want to name them\?/);
+});
+
+test('DEC8 WS18: an unconverted box never shows the naming line', async () => {
+  // Same box, same missing `agentNames`, no core-v1 marker: no line. A fresh
+  // "shown" state (the naming event is per database, and the previous test
+  // already recorded one) proves the gate, not the once-ever mark.
+  fs.writeFileSync(path.join(CFG_ROOT, 'config', 'company-config.json'), JSON.stringify({
+    companyName: 'Fixture Co',
+    ownerContext: { priority90Days: 'win ten new clients' },
+  }));
+  db.run(`DELETE FROM events WHERE type = ?`, ['owner_morning_report_naming_shown']);
+  writeBuildState({ interviewComplete: true });
+  const { sent, send } = sentMessages();
+  await report.runOwnerMorningReport({ now: new Date('2026-12-16T12:50:00Z'), send });
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0], /Want to name them\?/);
+  const marked = db.queryOne<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM events WHERE type = ?`, ['owner_morning_report_naming_shown']);
+  assert.equal(marked?.n, 0, 'an unconverted box never writes the shown mark');
 });
 
 test('DEC8 WS18: four cards across two specialties read as ONE named department', async () => {

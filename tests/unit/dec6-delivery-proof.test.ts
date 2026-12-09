@@ -44,6 +44,7 @@ const MIRRORED_FILES = [
   'tests/unit/core-18-morning-report.test.ts',
   'tests/unit/owner-morning-recommendations.test.ts',
   'tests/unit/owner-morning-report-cap.test.ts',
+  'tests/unit/dec6-morning-report-truthful.test.ts',
   'tests/unit/core-16-four-line-report.test.ts',
   'tests/unit/core-17-two-owner-messages.test.ts',
   'tests/unit/core-20-head-names-and-morning-report.test.ts',
@@ -204,6 +205,14 @@ test('X-AM also needs the recommendations suite: deleting it is UNREAD', () => {
 test('X-AM also needs the cap suite: deleting it is UNREAD', () => {
   mutate('tests/unit/owner-morning-report-cap.test.ts', (full) => fs.rmSync(full), () => {
     assert.equal(proof.checkMorningReport('X-AM').verdict, 'UNREAD');
+  });
+});
+
+test('X-AM also needs the truth suite (ADDENDUM WS18-a): deleting it is UNREAD', () => {
+  mutate('tests/unit/dec6-morning-report-truthful.test.ts', (full) => fs.rmSync(full), () => {
+    const result = proof.checkMorningReport('X-AM');
+    assert.equal(result.verdict, 'UNREAD');
+    assert.match(result.detail, /missing file/);
   });
 });
 

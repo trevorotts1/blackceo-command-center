@@ -326,6 +326,10 @@ export function checkMorningReport(id: string): ProofResult {
     'tests/unit/core-18-morning-report.test.ts',
     'tests/unit/owner-morning-recommendations.test.ts',
     'tests/unit/owner-morning-report-cap.test.ts',
+    // ADDENDUM WS18-a: the truth/visibility cases (converted-only naming line,
+    // whole text stored, goals from every interview key, the overview finding
+    // the report among 22,000 events, two owner channels).
+    'tests/unit/dec6-morning-report-truthful.test.ts',
   ]);
   if (missing) return missing;
   const core = unitCheck(id, 'tests/unit/core-18-morning-report.test.ts');
@@ -334,6 +338,8 @@ export function checkMorningReport(id: string): ProofResult {
   if (recs.verdict !== 'DELIVERED') return { ...recs, id };
   const cap = unitCheck(id, 'tests/unit/owner-morning-report-cap.test.ts');
   if (cap.verdict !== 'DELIVERED') return { ...cap, id };
+  const truthful = unitCheck(id, 'tests/unit/dec6-morning-report-truthful.test.ts');
+  if (truthful.verdict !== 'DELIVERED') return { ...truthful, id };
   return { id, verdict: 'DELIVERED', detail: '' };
 }
 

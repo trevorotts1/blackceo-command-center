@@ -31,6 +31,7 @@ import { listAttention, plainTitle, type AttentionRow } from '@/lib/attention';
 import { parseCompletionReport } from '@/lib/completion-report';
 import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
+import { buildStatePath } from '@/lib/interview/paths';
 import {
   DEPARTMENTS,
   GENERAL_DEPARTMENT,
@@ -61,6 +62,22 @@ export const OWNER_MORNING_REPORT_CRON_TIMEZONE = 'America/New_York';
 export const MORNING_REPORT_SENT_EVENT = 'owner_morning_report_sent';
 /** The one-time naming line (plan section 5.4) is shown once, ever. */
 export const MORNING_REPORT_NAMING_EVENT = 'owner_morning_report_naming_shown';
+
+/**
+ * DEC8 WS18 (ADDENDUM WS18-a(1)): the naming line only makes sense after the
+ * roster conversion has actually happened — the box has ONE head per department
+ * to name. Read exactly the way `src/lib/routing/executor-runtime.ts:29` reads
+ * it: `rosterModel === "core-v1"` in the box's build state. Unreadable state is
+ * unconverted, so an old box is never shown a line it cannot act on.
+ */
+function coreRosterModel(): boolean {
+  try {
+    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as { rosterModel?: unknown };
+    return state?.rosterModel === 'core-v1';
+  } catch {
+    return false;
+  }
+}
 
 export const MORNING_REPORT_CODE = 'MORNING';
 const MAX_CHARS = 1200;
@@ -148,9 +165,21 @@ function loadMorningConfig(): MorningConfig {
     companyName: str(raw.companyName) || 'your company',
     ownerFirstName: str(raw.ownerName) || str(raw.ownerFirstName) || str(owner.ownerName),
     agentNames: names && Object.keys(names).length > 0 ? names : null,
-    ownerGoals: [str(owner.priority90Days), str(owner.priority_90_days)].filter(Boolean).slice(0, 1),
+    // ADDENDUM WS18-a(3): every goal key the interview writes — the first one
+    // alone left owner-morning-recommendations answering nothing.
+    ownerGoals: GOAL_KEYS.map((k) => str(owner[k])).filter(Boolean),
   };
 }
+
+/** Every goal key the interview writes into `ownerContext`, in reading order. */
+const GOAL_KEYS = [
+  'priority90Days',
+  'salesWin12Months',
+  'fiveYearVision',
+  'timeDrain',
+  'biggestFrustration',
+  'whatYouLove',
+] as const;
 
 /** A fragment safe for a client message: no path, link or machine token, ten words. */
 function safe(raw: string | null | undefined, fallback: string): string {
@@ -536,7 +565,7 @@ function claimDay(localDate: string, text: string): boolean {
       `INSERT INTO events (id, type, agent_id, task_id, message, metadata, created_at)
        SELECT ?, ?, NULL, NULL, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM events WHERE type = ? AND json_extract(metadata, '$.local_date') = ?)`,
-      [uuidv4(), MORNING_REPORT_SENT_EVENT, text.slice(0, 200),
+      [uuidv4(), MORNING_REPORT_SENT_EVENT, text,
         JSON.stringify({ local_date: localDate }), new Date().toISOString(), MORNING_REPORT_SENT_EVENT, localDate],
     );
     return (res.changes ?? 0) > 0;
@@ -557,6 +586,26 @@ function markNaming(): void {
     run('INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, NULL, NULL, ?, ?)',
       [uuidv4(), MORNING_REPORT_NAMING_EVENT, 'one-time naming line shown', new Date().toISOString()]);
   } catch { /* best-effort: at worst the line shows once more */ }
+}
+
+/**
+ * ADDENDUM WS18-a(4): every owner channel the box records, not one. The chat
+ * id is the fan-out's `owner_chat`; a box that also records the owner's own
+ * gateway session key gets the same text there too (the fan-out's
+ * `task_session` lane). No key on the box means one channel, exactly as today.
+ */
+function ownerChannels(): FanoutChannel[] {
+  const out: FanoutChannel[] = [];
+  try {
+    const owner = resolveOwnerChatId();
+    if (owner) out.push({ channel: 'owner_chat', address: owner });
+  } catch { /* no owner chat: the session, if any, still gets it */ }
+  try {
+    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as { ownerSessionKey?: unknown };
+    const key = typeof state?.ownerSessionKey === 'string' ? state.ownerSessionKey.trim() : '';
+    if (key && !out.some((c) => c.address === key)) out.push({ channel: 'task_session', address: key });
+  } catch { /* unreadable state: chat only */ }
+  return out;
 }
 
 /**
@@ -586,7 +635,9 @@ export async function runOwnerMorningReport(opts: {
   const config = loadMorningConfig();
   const yesterday = localDateOf(new Date(Date.parse(`${local.date}T12:00:00Z`) - 24 * 60 * 60 * 1000).toISOString());
   const done = doneYesterday(yesterday);
-  const namingLine = !config.agentNames && !namingShown();
+  // ADDENDUM WS18-a(1): a converted box asks once; an unconverted box never
+  // shows a line naming heads it does not have yet.
+  const namingLine = coreRosterModel() && !config.agentNames && !namingShown();
   const base = {
     config, local: { weekday: local.weekday, monthDay: local.monthDay },
     done, working: workingNow(), waiting: waitingRows(), stuck: stuckCount(),
@@ -637,10 +688,8 @@ export async function runOwnerMorningReport(opts: {
   // negative control): the address is the box-level owner chat, resolved
   // independently of any task row, never a task's requester. Empty when the
   // box has no owner id — then nothing sends, as with any owner-lane sender.
-  try {
-    const owner = resolveOwnerChatId();
-    if (owner) channels = [{ channel: 'owner_chat', address: owner }];
-  } catch { channels = []; }
+  // ADDENDUM WS18-a(4): every owner channel the box records gets one copy.
+  try { channels = ownerChannels(); } catch { channels = []; }
 
   let sent = 0;
   for (const channel of channels) {
