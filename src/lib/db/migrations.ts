@@ -9042,36 +9042,6 @@ export const migrations: Migration[] = [
     },
   },
   {
-    id: '190',
-    name: 'sop_embeddings_content_sha',
-    up: (db) => {
-      // DEC8 WS14-b (order row E5): a vector is only true for the text it was
-      // made from. 426 procedures on the operator Mac were edited on Dec 7-8
-      // after their vectors were made (Nov 13) and nothing recorded whether
-      // the embedded text had changed.
-      //
-      // `content_sha` is the sha256 of buildSOPEmbedText(sop) at the moment the
-      // vector was written. It is ADDITIVE and nullable: an existing row starts
-      // empty, which `--check-stale` reports as unknown, never as clean, and
-      // the first run after this migration fills it for every row whose
-      // procedure was NOT updated after the vector was made (those are the rows
-      // we can prove are still true) and re-embeds only the rest.
-      //
-      // `embedded_at` is never touched by this migration, and no row is deleted.
-      const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);
-      if (cols.length === 0) {
-        console.log('[Migration 190] sop_embeddings absent (migration 057 not run) — nothing to add');
-        return;
-      }
-      if (cols.includes('content_sha')) {
-        console.log('[Migration 190] sop_embeddings.content_sha already present, nothing to do');
-        return;
-      }
-      db.exec('ALTER TABLE sop_embeddings ADD COLUMN content_sha TEXT');
-      console.log('[Migration 190] sop_embeddings.content_sha added (empty = unknown, never clean)');
-    },
-  },
-  {
     id: '187',
     name: 'owner_questions_social_kinds',
     up: (db) => {
@@ -9476,6 +9446,134 @@ export const migrations: Migration[] = [
         `[Migration 188] sops department move done: ${before_total} rows (${before_live} live), ` +
           `${movedCount} moved, ${skipped.length} skipped-collision, manifest ${manifest_before_sha.slice(0, 12)}`,
       );
+    },
+  },
+  {
+    id: '190',
+    name: 'persona_on_every_non_mechanical_card',
+    up: (db) => {
+      // DEC8 order D7 (row 35): every non-mechanical card carries a persona.
+      //
+      // Measured on the operator Mac at 4:00 AM Dec 9: 24 of the last 50
+      // finished cards had a persona; the other 26 did not. Classified against
+      // the live database instead of guessed: 25 were `source='ad-campaign'`
+      // (Skill 48/75 ad-run stage cards, inserted by a DIRECT INSERT in
+      // ad-campaigns.ts that never selected a persona — and engine-owned cards
+      // are never board-dispatched, so the dispatch-time heal never ran on
+      // them), and 1 was a content card whose selection returned no blend
+      // bundle and left both persona_reason and persona_id empty.
+      //
+      // Two bounded repairs, both additive:
+      //   (a) ad-run stage cards with no persona get the SAME deterministic
+      //       department-default the live code now stamps at create
+      //       (deriveDepartmentDefaultPersona's tiers: department sticky ->
+      //       house-voice constant), flagged persona_fallback=1, with a reason.
+      //   (b) cards that durable evidence already marks persona_blend_missing
+      //       and that still carry no reason get the logged reason (the audit
+      //       trail says a bundle was required and never arrived; nothing is
+      //       invented beyond that evidence).
+      // No row is deleted or re-keyed; a second run is a true no-op.
+      console.log('[Migration 190] persona on every non-mechanical card...');
+      const cols = (t: string): string[] =>
+        (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+      const taskCols = cols('tasks');
+      if (!taskCols.includes('persona_id')) {
+        console.log('[Migration 190] tasks.persona_* absent — nothing to stamp');
+        return;
+      }
+      if (!taskCols.includes('source')) {
+        // Pre-089 shape: no producer source, so no card can be identified as an
+        // ad-run stage card. Nothing to classify here.
+        console.log('[Migration 190] tasks.source absent (pre-089) — nothing to classify');
+        return;
+      }
+      const hasFallback = taskCols.includes('persona_fallback');
+      const hasReason = taskCols.includes('persona_reason');
+      const hasAssignment = cols('persona_assignment').includes('department_id');
+
+      // (a) every ad-run stage card carries a persona (the tiers the create
+      // path now uses, in SQL, so the backfill and the steady state agree).
+      // One ordered pick drives id/name/mode together, so a junk sentinel
+      // sticky row (schemaVersion/personas/...) can never stamp its name
+      // while the id falls back to the house voice, and a dept- prefixed id
+      // resolves through the same canonical stripping the create path uses.
+      const pick = hasAssignment
+        ? `(SELECT pa.persona_id || '|' || COALESCE(pa.persona_name, '') || '|' || COALESCE(pa.persona_mode, '')
+             FROM persona_assignment pa
+             WHERE pa.department_id = CASE
+                     WHEN lower(COALESCE(tasks.department, '')) LIKE 'dept-%'
+                     THEN substr(lower(COALESCE(tasks.department, '')), 6)
+                     ELSE lower(COALESCE(tasks.department, ''))
+                   END
+               AND pa.persona_id IS NOT NULL AND pa.persona_id != ''
+               AND pa.persona_id NOT IN ('schemaVersion', 'created', 'domainTags', 'perspectiveTags', 'personas')
+             ORDER BY pa.last_assigned_at DESC, pa.switch_count DESC, pa.persona_id ASC LIMIT 1)`
+        : 'NULL';
+      const sticky = `NULLIF(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END, 1, instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') - 1), '')`;
+      const stickyName = `NULLIF(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END, instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + 1, instr(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + 1), '|') - 1), '')`;
+      const stickyMode = `NULLIF(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END, instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + instr(substr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', instr(CASE WHEN ${pick} IS NOT NULL THEN ${pick} END || '|', '|') + 1), '|') + 1), '')`;
+      const reasonSql = hasReason
+        ? `, persona_reason = 'Ad-run stage card (engine-owned; never board-dispatched) had no persona; pinned the department default so every non-mechanical card carries one.'`
+        : '';
+      const fallbackSql = hasFallback ? ', persona_fallback = 1' : '';
+      const ad = db
+        .prepare(
+          `UPDATE tasks
+              SET persona_id = COALESCE(${sticky}, 'blackceo-house-voice'),
+                  persona_name = COALESCE(${stickyName}, 'Blackceo House Voice'),
+                  persona_mode = COALESCE(${stickyMode}, 'leadership')${fallbackSql}${reasonSql}
+            WHERE source = 'ad-campaign'
+              AND (persona_id IS NULL OR persona_id = '')`,
+        )
+        .run();
+      console.log(`[Migration 190] ad-run stage cards stamped: ${ad.changes}`);
+
+      // (b) a held content card keeps persona_id NULL by design (delivery needs
+      // a bundle), but it never stays unexplained.
+      if (!hasReason) {
+        console.log('[Migration 190] tasks.persona_reason absent (pre-099) — reason backfill skipped');
+        return;
+      }
+      const held = db
+        .prepare(
+          `UPDATE tasks
+              SET persona_reason = 'Content card held for a persona bundle: the selector returned no blend bundle, so no persona was pinned (persona_bundle_required).'
+            WHERE (persona_id IS NULL OR persona_id = '')
+              AND (persona_reason IS NULL OR persona_reason = '')
+              AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = tasks.id AND e.type = 'persona_blend_missing')`,
+        )
+        .run();
+      console.log(`[Migration 190] held content cards given their logged reason: ${held.changes}`);
+    },
+  },
+  {
+    id: '191',
+    name: 'sop_embeddings_content_sha',
+    up: (db) => {
+      // DEC8 WS14-b (order row E5): a vector is only true for the text it was
+      // made from. 426 procedures on the operator Mac were edited on Dec 7-8
+      // after their vectors were made (Nov 13) and nothing recorded whether
+      // the embedded text had changed.
+      //
+      // `content_sha` is the sha256 of buildSOPEmbedText(sop) at the moment the
+      // vector was written. It is ADDITIVE and nullable: an existing row starts
+      // empty, which `--check-stale` reports as unknown, never as clean, and
+      // the first run after this migration fills it for every row whose
+      // procedure was NOT updated after the vector was made (those are the rows
+      // we can prove are still true) and re-embeds only the rest.
+      //
+      // `embedded_at` is never touched by this migration, and no row is deleted.
+      const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.length === 0) {
+        console.log('[Migration 191] sop_embeddings absent (migration 057 not run) — nothing to add');
+        return;
+      }
+      if (cols.includes('content_sha')) {
+        console.log('[Migration 191] sop_embeddings.content_sha already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE sop_embeddings ADD COLUMN content_sha TEXT');
+      console.log('[Migration 191] sop_embeddings.content_sha added (empty = unknown, never clean)');
     },
   },
 ];

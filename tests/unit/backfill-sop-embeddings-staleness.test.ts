@@ -6,7 +6,7 @@
  * so a live procedure with no vector at all exited 0 (a false green), and the
  * backfill skipped a row whose procedure had been edited after its vector was
  * made. Here the real script runs as a child process against a throwaway DB
- * built by the app's own migration chain (migration 190 adds content_sha), with
+ * built by the app's own migration chain (migration 191 adds content_sha), with
  * a stub local Ollama answering on a random port — no key, no network, no cost.
  *
  * Run: node --import tsx --test tests/unit/backfill-sop-embeddings-staleness.test.ts
@@ -133,7 +133,7 @@ const ENV = {
 };
 
 test(
-  'migration 190 adds content_sha (a fresh box carries it)',
+  'migration 191 adds content_sha (a fresh box carries it)',
   withFixtureDb(async (dbPath) => {
     const db = new Database(dbPath, { readonly: true });
     const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);

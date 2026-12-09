@@ -131,6 +131,24 @@ async function probeEmbeddingHealthPy(): Promise<Record<string, unknown> | null>
     activeProvider = 'none';
   }
 
+  // D6 / WS14-c: persona semantic search runs in THIS app's python3 (the
+  // selector spawn), so the probe's own interpreter cannot answer for it.
+  // Ask the same interpreter the search uses, once per probe.
+  let personaEngine: 'yes' | 'no' | undefined;
+  try {
+    const { stdout } = await execFileAsync(
+      'python3',
+      ['-c', 'import importlib.util as u; print(u.find_spec("google.genai") is not None)'],
+      { timeout: HEALTH_SCRIPT_TIMEOUT_MS, encoding: 'utf-8' },
+    );
+    personaEngine = stdout.trim() === 'True' ? 'yes' : 'no';
+  } catch {
+    personaEngine = 'no';
+  }
+  const personaEngineArgs = personaEngine
+    ? ['--persona-engine-available', personaEngine]
+    : [];
+
   const args = [
     '-s',
     script,
@@ -141,6 +159,7 @@ async function probeEmbeddingHealthPy(): Promise<Record<string, unknown> | null>
     '--sop-active-provider',
     activeProvider,
     ...localModelArgs,
+    ...personaEngineArgs,
   ];
 
   for (let attempt = 0; attempt < 2; attempt++) {

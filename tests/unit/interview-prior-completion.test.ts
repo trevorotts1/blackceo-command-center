@@ -133,14 +133,18 @@ test('legacy email selector requires signed email; opaque subject and all JWT ch
   globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [jwk] }))) as typeof fetch;
   try {
     assert.equal((await resolve(jwt())).subject, 'owner@example.com');
-    for (const claims of [{ email: 'stranger@example.com' }, { email: undefined }, { sub: '' }, { iss: 'https://foreign.example' }, { aud: ['foreign'] }, { exp: 1 }, { nbf: Date.now()/1000 + 999 }]) await assert.rejects(resolve(jwt(claims)));
+    // H4: on this self box a valid sign-in's signed email is the identity; the
+    // unsigned `cf-access-authenticated-user-email` header still never is.
+    assert.equal((await resolve(jwt({ email: 'stranger@example.com' }))).subject, 'stranger@example.com');
+    await assert.rejects(resolve(jwt({ email: undefined })), 'no signed email and no registered sub means no identity');
+    for (const claims of [{ sub: '' }, { iss: 'https://foreign.example' }, { aud: ['foreign'] }, { exp: 1 }, { nbf: Date.now()/1000 + 999 }]) await assert.rejects(resolve(jwt(claims)));
     const parts = jwt().split('.');
     parts[1] = Buffer.from(JSON.stringify({ sub: 'owner-uuid', email: 'owner@example.com', iss: reg.issuer, aud: [reg.audience], exp: Date.now()/1000 + 999 })).toString('base64url');
     await assert.rejects(resolve(parts.join('.')));
     process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [host]: { ...reg, allowedEmails: ['different@example.com'] } });
-    await assert.rejects(resolve(jwt()));
+    await assert.rejects(resolve(jwt()), 'an explicit allowedEmails list still applies on a self box');
     process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [host]: { ...reg, subjects: ['opaque-subject'] } });
-    await assert.rejects(resolve(jwt()));
+    assert.equal((await resolve(jwt())).subject, 'owner@example.com', 'the signed email is the identity on a self box');
     assert.equal((await resolve(jwt({ sub: 'opaque-subject' }))).subject, 'opaque-subject');
   } finally { globalThis.fetch = realFetch; process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [host]: reg }); }
 });

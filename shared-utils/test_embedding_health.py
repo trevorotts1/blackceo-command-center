@@ -68,10 +68,14 @@ class EmbeddingHealthTests(unittest.TestCase):
         self.sop_db = os.path.join(self.tmp, "mission-control.db")
 
     def _report(self, sop_provider="google"):
+        # Engine availability is a SEPARATE leg probed from the app's python3
+        # (D6); these cases are about the row stamp, so pin the engine as
+        # available to keep them independent of the test host's SDK.
         return eh.build_report(
             sop_db=self.sop_db,
             persona_db=self.persona_db,
             sop_active_provider=sop_provider,
+            engine_available=True,
         )
 
     def test_both_gemini_healthy_not_asymmetric(self):

@@ -363,7 +363,7 @@ export function buildSOPEmbedText(sop: Pick<SOP, 'name' | 'task_keywords' | 'ste
 
 /**
  * DEC8 WS14-b (order row E5): the sha256 of the exact text a vector was made
- * from. Stored on the sop_embeddings row (migration 190) so a later run can
+ * from. Stored on the sop_embeddings row (migration 191) so a later run can
  * tell "this vector still matches its procedure" from "the procedure was
  * edited after the vector was made" WITHOUT trusting timestamps alone (a
  * department move, WS6/migration 188, changes `department` and must NOT count

@@ -352,7 +352,10 @@ function createDepartmentInDbDirect(args: {
       VALUES (?, ?, ?, ?, ?, 'permanent', 'standby', ?, ?)
     `).run(
       headAgentId, wsId, args.headName,
-      `${args.name} Department Head`,
+      // FIX-A6: role mirrors the head's ordered title ("Head Of <Department>")
+      // instead of "<name> Department Head". roster-reconcile still accepts
+      // the old suffix on rows minted before this change.
+      `Head Of ${args.name}`,
       `Heads the ${args.name} department in your AI workforce.`,
       args.icon,
       isMasterOrchestrator ? 1 : 0,
