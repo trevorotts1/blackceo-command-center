@@ -42,7 +42,11 @@ runMigrations(DB());
 /** Rewind to the pre-189 shape so the first test can prove the migration. */
 function dropIsActive(): void {
   const cols = (DB().prepare('PRAGMA table_info(agents)').all() as { name: string }[]).map((c) => c.name);
-  if (cols.includes('is_active')) DB().exec('ALTER TABLE agents DROP COLUMN is_active');
+  if (cols.includes('is_active')) {
+    // SQLite refuses to DROP a column an index names, so the index goes first.
+    DB().exec('DROP INDEX IF EXISTS idx_agents_is_active');
+    DB().exec('ALTER TABLE agents DROP COLUMN is_active');
+  }
   DB().prepare("DELETE FROM _migrations WHERE id = '189'").run();
 }
 
