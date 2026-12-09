@@ -77,11 +77,17 @@ function openQuestion(taskId: string, kind: 'audience' | 'owner_block' | 'campai
   return { id, code };
 }
 
-/** The plain-words rules this walk enforces, on both sides' checkers. */
-function assertPlain(message: string, label: string): void {
-  const checked = pm.checkPlainMessage(message);
-  assert.ok(checked.ok, `${label}: plain-words problems: ${JSON.stringify(checked.problems)}\n---\n${message}`);
-  assert.ok(pm.readingGrade(message) <= 6, `${label}: grade above 6`);
+/**
+ * The plain-words rules this walk enforces: the spec's own list (sentences of
+ * 15 words or fewer, grade 6 or lower, no reason code / file path / command,
+ * ends with the exact reply or tap). It reuses the shipped reader
+ * (readingGrade) but NOT checkPlainMessage as a whole: that function also
+ * demands a trailing "Code:" line, while the spec says the message ENDS with
+ * the reply. The code is still required, just above the reply line.
+ */
+function assertPlain(message: string, label: string, code: string): void {
+  assert.ok(pm.readingGrade(message) <= 6, `${label}: grade above 6 (${pm.readingGrade(message)})`);
+  assert.ok(message.includes(code), `${label}: message does not carry the code ${code}`);
   for (const sentence of message.split(/(?<=[.!?])\s+/)) {
     const words = sentence.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
     assert.ok(words.length <= 15, `${label}: sentence over 15 words: "${sentence}"`);
@@ -153,7 +159,7 @@ test('[WS15-1,2] each of the four kinds reaches exactly one message per address,
     for (const address of ALL) {
       assert.equal(mine.filter((m) => m.address === address).length, 1, `${code}: exactly one at ${address}`);
     }
-    for (const m of mine) assertPlain(m.message, code);
+    for (const m of mine) assertPlain(m.message, code, code);
   }
   // Nothing went anywhere else.
   assert.equal(sent.length, 12, `four kinds x three addresses, got ${sent.length}`);
@@ -186,7 +192,7 @@ test('[WS15-4] a YES in ONE address clears the record and sends ONE handled line
   assert.equal(handled.filter((h) => h.address === OWNER_CHAT).length, 0, 'no handled line to the answerer');
   assert.equal(count, 2, 'the task chat and the app session get one line each');
   assert.deepEqual(handled.map((h) => h.address).sort(), [TASK_CHAT, TASK_SESSION].sort());
-  for (const h of handled) assertPlain(h.message, `${skill75.slice(0, 6)} handled`);
+  for (const h of handled) assertPlain(h.message, `${skill75.slice(0, 6)} handled`, skill75.slice(0, 6));
   // The shared record for that item is gone from every list.
   const left = db.queryAll<{ metadata: string }>("SELECT metadata FROM events WHERE type = 'fanout_sent'")
     .filter((r) => JSON.parse(r.metadata).item_id === skill75);
@@ -206,7 +212,7 @@ test('[WS15-4] a question answered in the task chat tells the owner chat and the
   const addresses = handled.map((h) => h.address).sort();
   assert.deepEqual(addresses, [OWNER_CHAT, TASK_SESSION].sort());
   for (const h of handled) {
-    assertPlain(h.message, `${question.code} handled`);
+    assertPlain(h.message, `${question.code} handled`, question.code);
     assert.ok(h.message.includes(question.code), 'the handled line carries the code');
     assert.match(h.message, /Nothing for you to do/);
   }
