@@ -42,6 +42,7 @@ import { resolveOwnerChatId, resolveWorkspaceBase } from '@/lib/notify';
 import { PLAN_HASH_RE, OWNER_REQUEST_REF_PREFIX } from '@/lib/launch-approvals';
 import { approvalExpiry, capAmountText, shortCodeOf, toRequest, type Row, type RequestResult } from '@/lib/approval-requests';
 import { readTelegramInbound, readWebchatInbound, type InboundMessage } from '@/lib/gateway-inbound';
+import { announceHandledElsewhere } from '@/lib/jobs/trust-engine';
 
 /** Channels whose inbound record Command Center can read itself (gateway-verified). */
 export const GATEWAY_CHANNELS = ['telegram', 'webchat'] as const;
@@ -334,7 +335,7 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
   const refSuffix = `:chat:${parsed.channel}:${parsed.conversationId}:${parsed.messageId}`;
   const ref = `${OWNER_REQUEST_REF_PREFIX}${requestId}${refSuffix}`;
 
-  return transaction(() => {
+  const result = transaction(() => {
     const row = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ? AND tenant_id = ?', [requestId, ctx.tenantId])!;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -397,4 +398,14 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
     const updated = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ?', [requestId])!;
     return { status: 200, payload: { ...toRequest(updated, nowMs) } };
   });
+  // WS15 item 4: one record, cleared everywhere. The decision above is committed;
+  // now the fan-out rows for this item go, and every OTHER address that had it
+  // gets ONE short "handled" line. Never back to the address that answered.
+  if (result.status === 200) {
+    try {
+      // The fan-out's addresses are BARE (chat id / session key), not 'channel:id'.
+      announceHandledElsewhere(requestId, shortCodeOf(requestId), null, parsed.conversationId);
+    } catch { /* best-effort; the decision above stands */ }
+  }
+  return result;
 }
