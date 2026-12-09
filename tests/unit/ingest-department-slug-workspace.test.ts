@@ -9,9 +9,11 @@
  * owns no non-archived workspace with that slug.
  *
  * A. department_slug 'customer-success' + a live customer-success workspace
- *    -> 201, and the task lands in that workspace (NOT 422).
+ *    -> 201, and the task lands in that workspace.
  * B. department_slug 'finance-legal' + no such workspace
- *    -> 422 with the existing "is a department, not a specialty" message.
+ *    -> 201 (WS11 CC-ROUTE): the department is ACCEPTED and the task records
+ *       one of its specialties. The old 422 "is a department, not a specialty"
+ *       answer is removed by WS11 — see tests/unit/ws11-department-routing.test.ts.
  *
  * Drives the REAL POST handler and the FULL migration chain, same method as
  * tests/unit/ingest-requester-stamp.test.ts.
@@ -133,18 +135,19 @@ test('department slug that is a live workspace of this company routes there (no 
   );
 });
 
-test('department slug with NO workspace still refuses 422 with the existing message', async () => {
+test('department slug with NO workspace is accepted and records a specialty (WS11)', async () => {
   const res = await callIngest({
-    title: `Unroutable department task ${RUN_ID}`,
+    title: `Department task accepted ${RUN_ID}`,
     department_slug: 'finance-legal',
     source: 'telegram',
     idempotency_key: `deptslug-none-${RUN_ID}`,
   });
-  const body = (await res.json()) as { error?: string };
-  assert.equal(res.status, 422, 'a department id with no workspace must still be refused');
-  assert.match(
-    String(body.error ?? ''),
-    /is a department, not a specialty/,
-    'the refusal keeps the existing CC-04 message',
+  const body = (await res.json()) as { task_id?: string; error?: string };
+  assert.equal(res.status, 201, `a department id is accepted, got ${res.status}: ${JSON.stringify(body)}`);
+  assert.ok(body.task_id, 'ingest must return the created task id');
+  const row = queryOne<{ department: string | null }>(
+    'SELECT department FROM tasks WHERE id = ?',
+    [body.task_id!],
   );
+  assert.ok(['billing-finance', 'legal'].includes(row!.department ?? ''), `specialty recorded, got ${row!.department}`);
 });
