@@ -11,6 +11,7 @@ import type { Task } from '@/lib/types';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import { isEmbeddingAvailable, rankSOPsBySemantic } from '@/lib/sop-embeddings';
 import { isKnownPersonaId } from '@/lib/persona-library';
+import { sopSpecialtyOf } from '@/lib/sop-departments';
 
 /**
  * FIX-16 (Error 11 / Rule R11) — owning-department SOP firewall.
@@ -107,7 +108,7 @@ export function resolveEligibleSops<T extends SOP>(
     return { eligible: sops, widened: false, owningDepartment: taskDeptCanon, siblingDepartments: [] };
   }
   const owning = sops.filter((sop) => {
-    const sopDeptCanon = canonicalDeptSlug(sop.department ?? '');
+    const sopDeptCanon = canonicalDeptSlug(sopSpecialty(sop));
     // Department-less SOP: not a cross-dept SOP — keep it as the fallback floor.
     if (!sopDeptCanon) return true;
     // Explicitly-declared department: must equal the task's owning department.
@@ -124,7 +125,7 @@ export function resolveEligibleSops<T extends SOP>(
     // holds the card for a human, exactly as before.
     return { eligible: owning, widened: false, owningDepartment: taskDeptCanon, siblingDepartments: [] };
   }
-  const widenedPool = sops.filter((sop) => siblings.includes(canonicalDeptSlug(sop.department ?? '')));
+  const widenedPool = sops.filter((sop) => siblings.includes(canonicalDeptSlug(sopSpecialty(sop))));
   if (widenedPool.length === 0) {
     return { eligible: owning, widened: false, owningDepartment: taskDeptCanon, siblingDepartments: [] };
   }
@@ -189,7 +190,18 @@ export interface SOP {
   slug: string;
   description?: string | null;
   version: number;
+  /** The MOVE target: the home department for the eleven shipped values, a
+   *  client's own name exactly as written. Migration 188. */
   department?: string | null;
+  /** The craft identity: lower-cased with the two shipped aliases applied
+   *  (`billing` -> `billing-finance`), or a client's own name verbatim.
+   *  Reader code that scores, votes or routes ON the craft reads THIS. */
+  specialty?: string | null;
+  /** The one-of-eleven home department ('marketing-growth', 'general',
+   *  'custom'). Migration 188. */
+  home_department?: string | null;
+  /** The department spelling exactly as it was first written. Migration 188. */
+  department_original?: string | null;
   role?: string | null; // role-folder slug (NULL for department-level SOPs); migration 050
   source?: string | null; // 'role-library' for on-disk imports, NULL otherwise; migration 050
   task_keywords?: string | null;
@@ -199,6 +211,22 @@ export interface SOP {
   deleted_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * WS6 — the department a SOP is scored/routed BY.
+ *
+ * Before migration 188 that was `department`, and it carried the specialty.
+ * After the move `department` carries the HOME, so every reader that means the
+ * craft reads `specialty`. Rows written before 188 (or by a not-yet-upgraded
+ * writer) may have `specialty` NULL — fall back to `department` so an
+ * unmigrated row is never silently dropped from its own pool.
+ *
+ * ONE implementation lives in sop-departments.ts (`sopSpecialtyOf`); this is the
+ * SOPS-shaped alias so callers already holding a SOP row need no extra import.
+ */
+export function sopSpecialty(sop: Pick<SOP, 'specialty' | 'department'>): string {
+  return sopSpecialtyOf(sop) ?? '';
 }
 
 export interface SOPSuggestion {
@@ -349,7 +377,7 @@ export function getPersonaSlots(stepsRaw: string | SOPStep[] | null | undefined)
  * Range: 0 to ~1.5
  */
 export function scoreSOPForTask(
-  sop: Pick<SOP, 'department' | 'task_keywords' | 'role'>,
+  sop: Pick<SOP, 'department' | 'specialty' | 'task_keywords' | 'role'>,
   task: Pick<Task, 'title' | 'description'> & {
     department?: string | null;
     workspace_id?: string | null;
@@ -369,7 +397,7 @@ export function scoreSOPForTask(
   // etc. all match the canonical SOP department slug.
   const taskDeptRaw = task.department || task.workspace_id || '';
   const taskDeptCanon = canonicalDeptSlug(taskDeptRaw);
-  const sopDeptCanon = canonicalDeptSlug(sop.department ?? '');
+  const sopDeptCanon = canonicalDeptSlug(sopSpecialty(sop));
   if (sopDeptCanon && taskDeptCanon && sopDeptCanon === taskDeptCanon) {
     score += 0.5;
     reasons.push(`department match (${sopDeptCanon})`);
