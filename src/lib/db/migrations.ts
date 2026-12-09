@@ -9546,6 +9546,36 @@ export const migrations: Migration[] = [
       console.log(`[Migration 190] held content cards given their logged reason: ${held.changes}`);
     },
   },
+  {
+    id: '191',
+    name: 'sop_embeddings_content_sha',
+    up: (db) => {
+      // DEC8 WS14-b (order row E5): a vector is only true for the text it was
+      // made from. 426 procedures on the operator Mac were edited on Dec 7-8
+      // after their vectors were made (Nov 13) and nothing recorded whether
+      // the embedded text had changed.
+      //
+      // `content_sha` is the sha256 of buildSOPEmbedText(sop) at the moment the
+      // vector was written. It is ADDITIVE and nullable: an existing row starts
+      // empty, which `--check-stale` reports as unknown, never as clean, and
+      // the first run after this migration fills it for every row whose
+      // procedure was NOT updated after the vector was made (those are the rows
+      // we can prove are still true) and re-embeds only the rest.
+      //
+      // `embedded_at` is never touched by this migration, and no row is deleted.
+      const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.length === 0) {
+        console.log('[Migration 191] sop_embeddings absent (migration 057 not run) — nothing to add');
+        return;
+      }
+      if (cols.includes('content_sha')) {
+        console.log('[Migration 191] sop_embeddings.content_sha already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE sop_embeddings ADD COLUMN content_sha TEXT');
+      console.log('[Migration 191] sop_embeddings.content_sha added (empty = unknown, never clean)');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
