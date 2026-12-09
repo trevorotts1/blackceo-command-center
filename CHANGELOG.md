@@ -10,6 +10,12 @@
 
 - Merge pull request #966 from trevorotts1/batch/blackceo-command-center/20261209-063949-n1
 
+## [Unreleased] - 2026-12-09 - DEC8 ROW-D4 (WS13-a, Command Center side)
+
+- presentation_job/ re-synced from Onboarding main 106dfcebb (pin was 5263f7967, 2026-11-16): 19 files moved, the persona selector now matches Onboarding and 999 byte for byte.
+- New `scripts/check-presentation-engine-pin-parity.py`: fails when the copy differs from its manifest, when the 999 copy differs from Onboarding main, or when the manifest's pin is stale against Onboarding main.
+- New `.github/workflows/presentation-engine-pin-parity.yml`: the checker's tests on every event, the cross-repo verdict on main, daily, and on a PR labelled `cross-repo-verdict`.
+
 ## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
 
 - WS18: an unconverted box never shows the one-time naming line; a converted one shows it once.

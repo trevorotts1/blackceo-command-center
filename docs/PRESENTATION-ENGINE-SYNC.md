@@ -59,3 +59,28 @@ excluding the manifest itself. The runtime census in `presentation_job/` still
 counts the manifest as one extra top-level `.json`, so a runtime-reported digest
 differs from canonical's by exactly that file until the canonical side adopts the
 same exclusion. Recorded in the generator docstring, not hidden.
+
+## Stale-pin gate (DEC8 WS13-a, row D4)
+
+`verify` compares the copy against its own manifest — and nothing compares the
+manifest's pin against canonical main. That is how this repo's copy sat at the
+2026-11-16 pin while Onboarding main moved 19 files, including
+`persona_service/resources/scripts/persona-selector-v2.py`.
+
+`scripts/check-presentation-engine-pin-parity.py` closes that gap. It checks,
+read-only and with no network:
+
+1. every file the manifest lists against the bytes the copy holds;
+2. the 999 copy against Onboarding main (999 vendors from main, not from this
+   repo's pin);
+3. the manifest's pin against Onboarding main, file by file, naming both blobs.
+
+Exit `0` pass / `1` any problem / `2` a manifest that cannot be read (a gate
+that has not run, never a pass). It runs in
+`.github/workflows/presentation-engine-pin-parity.yml` — its own tests on every
+event, the cross-repo verdict on `main`, daily, and on a PR labelled
+`cross-repo-verdict`.
+
+The fix for a red run is to re-run `sync` from current Onboarding main, never to
+hand-edit the copy.
+
