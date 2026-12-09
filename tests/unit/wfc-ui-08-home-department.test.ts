@@ -30,9 +30,18 @@ test('homeDepartmentLabel never invents a home department', () => {
   assert.equal(homeDepartmentLabel('made-up-thing'), 'Custom');
 });
 
+test('WS6 — a post-move home department id labels itself', () => {
+  assert.equal(homeDepartmentLabel('marketing-growth'), 'Marketing & Growth');
+  assert.equal(homeDepartmentLabel('finance-legal'), 'Finance & Legal');
+  assert.equal(homeDepartmentLabel('general'), 'General');
+  assert.equal(homeDepartmentLabel('custom'), 'Custom');
+});
+
 test('the page renders a labelled Home department line', () => {
   assert.match(pageSrc, /Home department:/);
-  assert.match(pageSrc, /\{homeDepartmentLabel\(sop\.department\)\}/);
+  // WS6: after the move the home lives in home_department; the pre-move
+  // `department` is the fallback for a row the migration has not reached.
+  assert.match(pageSrc, /\{homeDepartmentLabel\(sop\.home_department \?\? sop\.department\)\}/);
 });
 
 test('the SOP key and link are unchanged', () => {

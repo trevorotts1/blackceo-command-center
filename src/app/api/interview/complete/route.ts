@@ -52,6 +52,7 @@ import {
   type InterviewGateSnapshot,
 } from '@/lib/interview/seam';
 import { kickWorkforceBuild } from '@/lib/jobs/workforce-build-kick';
+import { INTERVIEW_FINISH_LINES } from '@/lib/interview/browser-recovery';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -83,9 +84,16 @@ const requestSchema = z
 /** What the client redirects into on a passing QC (already exists, Wave 3 #9). */
 const BUILD_REDIRECT = '/onboarding/building';
 
-/** The one completion message, shown for pass and needs-review alike. */
-const DONE_MESSAGE =
-  'You are done. Your company is being built now. This usually takes 30 to 45 minutes. We will message you when it is ready.';
+/**
+ * The one completion message, shown for pass and needs-review alike.
+ *
+ * WS22-b (DEC8, status row K2): the screen was made honest by UX-A, but this
+ * server message still promised "30 to 45 minutes. We will message you" — a
+ * promise a blocked finalization may never keep. It now carries the SAME three
+ * finish lines the review screen shows (INTERVIEW_FINISH_LINES), read from the
+ * one place they are defined, so the screen and the response can never drift.
+ */
+const DONE_MESSAGE = INTERVIEW_FINISH_LINES.join(' ');
 
 /* -------------------------------------------------------------------------- */
 /* pre-flight                                                                  */

@@ -64,6 +64,9 @@ export async function GET(request: NextRequest) {
     const scope = boardWhereClause(activeCompanyId, { includeArchived });
 
     if (includeStats) {
+      // WS22-d: does this database carry the roster marker yet (migration 189)?
+      const hasAgentIsActive = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[])
+        .some((c) => c.name === 'is_active');
       // Get workspaces + dept-head agent details in one query so the dashboard
       // can render the head's avatar/name without a per-row N+1 lookup.
       const workspaces = db.prepare(`
@@ -103,9 +106,10 @@ export async function GET(request: NextRequest) {
           counts.total += tc.count;
         });
 
-        // Get agent count
+        // Get agent count. WS22-d: count only rows the roster gives us
+        // (is_active = 1, migration 189); a pre-189 database has no such column.
         const agentCount = db.prepare(
-          'SELECT COUNT(*) as count FROM agents WHERE workspace_id = ?'
+          `SELECT COUNT(*) as count FROM agents WHERE workspace_id = ?${hasAgentIsActive ? ' AND is_active = 1' : ''}`,
         ).get(workspace.id) as { count: number };
 
         return {

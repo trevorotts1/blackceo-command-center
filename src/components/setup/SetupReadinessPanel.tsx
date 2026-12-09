@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, HelpCircle, RefreshCw, XCircle } from 'lucide-react';
+import { plainError } from '@/lib/plain-error';
 
 import type {
   OwnerAction,
@@ -213,13 +214,13 @@ export default function SetupReadinessPanel() {
       const res = await fetch('/api/setup/readiness', { cache: 'no-store' });
       const body = (await res.json()) as SetupReadiness & { error?: string; detail?: string };
       if (!res.ok) {
-        setError(body.error ? `${body.error}: ${body.detail ?? ''}`.trim() : `http_${res.status}`);
+        setError(plainError(body, 'SETUP-READ'));
         return;
       }
       setError(null);
       setReadiness(body);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'request_failed');
+      setError(plainError(err, 'SETUP-READ'));
     }
   }, []);
 

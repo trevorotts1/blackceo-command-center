@@ -2,12 +2,14 @@
  * E7 — one "waiting on you" list.
  *
  * Seeds one row of each source (a pending approval, an open question, a
- * campaign awaiting approval, a parked social post, a blocked launch stage),
- * then proves:
- *   - the read API (/api/attention) returns exactly five rows, one per source;
- *   - the header badge's count is that same five;
+ * campaign awaiting approval, a parked social post, a blocked launch stage,
+ * one owner-blocked card), then proves:
+ *   - the read API (/api/attention) returns exactly six rows, one per source;
+ *   - the header badge's count is that same six;
  *   - every row's four-part text passes E1's plain-message checker;
- *   - answering the approval removes it from the list, leaving four.
+ *   - answering the approval removes it from the list, leaving five;
+ *   - the owner-blocked card rides as its own source with the fan-out's own
+ *     T-code, and unblocking the card clears it.
  *
  * Runs against a throwaway DB. `_isolated-db` MUST stay the first import.
  */
@@ -64,7 +66,7 @@ test('an empty board yields an empty list and an empty page', async () => {
   assert.deepEqual(list.items, []);
 });
 
-test('seed one of each source: route returns five rows, the badge count is five', async () => {
+test('seed one of each source: route returns six rows, the badge count is six', async () => {
   const now = new Date();
   const nowIso = now.toISOString();
   const later = new Date(now.getTime() + 7 * 24 * 3600 * 1000).toISOString();
@@ -115,15 +117,22 @@ test('seed one of each source: route returns five rows, the badge count is five'
     [nowIso, nowIso],
   );
 
+  // 6. owner-blocked card with NO open question (the fan-out's own population)
+  run(
+    `INSERT INTO tasks (id, title, status, priority, workspace_id, created_at, updated_at, block_audience, block_reason, block_needs)
+     VALUES ('task-attention-b1', 'Owner blocked card', 'blocked', 'medium', 'ws-attention', ?, ?, 'OWNER', 'Needs your yes', 'Approve the budget')`,
+    [nowIso, nowIso],
+  );
+
   const res = await routeGet();
   assert.equal(res.status, 200);
   const body = (await res.json()) as AttentionMod extends never ? never : {
     count: number;
     items: Array<{ key: string; source: string; code: string; title: string; text: string; plain_ok: boolean; actions: unknown[]; link: string }>;
   };
-  assert.equal(body.count, 5, 'the route returns five rows, one per source');
+  assert.equal(body.count, 6, 'the route returns six rows, one per source');
   const sources = body.items.map((i) => i.source).sort();
-  assert.deepEqual(sources, ['approval', 'campaign', 'launch', 'question', 'social']);
+  assert.deepEqual(sources, ['approval', 'blocked', 'campaign', 'launch', 'question', 'social']);
   for (const item of body.items) {
     assert.ok(item.key, 'every row has a key');
     assert.ok(item.code, 'every row carries a code');
@@ -139,7 +148,7 @@ test('seed one of each source: route returns five rows, the badge count is five'
 
 test('the header badge counts the same list', async () => {
   const list = listAttention({ tenantId: TENANT, companyId: COMPANY, sharedHost: false });
-  assert.equal(list.count, 5);
+  assert.equal(list.count, 6);
 });
 
 test('answering the approval removes it from the list', async () => {
@@ -153,8 +162,30 @@ test('answering the approval removes it from the list', async () => {
   assert.equal(res.status, 200, JSON.stringify(res.payload));
 
   const body = (await (await routeGet()).json()) as { count: number; items: Array<{ source: string }> };
-  assert.equal(body.count, 4);
+  assert.equal(body.count, 5);
   assert.ok(!body.items.some((i) => i.source === 'approval'));
+});
+
+test('an owner-blocked card is listed once, with the fan-out code, and clears when unblocked', async () => {
+  const list = listAttention({ tenantId: TENANT, companyId: COMPANY, sharedHost: false });
+  const rows = list.items.filter((i) => i.source === 'blocked');
+  assert.equal(rows.length, 1, 'the owner-blocked card is its own row');
+  assert.equal(rows[0].key, 'blocked:task-attention-b1');
+  assert.equal(rows[0].code, 'T-TASK-A', 'same T-<id> code the fan-out uses (first six characters)');
+  assert.equal(rows[0].plain_ok, true, rows[0].text);
+
+  // Unblocking the card removes it: the query reads status, not a copy.
+  run(`UPDATE tasks SET status = 'backlog', block_audience = NULL WHERE id = 'task-attention-b1'`);
+  const after = listAttention({ tenantId: TENANT, companyId: COMPANY, sharedHost: false });
+  assert.equal(after.count, 4);
+  assert.ok(!after.items.some((i) => i.source === 'blocked'));
+});
+
+test('a blocked card that also asks a question is listed once, as a question', () => {
+  // task-attention-q is blocked OWNER and has an open question: source 2 owns it.
+  const list = listAttention({ tenantId: TENANT, companyId: COMPANY, sharedHost: false });
+  assert.equal(list.items.filter((i) => i.source === 'question').length, 1);
+  assert.ok(!list.items.some((i) => i.source === 'blocked'));
 });
 
 test('reading the list never writes: no reminder counter or push stamp moves', async () => {

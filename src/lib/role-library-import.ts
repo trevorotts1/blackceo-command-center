@@ -48,6 +48,7 @@ import {
 } from './fs/safe-fs';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import type { SOPStep } from '@/lib/sops';
+import { sopDepartmentFields } from '@/lib/sop-departments';
 
 export const ROLE_LIBRARY_SOURCE = 'role-library';
 
@@ -445,21 +446,31 @@ function upsertRoleSOP(parsed: ParsedRoleSOP): ImportedSOPSummary {
         reason: `slug owned by a non-role-library SOP (source=${existing.source ?? 'null'}); not overwriting`,
       };
     }
+    // WS6: `department` (the home) is derived from the on-disk specialty folder
+    // by the one helper, so the import can never re-introduce a double spelling.
+    // The import key (roleLibrarySlug, `role-library:<dept>/<role>`) keeps the
+    // ON-DISK specialty, unchanged: a changed key would strand every task that
+    // points at the old procedure.
+    const dept = sopDepartmentFields(parsed.department);
     run(
       `UPDATE sops
          SET name = ?, description = ?, department = ?, role = ?, source = ?,
              task_keywords = ?, steps = ?, version = version + 1, updated_at = ?,
-             deleted_at = NULL
+             deleted_at = NULL,
+             department_original = ?, specialty = ?, home_department = ?
        WHERE id = ?`,
       [
         parsed.name,
         parsed.description,
-        parsed.department,
+        dept.department,
         parsed.role,
         ROLE_LIBRARY_SOURCE,
         parsed.task_keywords,
         JSON.stringify(parsed.steps),
         now,
+        dept.department_original,
+        dept.specialty,
+        dept.home_department,
         existing.id,
       ]
     );
@@ -472,22 +483,27 @@ function upsertRoleSOP(parsed: ParsedRoleSOP): ImportedSOPSummary {
     };
   }
 
+  const insertDept = sopDepartmentFields(parsed.department);
   run(
     `INSERT INTO sops
-       (id, name, slug, description, version, department, role, source, task_keywords, steps, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, name, slug, description, version, department, role, source, task_keywords, steps, created_at, updated_at,
+        department_original, specialty, home_department)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       uuidv4(),
       parsed.name,
       parsed.slug,
       parsed.description,
-      parsed.department,
+      insertDept.department,
       parsed.role,
       ROLE_LIBRARY_SOURCE,
       parsed.task_keywords,
       JSON.stringify(parsed.steps),
       now,
       now,
+      insertDept.department_original,
+      insertDept.specialty,
+      insertDept.home_department,
     ]
   );
   return {

@@ -60,6 +60,27 @@ function rosterNames(): Map<string, string> {
   return names;
 }
 
+/**
+ * WS5 — the ROSTER's agent count: the number of agents the box is actually
+ * configured with (`openclaw.json` `agents.entries` / `agents.list`, the same
+ * registry `rosterNames` reads for head names). NOT `COUNT(*) FROM agents`:
+ * that table also holds the specialty rows a consolidated box folds away (414
+ * on the operator Mac against a 15-agent roster — the "288 agents for a
+ * 36-agent workforce" defect class in cc-agent-count-dedupe-scope.test.ts).
+ * null when the registry cannot be read: an honest gap, never a wrong number.
+ */
+function rosterAgentCount(): number | null {
+  try {
+    const configPath = path.join(resolveOpenClawRuntimeRoot(), 'openclaw.json');
+    if (statSync(configPath).size > 1024 * 1024) return null;
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const count = runtimeRegistryEntries(config).length;
+    return Number.isSafeInteger(count) && count > 0 ? count : null;
+  } catch {
+    return null;
+  }
+}
+
 /** "Head Of <label>" — the fallback Trevor wrote (capital O, conflict 24). */
 function headOfFallback(ws: { name: string; department: string }): string {
   const label = DEPARTMENTS.find((d) => d.id === ws.department)?.label;
@@ -99,6 +120,7 @@ export async function GET() {
     // resolve to, falling back to "Head Of <label>". A workspace with no
     // department group (a client-created team) keeps today's exact line.
     const names = rosterNames();
+    const rosterCount = rosterAgentCount();
     const departments: DepartmentEntry[] = workspaces.map((ws) => {
       const department = screenDepartmentOf(canonicalDeptSlug(ws.slug || ws.id));
       const headRuntimeId = departmentHeadRuntimeId(ws.department_group);
@@ -114,7 +136,12 @@ export async function GET() {
       };
     });
 
-    return NextResponse.json({ success: true, departments, groups: departmentGroups(workspaces) });
+    return NextResponse.json({
+      success: true,
+      departments,
+      groups: departmentGroups(workspaces),
+      roster_agent_count: rosterCount,
+    });
   } catch (err) {
     if (err instanceof BoardScopeError) {
       console.error('[GET /api/departments] refusing to render an empty department list:', err.message);

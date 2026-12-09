@@ -122,8 +122,11 @@ test('3 — no starter SOP is keyed to a deprecated department or a legacy alias
 // ── 4. Fresh-DB auto-seed yields the canonical set, no residue ───────────────
 test('4 — a fresh DB auto-seeds the 17 canonical starter slugs, zero test/deprecated residue', () => {
   const db = getDb();
+  // WS6: after migration 188 `department` carries the HOME ('marketing-growth'),
+  // and the craft identity this test has always asserted on lives in
+  // `specialty`. COALESCE keeps a pre-move row readable by the same assertion.
   const active = db
-    .prepare('SELECT slug, department FROM sops WHERE deleted_at IS NULL')
+    .prepare('SELECT slug, COALESCE(specialty, department) AS department FROM sops WHERE deleted_at IS NULL')
     .all() as { slug: string; department: string }[];
 
   const seededSlugs = new Set(active.map((r) => r.slug));
@@ -238,7 +241,10 @@ test('8 — rekeyAndPurgeGhostSops is idempotent (second run does nothing)', () 
 // ── 9. End state: full active library is canonical + residue-free ────────────
 test('9 — post-migration active SOP set is fully canonical with no test/deprecated rows', () => {
   const db = getDb();
-  const active = db.prepare('SELECT slug, department FROM sops WHERE deleted_at IS NULL').all() as {
+  // WS6: the craft identity moved from `department` to `specialty`.
+  const active = db
+    .prepare('SELECT slug, COALESCE(specialty, department) AS department FROM sops WHERE deleted_at IS NULL')
+    .all() as {
     slug: string;
     department: string;
   }[];

@@ -22,7 +22,13 @@ import { useCompanyBrand } from '@/hooks/useCompanyBrand';
 import { HealthIndicator } from '@/components/HealthIndicator';
 import { Breadcrumb } from '@/components/Breadcrumb';
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
-import { groupWorkspacesByDepartment, type Workspace } from './_lib';
+import {
+  groupWorkspacesByHeading,
+  groupWorkspacesByDepartment,
+  headingHead,
+  rosterAgentCount,
+  type Workspace,
+} from './_lib';
 
 const gradients = [
   'from-indigo-500 to-purple-600',
@@ -41,6 +47,7 @@ function DepartmentPickerInner() {
   const brand = useCompanyBrand();
   const companyFilter = searchParams.get('company');
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [rosterCount, setRosterCount] = useState<number | null>(null);
   const [companyName, setCompanyName] = useState('');
   const [companyLoaded, setCompanyLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -85,6 +92,15 @@ function DepartmentPickerInner() {
         setWorkspaces(allWorkspaces);
         const name = companyData?.name || companyData?.company?.name || '';
         setCompanyName(name);
+        // WS5: the roster's own agent count (declared by /api/departments —
+        // never a raw agents-table count).
+        try {
+          const deptRes = await fetch('/api/departments', { cache: 'no-store' });
+          const deptBody = deptRes.ok ? await deptRes.json() : null;
+          setRosterCount(rosterAgentCount(deptBody));
+        } catch {
+          // Non-fatal: no count is better than a wrong one.
+        }
       } catch (err) {
         console.error('Failed to fetch workspaces:', err);
       } finally {
@@ -146,6 +162,8 @@ function DepartmentPickerInner() {
   const cardBackground = hasBrand
     ? { background: `linear-gradient(135deg, ${brand.primaryLight}, ${brand.secondaryLight})` }
     : null;
+  // WS5: the twelve headings (ten, General, Your custom teams), always all of them.
+  const byHeading = groupWorkspacesByHeading(workspaces);
 
   return (
     <div className="min-h-screen bg-bcc-bg flex flex-col">
@@ -225,14 +243,27 @@ function DepartmentPickerInner() {
             </div>
           ) : (
             <div className="space-y-10">
-              {groupWorkspacesByDepartment(workspaces).map((group) => (
-                <section key={group.id} aria-label={group.label}>
-                  <div className="flex items-baseline gap-3 mb-4">
+              {byHeading.groups.map((group) => (
+                <section key={group.id} aria-label={group.label} data-testid={`heading-${group.id}`}>
+                  <div className="flex items-baseline gap-3 mb-1">
                     <h3 className="text-xl font-bold text-gray-900">{group.label}</h3>
                     <span className="text-xs font-medium uppercase tracking-wider text-gray-400">
                       {group.workspaces.length} {group.workspaces.length === 1 ? 'team' : 'teams'}
                     </span>
                   </div>
+                  <div
+                    data-testid={`heading-head-${group.id}`}
+                    className="mb-4 text-sm text-gray-500"
+                  >
+                    {headingHead(group.id, group.label, group.workspaces)}
+                  </div>
+                  {group.workspaces.length === 0 && group.id === 'custom' && byHeading.emptyGroupIds.length > 0 && (
+                    <div className="mb-4 text-xs text-gray-400" data-testid="empty-group-report">
+                      {byHeading.emptyGroupIds.length} team
+                      {byHeading.emptyGroupIds.length === 1 ? '' : 's'} with no department group are listed
+                      under Your custom teams.
+                    </div>
+                  )}
                   <DragDropContext onDragEnd={onDragEnd}>
                     <Droppable droppableId={`dept-${group.id}`}>
                       {(provided) => (
@@ -334,6 +365,12 @@ function DepartmentPickerInner() {
             <div className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-gray-200 rounded-full text-gray-500 text-sm">
               <Activity className="w-4 h-4 text-indigo-500" />
               <span>{workspaces.length} teams</span>
+              {rosterCount !== null && (
+                <>
+                  <span className="w-1 h-1 bg-gray-300 rounded-full" />
+                  <span data-testid="dept-roster-count">{rosterCount} agents in the roster</span>
+                </>
+              )}
               <span className="w-1 h-1 bg-gray-300 rounded-full" />
               <HealthIndicator viewerRole="client" />
             </div>

@@ -694,6 +694,9 @@ CREATE TABLE IF NOT EXISTS sops (
   description TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   department TEXT,
+  department_original TEXT,
+  specialty TEXT,
+  home_department TEXT,
   task_keywords TEXT,
   steps TEXT NOT NULL,
   success_criteria TEXT,
@@ -702,6 +705,13 @@ CREATE TABLE IF NOT EXISTS sops (
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
+-- WS6 (migration 188): department_original / specialty / home_department are
+-- declared here so a FRESH database has the post-move shape from its first
+-- statement. On an existing database this whole CREATE is a no-op and migration
+-- 188 adds the three columns itself. Their INDEXES live ONLY in migration 188 —
+-- never here — because a CREATE INDEX on a column a pre-existing legacy table
+-- lacks would throw inside db.exec(schema) and deadlock the boot (the same trap
+-- migration 050 documents for role/source below).
 -- NOTE: the role + source columns and their indexes (idx_sops_role,
 -- idx_sops_source) are intentionally NOT declared in this base CREATE TABLE.
 -- They are added by migration 050 (add_sops_role_and_source) for BOTH fresh and

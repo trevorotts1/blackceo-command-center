@@ -33,6 +33,7 @@
 
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import { sopDepartmentFields } from './sop-departments';
 
 export interface SeedSOPStep {
   name: string;
@@ -377,8 +378,8 @@ export function seedStarterSOPs(db: Database.Database): SeedResult {
 
   const findStmt = db.prepare('SELECT id FROM sops WHERE slug = ?');
   const insertStmt = db.prepare(
-    `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, success_criteria, persona_hints, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, success_criteria, persona_hints, created_at, updated_at, department_original, specialty, home_department)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
   for (const sop of STARTER_SOPS) {
@@ -387,18 +388,25 @@ export function seedStarterSOPs(db: Database.Database): SeedResult {
       skipped++;
       continue;
     }
+    // WS6: one helper resolves the four department columns so a starter row
+    // writes the same shape after the move as the migration gives its rows —
+    // `department` is the HOME, `specialty` is the craft.
+    const dept = sopDepartmentFields(sop.department);
     insertStmt.run(
       randomUUID(),
       sop.name,
       sop.slug,
       sop.description,
-      sop.department,
+      dept.department,
       sop.task_keywords,
       JSON.stringify(sop.steps),
       sop.success_criteria,
       JSON.stringify(sop.persona_hints),
       now,
-      now
+      now,
+      dept.department_original,
+      dept.specialty,
+      dept.home_department
     );
     inserted++;
   }
