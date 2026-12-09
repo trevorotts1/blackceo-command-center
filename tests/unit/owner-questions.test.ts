@@ -177,9 +177,10 @@ test('[push] message text, claim-then-send: a second push never sends again', ()
   assert.deepEqual(first, { status: 'pushed', delivery: 'telegram' });
   assert.equal(oq.pushOwnerQuestion(q.id, { send, now: NOON }).status, 'already_pushed');
   assert.equal(sent.length, 1);
+  // WS15 item 5: the message ENDS with the exact reply; the ref rides above it.
   assert.equal(
     sent[0],
-    `Who is this for?\n\nMy recommendation: your email list, because this is a sale.\n\nReply YES to go with my recommendation, or tell me what you want instead. (ref ${q.short_code})`,
+    `Who is this for?\n\nMy recommendation: your email list, because this is a sale.\n\n(ref ${q.short_code})\n\nBest next step: Reply YES to go with my recommendation.`,
   );
   const row = oq.getOwnerQuestion(q.id)!;
   assert.ok(row.pushed_at && row.push_delivery === 'telegram');

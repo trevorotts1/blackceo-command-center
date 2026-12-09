@@ -129,13 +129,15 @@ test('[E3] one seeded case per source kind: each sends exactly one four-part mes
   assert.equal(approvalSends[0].channel, 'owner_chat');
   assert.equal(approvalSends[0].address, OWNER_CHAT);
 
-  // Every message is the four-part shape and ends with the code.
+  // Every message is the four-part shape; the code rides above the last line,
+  // which is always the reply the client can give (WS15 item 5).
   for (const m of sent) {
     assert.match(m.message, /^What happened: /);
     assert.match(m.message, /\n\nWhy it matters: /);
     assert.match(m.message, /\n\nBest next step: /);
     assert.match(m.message, /\n\nOther choices: /);
-    assert.match(m.message, /\n\n\(ref [^)]+\)$/);
+    assert.match(m.message, /\n\n\(ref [^)]+\)\n\n/);
+    assert.match(m.message, /Reply YES here to go ahead/);
   }
   assert.equal(result.sent, sent.length);
   assert.equal(result.failed, 0);

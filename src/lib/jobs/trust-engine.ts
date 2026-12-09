@@ -1522,7 +1522,8 @@ export interface FanoutItem {
   already_sent_address?: string | null;
 }
 
-/** The four-part text, in order, ending with the code every channel carries. */
+/** The four-part text, in order, the code above the last line, so every message
+ *  ENDS with something the client can do (PLAIN_STOP_MESSAGE_V1's last-line rule). */
 export function composeFanoutMessage(item: FanoutItem): string {
   return [
     `What happened: ${item.what_happened}`,
@@ -1530,6 +1531,7 @@ export function composeFanoutMessage(item: FanoutItem): string {
     `Best next step: ${item.best_next_step}`,
     `Other choices: ${item.other_choices}`,
     `(ref ${item.code})`,
+    'Reply YES here to go ahead, or reply with what you want instead.',
   ].join('\n\n');
 }
 
@@ -1611,6 +1613,54 @@ function tenantFanoutTargets(): FanoutChannel[] {
 }
 
 export interface FanoutResult { items: number; sent: number; duplicate: number; failed: number }
+
+/**
+ * WS15 item 4 (one record, cleared everywhere): an item answered in ONE address
+ * clears the shared record and sends ONE short "handled" line to every OTHER
+ * address that had it -- never back to the address that answered. The line is
+ * plain, says nothing is needed, and carries the item's code.
+ *
+ * The other addresses are re-derived from the same resolvers the fan-out used
+ * (never guessed, never a stored hash). Returns how many lines went out.
+ * Never throws.
+ */
+export function announceHandledElsewhere(
+  itemId: string,
+  code: string,
+  taskId: string | null,
+  answeredAddress: string | null,
+  opts: { send?: (target: FanoutChannel, message: string) => boolean } = {},
+): number {
+  const dispatch = opts.send ?? sendFanout;
+  // The shared record clears first: the item is gone from every list at once.
+  try {
+    run(`DELETE FROM events WHERE type = ? AND json_extract(metadata, '$.item_id') = ?`,
+      [FANOUT_SENT_EVENT_TYPE, itemId]);
+  } catch { /* best-effort: the stores decide liveness on the next read */ }
+  let targets: FanoutChannel[] = [];
+  if (!taskId) {
+    targets = tenantFanoutTargets();
+  } else {
+    try {
+      const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
+        'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [taskId],
+      );
+      if (task) targets = resolveFanoutChannels(task);
+    } catch { targets = []; }
+  }
+  const line = `This one is handled: ${code}. Nothing for you to do.`;
+  let sent = 0;
+  for (const t of targets) {
+    if (answeredAddress && t.address === answeredAddress) continue;
+    try { if (dispatch(t, line)) sent++; } catch { /* best-effort */ }
+  }
+  return sent;
+}
+
+/** The registered owner chat, or "" when none resolves. Never throws. */
+export function ownerAddress(): string {
+  try { return resolveOwnerChatId() ?? ''; } catch { return ''; }
+}
 
 /**
  * Send every open item's four-part message once to every channel its client has.
