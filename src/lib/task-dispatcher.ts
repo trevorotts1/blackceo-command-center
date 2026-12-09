@@ -172,6 +172,36 @@ const DISPATCH_BACKOFF_MAX_SECONDS = Math.max(
   parseInt(process.env.DISPATCH_BACKOFF_MAX_SECONDS || '3600', 10),
 );
 
+// ── DEC8 ROW F4 / WS16-a: a gateway_down stop must not be forever ──────────
+// At the retry cap a `gateway_down` card was blocked with
+// `next_dispatch_eligible_at = NULL` and nothing ever re-armed it: 49 cards sat
+// blocked on the operator Mac (oldest since October 6), 15 stopped at 11:24 AM
+// and nobody was told. A gateway is an infrastructural condition that heals by
+// itself, so the fix is:
+//   • at the cap, a `gateway_down` stop puts `next_dispatch_eligible_at` five
+//     minutes ahead instead of NULL — the card stays in the dispatch lane and
+//     the advancers re-claim it when the gateway comes back;
+//   • after GATEWAY_DOWN_CAP_CYCLES cap cycles (~15 minutes of retries at the
+//     fixed window) the card becomes an ordinary "our side" stop: blocked, no
+//     pending retry, and exactly ONE Try again / Tell support notice per stop
+//     (the stopCardPermanently chokepoint dedupes on blocked_notice_sent_at).
+// Every other failure class keeps the old behaviour — NULL, block, notify.
+export const GATEWAY_DOWN_CAP_CYCLES = Math.max(
+  1,
+  parseInt(process.env.GATEWAY_DOWN_CAP_CYCLES || '3', 10),
+);
+export const GATEWAY_DOWN_RETRY_SECONDS = Math.max(
+  60,
+  parseInt(process.env.GATEWAY_DOWN_RETRY_SECONDS || '300', 10),
+);
+
+/** How many retry cycles one dispatch cap represents: every `attemptCap`
+ *  attempts is one cap cycle, so the first cap is cycle 1. */
+export function gatewayDownCapCycle(attempts: number, attemptCap: number): number {
+  const cap = Math.max(1, attemptCap);
+  return Math.max(1, Math.ceil(attempts / cap));
+}
+
 // TRIAD-PARK: a Triad-incomplete card is a DIFFERENT failure class from a
 // gateway outage. A gateway heals itself; a missing SOP/persona/description
 // never does — only a human grooming the card can clear it. So it gets its own,
@@ -311,13 +341,32 @@ export function recordDispatchFailure(
     const nextEligible = new Date(Date.now() + backoffSeconds * 1000).toISOString();
 
     if (opts.hardBlock || (!opts.holdNotBlock && attempts >= attemptCap)) {
+      // DEC8 ROW F4 / WS16-a: a `gateway_down` stop at the cap is NOT an
+      // end-state. Up to GATEWAY_DOWN_CAP_CYCLES the card keeps a real next-try
+      // time instead of NULL, so the advancers re-claim it when the gateway is
+      // back; only after the last cycle does it become an ordinary "our side"
+      // stop with one notice. Every other class (and a hardBlock) blocks
+      // exactly as before.
+      const gatewayRetryAtCap =
+        opts.reason === 'gateway_down' &&
+        !opts.hardBlock &&
+        !opts.holdNotBlock &&
+        gatewayDownCapCycle(attempts, attemptCap) <= GATEWAY_DOWN_CAP_CYCLES;
+      const retryAt = gatewayRetryAtCap
+        ? new Date(Date.now() + GATEWAY_DOWN_RETRY_SECONDS * 1000).toISOString()
+        : null;
+
       // Cap reached OR a non-transient hard-block class → BLOCK (visible on the
       // board + reported) immediately. No re-loop, no silent retry ladder.
       const blockNote = opts.hardBlock
         ? `[dispatch-blocked] ${opts.reason} — non-transient failure, blocked + reported on ` +
           `attempt ${attempts} (not retried). ${opts.needs}`
-        : `[dispatch-blocked] ${opts.reason} after ${attempts} failed advance attempt(s) ` +
-          `(cap ${attemptCap}). ${opts.needs}`;
+        : gatewayRetryAtCap
+          ? `[dispatch-deferred] ${opts.reason} after ${attempts} failed advance attempt(s) ` +
+            `(cap ${attemptCap}, cycle ${gatewayDownCapCycle(attempts, attemptCap)}/${GATEWAY_DOWN_CAP_CYCLES}) — ` +
+            `next try ${retryAt}. ${opts.needs}`
+          : `[dispatch-blocked] ${opts.reason} after ${attempts} failed advance attempt(s) ` +
+            `(cap ${attemptCap}). ${opts.needs}`;
       // MR-06 BLOCKED-ASK FIX: when a dispatch path blocks a task, also populate
       // blocked_on_human and ask so the blocked card is ANSWERABLE — the named
       // human knows who they are and WHAT they must do. Without `ask`, a blocked
@@ -327,6 +376,33 @@ export function recordDispatchFailure(
       // ask is capped at 500 to match UpdateTaskSchema.ask's max length.
       const dispatchBlockedOnHuman = opts.audience === 'SYSTEM' ? 'operator' : 'owner';
       const dispatchAsk = opts.needs.slice(0, 500);
+
+      if (gatewayRetryAtCap) {
+        // The retry cycle: stay in the dispatch lane with a real next-try time.
+        // No block, no notice — the card has a scheduled retry and the link is
+        // expected to heal. The counter is the cap arithmetic; it is NOT reset
+        // (a retry cycle is not a fresh budget — it is the SAME budget with its
+        // next attempt scheduled further out).
+        run(
+          `UPDATE tasks SET dispatch_attempts = ?, last_dispatch_attempt_at = ?, next_dispatch_eligible_at = ? WHERE id = ?`,
+          [attempts, now, retryAt, taskId],
+        );
+        run(
+          `INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            uuidv4(), 'task_dispatch_deferred', agentId, taskId,
+            `[${opts.context}] advance attempt ${attempts}/${attemptCap} failed (${opts.reason}); ` +
+              `retry cycle ${gatewayDownCapCycle(attempts, attemptCap)}/${GATEWAY_DOWN_CAP_CYCLES}, next try ${retryAt}`,
+            now,
+          ],
+        );
+        console.warn(
+          `[${opts.context}] recordDispatchFailure: task ${taskId} attempt ${attempts}/${attemptCap} ` +
+            `(${opts.reason}) — retry cycle ${gatewayDownCapCycle(attempts, attemptCap)}/${GATEWAY_DOWN_CAP_CYCLES}, next try ${retryAt}`,
+        );
+        return;
+      }
+
       // U99-RAW-STATUS-WRITER: compound single-row UPDATE (the full dispatch-
       // accounting + block_* metadata must land atomically with the status
       // flip); audited immediately below via recordStatusEvent (DISP-10),

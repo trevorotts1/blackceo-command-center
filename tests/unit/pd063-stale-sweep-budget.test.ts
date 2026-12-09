@@ -665,6 +665,14 @@ test('(d) SOURCE SCAN: exactly the sanctioned writers zero dispatch_attempts —
       'scripts/remediate/unfreeze-sovereignty-blocks.ts',
       'operator-invoked, --apply-gated, dry-run-by-default P1-01 rollout remediation',
     ],
+    [
+      'src/lib/jobs/gateway-down-release.ts',
+      'DEC8 ROW F4 / WS16-a: the infrastructure-recovery authority — releases a blocked ' +
+        'gateway_down card only after a proven-healthy window, bounded to ' +
+        'GATEWAY_DOWN_CAP_CYCLES releases per card by a durable event count, and never for any ' +
+        'other reason class. Without the reset the released card would be invisible to every ' +
+        'advancer (the same drag-back trap, reached from the other side).',
+    ],
   ]);
 
   const hits = scanZeroingWrites();

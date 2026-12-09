@@ -42,6 +42,7 @@ import {
 import { runGeneralTaskRecurrenceDetection } from './general-task-recurrence';
 import { runQCReviewSweep } from './qc-review-sweep';
 import { runStaleTaskSweep, STALE_TASK_SWEEP_CRON } from './stale-task-sweep';
+import { releaseGatewayDownBlockedCards } from './gateway-down-release';
 import { runStuckInProgressSweep, STUCK_IN_PROGRESS_SWEEP_CRON } from './stuck-in-progress-sweep';
 import { runInterviewNudgeSweep, INTERVIEW_NUDGE_SWEEP_CRON } from './interview-nudge-sweep';
 import { runBacklogRedispatchSweep } from './backlog-redispatch-sweep';
@@ -777,6 +778,30 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
         console.log(
           `[cron] persona-backfill: scanned ${result.scanned} naked task(s), ` +
             `pinned ${result.pinned}, left ${result.leftPersonaless} personaless (mechanical)`,
+        );
+      }
+      return result;
+    },
+  },
+
+  // gateway-down-release: every 5 minutes (DEC8 ROW F4 / WS16-a). Cards blocked
+  // for `gateway_down` are released back to their queue once the gateway has
+  // stayed healthy for GATEWAY_DOWN_HEALTHY_SETTLE_MS, bounded to
+  // GATEWAY_DOWN_CAP_CYCLES releases per card ever. The 49 stuck cards on the
+  // operator Mac were all this class: the retry stopped at its cap with no next
+  // try scheduled and nothing ever re-armed it. Disable with
+  // DISABLE_GATEWAY_DOWN_RELEASE=1.
+  {
+    name: 'gateway-down-release',
+    expr: '*/5 * * * *',
+    fn: async () => {
+      const result = await releaseGatewayDownBlockedCards();
+      if (result.skippedReason) {
+        console.log(`[cron] gateway-down-release: skipped — ${result.skippedReason}`);
+      } else if (result.released > 0) {
+        console.log(
+          `[cron] gateway-down-release: gateway healthy, released ${result.released} card(s) ` +
+            `(${result.releasedIds.join(', ')})`,
         );
       }
       return result;
