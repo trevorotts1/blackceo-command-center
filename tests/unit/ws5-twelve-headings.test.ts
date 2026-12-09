@@ -136,6 +136,30 @@ test('[WS5] an EMPTY department_group row shows under Your custom teams and is r
   assert.deepEqual(sales!.workspaces.map((w) => w.id), ['ws-sales']);
 });
 
+test('[WS5] an empty department_group wins over a shipped-looking slug (the order is explicit)', () => {
+  // A client team whose slug equals a shipped specialty, with EMPTY group: it is
+  // still a custom team and still reported — the slug never overrides the column.
+  const byDept = groupWorkspacesByHeading([
+    { id: 'ws-x', name: 'Studio', description: '', slug: 'presentations', department_group: '' },
+  ]);
+  assert.deepEqual(byDept.groups.find((g) => g.id === 'custom')!.workspaces.map((w) => w.id), ['ws-x']);
+  assert.deepEqual(byDept.emptyGroupIds, ['ws-x']);
+  const sidebar = groupItemsByHeading([{ id: 'presentations', department_group: '' }]);
+  assert.deepEqual(sidebar.find((g) => g.heading.id === 'custom')!.items.map((i) => i.id), ['presentations']);
+  assert.deepEqual(sidebar.find((g) => g.heading.id === 'custom')!.emptyGroupIds, ['presentations']);
+});
+
+test('[WS5] a payload with no department_group column at all still files by slug (legacy)', () => {
+  const byDept = groupWorkspacesByHeading([
+    { id: 'ws-leg', name: 'Marketing', description: '', slug: 'marketing' },
+  ]);
+  assert.deepEqual(
+    byDept.groups.find((g) => g.id === 'marketing-growth')!.workspaces.map((w) => w.id),
+    ['ws-leg'],
+  );
+  assert.deepEqual(byDept.emptyGroupIds, [], 'an absent column is not an empty one');
+});
+
 test('[WS5] the sidebar files an empty department_group row under custom and reports it', () => {
   const groups = groupItemsByHeading<{ id: string; department_group?: string | null }>([
     { id: 'branding-dept', department_group: '' },

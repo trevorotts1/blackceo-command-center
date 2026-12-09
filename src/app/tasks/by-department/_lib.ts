@@ -60,18 +60,21 @@ export function groupWorkspacesByHeading(workspaces: Workspace[]): {
   const buckets = new Map<string, Workspace[]>();
   const emptyGroupIds: string[] = [];
   for (const workspace of workspaces) {
-    const group = (workspace.department_group ?? '').trim().toLowerCase();
+    const raw = workspace.department_group;
+    const group = (raw ?? '').trim().toLowerCase();
     let home: string;
-    if (group) {
+    if (raw !== null && raw !== undefined && group === '') {
+      // An explicitly EMPTY department_group row is a client-created team: shown
+      // under Your custom teams and REPORTED, never dropped — whatever its slug.
+      home = 'custom';
+      emptyGroupIds.push(workspace.id);
+    } else if (group) {
       home = headingIds.has(group) ? group : 'custom';
     } else {
+      // Older payloads carry no department_group column at all: slug resolver.
       const identity = workspaceIdentity(workspace);
       const resolved = departmentOf(identity);
-      if (headingIds.has(resolved)) home = resolved;
-      else {
-        home = 'custom';
-        emptyGroupIds.push(workspace.id);
-      }
+      home = headingIds.has(resolved) ? resolved : 'custom';
     }
     const bucket = buckets.get(home);
     if (bucket) bucket.push(workspace);

@@ -176,20 +176,22 @@ export function groupItemsByHeading<T extends { id: string; department_group?: s
   const buckets = new Map<string, T[]>();
   const emptyGroupIds: string[] = [];
   for (const item of items) {
-    const group = (item.department_group ?? '').trim().toLowerCase();
+    const raw = item.department_group;
+    const group = (raw ?? '').trim().toLowerCase();
     let home: string;
-    if (group) {
+    if (raw !== null && raw !== undefined && group === '') {
+      // An explicitly EMPTY department_group row is a client-created team: it is
+      // shown under Your custom teams and REPORTED, never dropped — whatever its
+      // slug happens to be.
+      home = 'custom';
+      emptyGroupIds.push(item.id);
+    } else if (group) {
       home = departmentIds.has(group) ? group : 'custom';
     } else {
-      // Older rows carry no department_group: the slug resolver decides.
+      // Older payloads carry no department_group column at all: the slug
+      // resolver keeps today's behaviour.
       const resolved = departmentOf(canonicalDeptSlug(item.id));
-      if (departmentIds.has(resolved)) home = resolved;
-      else {
-        home = 'custom';
-        // An EMPTY department_group row is reported under Your custom teams,
-        // never dropped.
-        emptyGroupIds.push(item.id);
-      }
+      home = departmentIds.has(resolved) ? resolved : 'custom';
     }
     const bucket = buckets.get(home);
     if (bucket) bucket.push(item);
