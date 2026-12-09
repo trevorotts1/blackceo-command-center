@@ -9013,6 +9013,33 @@ export const migrations: Migration[] = [
     },
   },
   {
+    id: '189',
+    name: 'agents_is_active',
+    up: (db) => {
+      // WS22-d (status rows A4, A6, F6): the agents table held 414 rows for 70
+      // registered agents and none of them was marked master. `status` cannot
+      // carry the roster marker — its CHECK admits only
+      // ('standby','working','busy','degraded','offline') and 'offline' is a real
+      // dispatch state, so marking 363 stale rows offline would change dispatch
+      // behaviour. This is the additive column instead: 1 = shown on every agent
+      // screen, 0 = the runtime no longer registers it (the row, its tasks and its
+      // history stay — nothing is deleted).
+      //
+      // The backfill is deliberately conservative: every existing row starts
+      // active. `reconcileAgentRoster()` (src/lib/agents/roster-reconcile.ts) is
+      // the only thing that flips rows to 0, and only from a live registry read —
+      // never from a guess inside a migration.
+      const cols = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.includes('is_active')) {
+        console.log('[Migration 189] agents.is_active already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE agents ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agents_is_active ON agents(is_active)');
+      console.log('[Migration 189] agents.is_active added (every existing row active)');
+    },
+  },
+  {
     id: '187',
     name: 'owner_questions_social_kinds',
     up: (db) => {
