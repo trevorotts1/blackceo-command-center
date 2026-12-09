@@ -119,9 +119,16 @@ function isShippedSeedRow(row: { id: string; role_type?: string | null }): boole
   return SEED_ID.test(row.id) || SEED_ROLE_TYPES.has(row.role_type ?? '');
 }
 
-/** The head the departments route gives a client-created department. */
+/**
+ * The head the departments route gives a client-created department.
+ * FIX-A6: new rows carry role "Head Of <name>"; rows minted before that
+ * change carry "<name> Department Head". Both mark a custom department's
+ * head whose rows are never retired -- accepting only the new spelling
+ * would retire every pre-existing custom head on the next reconcile.
+ */
 function isCustomDepartmentHead(row: { id: string; role?: string | null; role_type?: string | null }): boolean {
-  return !isShippedSeedRow(row) && /Department Head$/.test(row.role ?? '');
+  const role = row.role ?? '';
+  return !isShippedSeedRow(row) && (/Department Head$/.test(role) || role.startsWith('Head Of '));
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {

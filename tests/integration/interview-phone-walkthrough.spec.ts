@@ -155,3 +155,83 @@ test('phone finished client without a session: a receipt and a dashboard button,
     try { fs.rmSync(path.join(WORKSPACE_DIR, 'company-discovery', 'gate-state.json'), { force: true }); } catch {}
   }
 });
+
+/* -------------------------------------------------------------------------- */
+/* K4 (DEC8) — "feels easy and not overwhelming", MEASURED on a phone         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The audit's exact gap for order K4 was "never opened on a real phone". The
+ * screens cannot report "feels easy" — that is Trevor's judgement — but the
+ * two objective things that make a phone interview feel hard are measurable
+ * and are what this block pins on BOTH phone profiles:
+ *
+ *   1. Nothing scrolls sideways (a sideways-scrolling question reads as broken).
+ *   2. Every control the owner must tap is at least 44x44 CSS px — the Apple
+ *      HIG / Material minimum. Measured on an iPhone 15 (393x659 after Safari's
+ *      chrome), the Continue button was 40px tall, the Speak button 32x32 and
+ *      the banner's close X 21x21 before this fix.
+ *
+ * It also pins the "one question at a time, one heading" shape: a phone screen
+ * that stacked the whole list is the "overwhelming" the order names.
+ */
+
+/** The 44px phone tap minimum, in CSS px, with a sub-pixel tolerance. */
+const MIN_TAP = 43.5;
+
+async function tapTargets(page: import('playwright/test').Page) {
+  return page.evaluate(() => {
+    const out: Array<{ label: string; w: number; h: number; visible: boolean; disabled: boolean }> = [];
+    for (const el of Array.from(document.querySelectorAll('button, a[href], input, textarea, [role="button"]'))) {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const visible = r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+      const label = (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 40);
+      out.push({ label, w: r.width, h: r.height, visible, disabled: (el as HTMLButtonElement).disabled === true });
+    }
+    return out;
+  });
+}
+
+test('phone welcome: every tap target is at least 44x44 and nothing scrolls sideways', async ({ context, page }) => {
+  writeBuildState(false);
+  await context.clearCookies();
+  await context.addCookies(authenticatedCookies());
+  await page.goto(`${BASE_URL}/interview`, { waitUntil: 'domcontentloaded' });
+  const start = page.getByRole('button', { name: 'Start', exact: true });
+  await expect(start).toBeVisible({ timeout: 30_000 });
+  await expect(start).toBeEnabled({ timeout: 30_000 });
+  await dismissWalkthrough(page);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow, 'the welcome screen must not scroll sideways on a phone').toBeLessThanOrEqual(1);
+
+  const small = (await tapTargets(page)).filter((t) => t.visible && !t.disabled && (t.w < MIN_TAP || t.h < MIN_TAP));
+  expect(small, `tap targets under 44px on the welcome screen: ${JSON.stringify(small)}`).toEqual([]);
+});
+
+test('phone question: one heading, one question, every tap target at least 44x44', async ({ context, page }) => {
+  writeBuildState(false);
+  writeDepartmentsJson();
+  await context.clearCookies();
+  await context.addCookies(authenticatedCookies());
+  await page.goto(`${BASE_URL}/interview`, { waitUntil: 'domcontentloaded' });
+  const start = page.getByRole('button', { name: 'Start', exact: true });
+  await expect(start).toBeVisible({ timeout: 30_000 });
+  await expect(start).toBeEnabled({ timeout: 30_000 });
+  await dismissWalkthrough(page);
+  await start.click();
+
+  // One question on screen: exactly one heading, and it is the question.
+  const headings = page.locator('h1');
+  await expect(headings.first()).toBeVisible({ timeout: 30_000 });
+  expect(await headings.count(), 'a phone question screen shows exactly one heading').toBe(1);
+  const headingFont = await headings.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(headingFont, 'the question must be the largest thing on the screen (>= 24px on a phone)').toBeGreaterThanOrEqual(24);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow, 'a question must not scroll sideways on a phone').toBeLessThanOrEqual(1);
+
+  const small = (await tapTargets(page)).filter((t) => t.visible && !t.disabled && (t.w < MIN_TAP || t.h < MIN_TAP));
+  expect(small, `tap targets under 44px on the question screen: ${JSON.stringify(small)}`).toEqual([]);
+});

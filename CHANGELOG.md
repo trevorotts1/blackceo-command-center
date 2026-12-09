@@ -31,6 +31,11 @@
 - Q12: the fleet gate's live Contabo leg reads BOTH servers (contabo-host and contabo-host-2). Before, a box living on Server 2 was invisible to the leg that exists to catch dropped boxes.
 - Q12: a VPS-class roster row with no route is now reported. No route in either the roster or box-registry.json is a FAIL (nothing can reach the box); roster/registry disagreement is a WARN, so real drift is visible without blocking every fleet op.
 - Q12: the reconcile report names a non-zero hostinger count, so a pre-move provider label left in the roster is stated plainly instead of passing as contabo=9.
+## [Unreleased] - 2026-12-09 - DEC8 ROW-D4 (WS13-a, Command Center side)
+
+- presentation_job/ re-synced from Onboarding main 106dfcebb (pin was 5263f7967, 2026-11-16): 19 files moved, the persona selector now matches Onboarding and 999 byte for byte.
+- New `scripts/check-presentation-engine-pin-parity.py`: fails when the copy differs from its manifest, when the 999 copy differs from Onboarding main, or when the manifest's pin is stale against Onboarding main.
+- New `.github/workflows/presentation-engine-pin-parity.yml`: the checker's tests on every event, the cross-repo verdict on main, daily, and on a PR labelled `cross-repo-verdict`.
 
 ## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
 

@@ -1481,7 +1481,12 @@ export async function POST(request: NextRequest) {
     // session instead. Warning on it would be false, and silence would hide
     // which lane a client is being reported on, so it gets its own queryable
     // event naming the route that closed the gap.
-    if (!requesterChatId && requesterSessionKey) {
+    // ROW G21 (CORE-17): a DEDUPED call created no card — it resolved to one
+    // that already exists and already carries its own diagnostic. Writing the
+    // warning again inflates the only signal that says whether tasks can reach
+    // their owner (measured: 41 events for 28 tasks). Same `!deduped` rule the
+    // slide_count and stage_slug follow-up writes above already use.
+    if (!deduped && !requesterChatId && requesterSessionKey) {
       const sessionRouteMsg =
         `[requester_session_route_captured] Task "${task.title}" (${task.id}) was ingested with ` +
         `source=${source ?? '(none)'} and NO requester chat id, but carries an addressable gateway ` +
@@ -1496,7 +1501,7 @@ export async function POST(request: NextRequest) {
       } catch (writeErr) {
         console.error('[INGEST] requester_session_route_captured event write failed (non-fatal):', writeErr);
       }
-    } else if (!requesterChatId && source !== 'backfill') {
+    } else if (!deduped && !requesterChatId && source !== 'backfill') {
       const missingChatIdMsg =
         `[requester_chat_id_missing] Task "${task.title}" (${task.id}) was ingested with ` +
         `source=${source ?? '(none)'} but no requester_chat_id — this task has no way to reach ` +

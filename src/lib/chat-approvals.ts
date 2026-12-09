@@ -21,7 +21,10 @@
  * its answer is stored as RECORDED CONSENT: the client's own words, the sender
  * and the time the agent relays, on the approval record, class
  * `recorded_consent_not_cryptographically_sealed`. Money is the exception:
- * a `paid_asset_budget` still needs the verified gateway chat or the page.
+ * a `paid_asset_budget` still needs the verified gateway chat or the page, and
+ * on the webchat lane only the OWNER's own session may carry it (DEC8 G22 / D3:
+ * any allowed team member may answer, money stays owner-only; no owner session
+ * known means money on webchat fails closed).
  * A gateway-verified approval is minted exactly as the web Approve does (same
  * scope and plan binding, authenticated_platform_record), idempotent on the
  * message reference.
@@ -31,13 +34,15 @@
  * guessing or hallucinating an approval, because there is then no real owner
  * message for Command Center to find.
  */
+import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import type { TenantContext } from '@/lib/auth/tenant-context';
-import { resolveOwnerChatId } from '@/lib/notify';
+import { resolveOwnerChatId, resolveWorkspaceBase } from '@/lib/notify';
 import { PLAN_HASH_RE, OWNER_REQUEST_REF_PREFIX } from '@/lib/launch-approvals';
 import { approvalExpiry, capAmountText, shortCodeOf, toRequest, type Row, type RequestResult } from '@/lib/approval-requests';
 import { readTelegramInbound, readWebchatInbound, type InboundMessage } from '@/lib/gateway-inbound';
+import { announceHandledElsewhere } from '@/lib/jobs/trust-engine';
 
 /** Channels whose inbound record Command Center can read itself (gateway-verified). */
 export const GATEWAY_CHANNELS = ['telegram', 'webchat'] as const;
@@ -213,6 +218,30 @@ function requesterChatOf(row: Row): string | null {
 }
 
 /**
+ * The OWNER's own OpenClaw webchat session key (DEC8 G22 / decision D3: "money
+ * stays owner-only"). Sources, first hit wins: `OPENCLAW_OWNER_SESSION_KEY`, a
+ * dotenv `OPENCLAW_OWNER_SESSION_KEY`, then `<workspace>/.workforce-build-state.json`
+ * → `ownerSessionKey` (the same field the morning report reads as the owner's
+ * session lane). Null when unknown: money on webchat then fails closed — a
+ * spending approval needs the owner's own window, never some other session.
+ */
+export function resolveOwnerSessionKey(): string | null {
+  const fromEnv = (process.env.OPENCLAW_OWNER_SESSION_KEY ?? '').trim();
+  if (fromEnv) return fromEnv;
+  // An explicit workspace override is authoritative (and keeps tests off the live box).
+  const override = (process.env.OPENCLAW_WORKSPACE_PATH || process.env.OPENCLAW_WORKSPACE_ROOT || '').trim();
+  const file = override
+    ? `${override.replace(/\/+$/, '')}/.workforce-build-state.json`
+    : `${resolveWorkspaceBase().replace(/\/+$/, '')}/.workforce-build-state.json`;
+  try {
+    const state = JSON.parse(fs.readFileSync(file, 'utf8')) as { ownerSessionKey?: unknown };
+    const key = typeof state?.ownerSessionKey === 'string' ? state.ownerSessionKey.trim() : '';
+    return key || null;
+  } catch { return null; }
+}
+
+
+/**
  * AGENT-RELAYED OWNER DOOR. `ctx` must be the agent bearer (operator:api); the
  * authority comes from the verified chat message, not from the caller.
  */
@@ -266,6 +295,14 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
           : 'That message did not come from the owner chat or the chat this work was asked for.');
       }
     }
+    // DEC8 G22 / D3: money is owner-only on the webchat lane too. A user-role
+    // turn proves a person typed in SOME session; it does not prove the owner's
+    // window. The session must be the owner's own, and with no owner session
+    // known this fails closed — an unknown session never spends.
+    if (money && parsed.channel === 'webchat' && parsed.conversationId !== (resolveOwnerSessionKey() ?? '\u0000')) {
+      return refuse(403, 'paid_asset_needs_owner_session',
+        'A spending approval is only taken in the owner\'s own chat. Ask the owner to answer there, or to use the link.');
+    }
     if (msg.senderIsBot || (msg.botUserId && msg.senderId === msg.botUserId)) {
       return refuse(403, 'sender_is_bot', 'That message was written by the assistant, not by the owner.');
     }
@@ -298,7 +335,7 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
   const refSuffix = `:chat:${parsed.channel}:${parsed.conversationId}:${parsed.messageId}`;
   const ref = `${OWNER_REQUEST_REF_PREFIX}${requestId}${refSuffix}`;
 
-  return transaction(() => {
+  const result = transaction(() => {
     const row = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ? AND tenant_id = ?', [requestId, ctx.tenantId])!;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -361,4 +398,14 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
     const updated = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ?', [requestId])!;
     return { status: 200, payload: { ...toRequest(updated, nowMs) } };
   });
+  // WS15 item 4: one record, cleared everywhere. The decision above is committed;
+  // now the fan-out rows for this item go, and every OTHER address that had it
+  // gets ONE short "handled" line. Never back to the address that answered.
+  if (result.status === 200) {
+    try {
+      // The fan-out's addresses are BARE (chat id / session key), not 'channel:id'.
+      announceHandledElsewhere(requestId, shortCodeOf(requestId), null, parsed.conversationId);
+    } catch { /* best-effort; the decision above stands */ }
+  }
+  return result;
 }

@@ -286,7 +286,7 @@ test('[hold] first hold asks the requester, writes the board ask, and records Te
   // The pushed text is the client-safe question PLUS a plain recommendation and the reply instructions.
   assert.ok(audienceAskCalls[0].question.startsWith(AUDIENCE_ASK_TEXT), 'the client-safe question leads the message');
   assert.match(audienceAskCalls[0].question, /My recommendation: /);
-  assert.match(audienceAskCalls[0].question, /Reply YES to go with my recommendation/);
+  assert.match(audienceAskCalls[0].question, /Reply YES to go with it/);
   const ask = queryOne<{ ask: string | null }>('SELECT ask FROM tasks WHERE id = ?', [id]);
   assert.equal(ask?.ask, AUDIENCE_ASK_TEXT, 'the same question is visible on the board');
   const askEvent = queryOne<{ message: string }>(
