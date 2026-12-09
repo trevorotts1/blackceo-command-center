@@ -191,7 +191,11 @@ test('wrong owner, issuer, audience, expired, forged Access tokens are rejected'
     const { resolveTenantContext } = await import('../../src/lib/auth/tenant-context');
     const context = (jwt: string) =>
       resolveTenantContext(req('/api/interview/state', { headers: { 'cf-access-jwt-assertion': jwt } }));
-    await assert.rejects(context(accessJwt('intruder-subject')), 'wrong subject');
+    // H4: on the client's own box (kind 'self') a valid sign-in's signed email
+    // is the identity — the one list that rules is Cloudflare's. Every other
+    // JWT check stays enforced; `allowedEmails` (when set) still gates.
+    const stranger = await context(accessJwt('intruder-subject'));
+    assert.equal(stranger.subject, 'owner@isr001.example', 'the signed email is the identity, not the opaque sub');
     await assert.rejects(context(accessJwt('owner-subject-1', { iss: 'https://evil.example' })), 'wrong issuer');
     await assert.rejects(context(accessJwt('owner-subject-1', { aud: ['wrong-audience'] })), 'wrong audience');
     await assert.rejects(

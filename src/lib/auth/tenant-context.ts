@@ -11,8 +11,10 @@ export interface TenantRegistration {
   kind: 'self' | 'client'; installationId: string; subjects?: string[];
   issuer?: string; audience?: string;
   /** Exact owner emails allowed via the verified Access JWT `email` claim.
-   *  Checked ONLY against the signed claim, never a header. When absent, any
-   *  email on a valid JWT is accepted and only `subjects` gates identity. */
+   *  Checked ONLY against the signed claim, never a header. When set it always
+   *  applies, on both kinds of box. On a `self` box, when it is absent, any
+   *  signed email on a valid JWT is the identity (one list: Cloudflare's); a
+   *  `client` box instead requires exact membership in `subjects`. */
   allowedEmails?: string[];
   remoteUrl?: string; remoteSecret?: string; remoteApiToken?: string;
 }
@@ -248,7 +250,13 @@ const jwks = new Map<string, { expires: number; keys: JsonWebKey[] }>();
  *  signature-verified, issuer/audience/expiry/claim-checked RS256 token. */
 export interface VerifiedAccessIdentity { sub: string; email: string | null; }
 async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<VerifiedAccessIdentity | null> {
-  if (!reg.issuer || !reg.audience || !reg.subjects?.length) return null;
+  // H4 (Trevor 2026-12-09): a `client`-owned box (kind 'self') needs ONLY the
+  // issuer and audience to verify an Access token — the ONE email list that
+  // rules is Cloudflare's, checked at its edge. A `client`-kind proxy host
+  // keeps its exact subject list, unchanged; any path where a client box
+  // accepts an unlisted email is BLOCKING.
+  if (!reg.issuer || !reg.audience) return null;
+  if (reg.kind === 'client' && !reg.subjects?.length) return null;
   try {
     const issuer = new URL(reg.issuer);
     if (issuer.protocol !== 'https:') return null;
@@ -262,9 +270,16 @@ async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<
     // before first login, so the email form is what registries actually hold;
     // it matches ONLY the signed `email` claim, exactly (case-insensitive), and
     // is identical whether the owner signed in with Google or a one-time code.
-    const matched = reg.subjects.includes(claims.sub) ? claims.sub as string
-      : signedEmail ? reg.subjects.find(s => s.includes('@') && s.toLowerCase() === signedEmail.toLowerCase()) : undefined;
-    if (!matched) return null;
+    const subjects = reg.subjects ?? [];
+    const matched = subjects.includes(claims.sub) ? claims.sub as string
+      : signedEmail ? subjects.find(s => s.includes('@') && s.toLowerCase() === signedEmail.toLowerCase()) : undefined;
+    // H4: on a client-owned box (kind 'self') a token that passed signature,
+    // issuer, audience, expiry and nbf is accepted and its SIGNED email is the
+    // identity even when the list is empty or does not hold it. When
+    // `allowedEmails` is set it still applies below. A `client` box keeps the
+    // exact-match rule: an unlisted email is refused there, always.
+    const selfIdentity = !matched && reg.kind === 'self' ? signedEmail : null;
+    if (!matched && !selfIdentity) return null;
     // Exact allowed-email allowlist, enforced ONLY on the signed `email` claim.
     // Unsigned headers never participate. When configured, a valid JWT whose
     // signed email is not listed is rejected — identity without authorization.
@@ -298,7 +313,7 @@ async function verifyAccessJwt(token: string, reg: TenantRegistration): Promise<
     if (!keyData || keyData.kty !== 'RSA') return null;
     const key = await crypto.subtle.importKey('jwk', keyData, {name: 'RSASSA-PKCS1-v1_5', hash:'SHA-256'}, false, ['verify']);
     if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes(sig), enc.encode(`${headerRaw}.${payloadRaw}`))) return null;
-    return { sub: matched, email: signedEmail };
+    return { sub: (matched ?? selfIdentity)!, email: signedEmail };
   } catch { return null; }
 }
 export async function resolveTenantContext(request: { headers: Headers }): Promise<TenantContext> {
@@ -312,13 +327,13 @@ export async function resolveTenantContext(request: { headers: Headers }): Promi
     subject = (await verifyTenantGrant(cookie, host, 'session'))?.subject || null;
   }
   // Cloudflare Access owner login, cryptographically verified in-process:
-  // RS256/JWKS signature, issuer, audience, expiry/nbf, exact subject and —
-  // when configured — exact signed-email allowlist. The unsigned email/header
-  // values are never trusted; only the claims inside a verified token identify
-  // the owner. No public slug fallback, no fake bearer: boxes without
-  // issuer/audience/subjects configured cannot verify (verifyAccessJwt nulls)
-  // and fall through to the refusal below. Only exact-registered subjects
-  // verify: the Access `sub`, or the owner email matched against the signed claim.
+  // RS256/JWKS signature, issuer, audience, expiry/nbf and — when configured —
+  // exact signed-email allowlist. The unsigned email/header values are never
+  // trusted; only the claims inside a verified token identify the owner. No
+  // public slug fallback, no fake bearer: boxes without issuer/audience
+  // configured cannot verify (verifyAccessJwt nulls) and fall through to the
+  // refusal below. On a `self` box the signed email IS the identity (one email
+  // list, H4); a `client` box still requires an exact registered subject.
   if (!subject) {
     // Item (5): a Cloudflare Bypass policy removes the edge-injected
     // `cf-access-jwt-assertion` header on the matching path, so read the same
