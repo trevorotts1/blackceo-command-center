@@ -665,6 +665,20 @@ test('(d) SOURCE SCAN: exactly the sanctioned writers zero dispatch_attempts —
       'scripts/remediate/unfreeze-sovereignty-blocks.ts',
       'operator-invoked, --apply-gated, dry-run-by-default P1-01 rollout remediation',
     ],
+    // WS16 (dec8 CC-SETUP): the gateway_down RELEASE. A card blocked because the
+    // gateway dropped cannot be re-dispatched with a preserved budget — every
+    // advancer gates on `dispatch_attempts < cap`, so preserving it is exactly
+    // the drag-back trap this suite documents. The reset is therefore required
+    // and is BOUNDED instead: the release runs only while the gateway probe is
+    // healthy, only for block_reason='gateway_down' / audience SYSTEM, and only
+    // up to GATEWAY_DOWN_MAX_RELEASES times per card — after which the card is
+    // held and ONE operator notice is claimed (gateway-down-release.test.ts
+    // k4/k5 pin both halves). It is not a sweep minting budget on failure; it is
+    // the recovery half of the same class that blocked the card.
+    [
+      'src/lib/jobs/gateway-down-release.ts',
+      'WS16 gateway_down release — bounded by GATEWAY_DOWN_MAX_RELEASES + a healthy-gateway probe',
+    ],
   ]);
 
   const hits = scanZeroingWrites();
@@ -708,6 +722,24 @@ test('(d) SOURCE SCAN: exactly the sanctioned writers zero dispatch_attempts —
   assert.ok(
     !ANY_WRITE_FORM.test(sweepSrc),
     'the stale-task-sweep contains a dispatch_attempts WRITE form; it must only ever READ the counter',
+  );
+
+  // 3d. WS16: the gateway_down release that IS allowed to zero the counter must
+  //     prove its own bound in the source — a release without its cap constant
+  //     is an unbounded budget fountain and must fail this suite.
+  const releaseRel = 'src/lib/jobs/gateway-down-release.ts';
+  const releaseSrc = fs.readFileSync(path.join(REPO_ROOT, releaseRel), 'utf8');
+  assert.ok(
+    /export const GATEWAY_DOWN_MAX_RELEASES\s*=\s*\d+/.test(releaseSrc),
+    'the release must declare its own bounded release count',
+  );
+  assert.ok(
+    /releases\s*>=\s*GATEWAY_DOWN_MAX_RELEASES/.test(releaseSrc),
+    'the release must GATE on that constant before it resets the counter',
+  );
+  assert.ok(
+    /probe\(\)\s*===\s*true|healthy\s*=\s*probe\(\)/.test(releaseSrc),
+    'the release must require a healthy gateway probe before anything moves',
   );
 
   // 3c. The sweep must gate on the SAME cap the dispatcher blocks at — never a
