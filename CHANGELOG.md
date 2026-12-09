@@ -18,6 +18,12 @@
 
 - Merge pull request #966 from trevorotts1/batch/blackceo-command-center/20261209-063949-n1
 
+## [Unreleased] - 2026-12-09 - DEC8 ROW Q12 (Hostinger -> Contabo move)
+
+- Q12: the fleet gate's live Contabo leg reads BOTH servers (contabo-host and contabo-host-2). Before, a box living on Server 2 was invisible to the leg that exists to catch dropped boxes.
+- Q12: a VPS-class roster row with no route is now reported. No route in either the roster or box-registry.json is a FAIL (nothing can reach the box); roster/registry disagreement is a WARN, so real drift is visible without blocking every fleet op.
+- Q12: the reconcile report names a non-zero hostinger count, so a pre-move provider label left in the roster is stated plainly instead of passing as contabo=9.
+
 ## [Unreleased] - 2026-12-08 - FLEETFIX WS18 (Command Center)
 
 - WS18: an unconverted box never shows the one-time naming line; a converted one shows it once.
