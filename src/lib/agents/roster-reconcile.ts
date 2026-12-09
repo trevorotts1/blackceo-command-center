@@ -143,8 +143,12 @@ export function reconcileAgentRoster(
     (db.prepare(sql).get(...args) as { n: number }).n;
 
   if (entries.length === 0) {
+    // Nothing is marked. `active` is the CURRENT active count, never the total:
+    // returning the total would claim a retiring pass that did not happen.
     result.total = count('SELECT COUNT(*) AS n FROM agents');
-    result.active = result.total;
+    result.active = hasColumn(db, 'agents', 'is_active')
+      ? count('SELECT COUNT(*) AS n FROM agents WHERE is_active = 1')
+      : result.total;
     return result;
   }
   if (!hasColumn(db, 'agents', 'is_active')) {

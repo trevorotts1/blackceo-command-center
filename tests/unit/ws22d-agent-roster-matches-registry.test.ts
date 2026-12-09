@@ -94,7 +94,9 @@ function seedDepartments(): void {
 
 function registry(): RegistryEntry[] {
   return [
-    { id: 'zz-ws22-main', name: 'ZZ WS22 CEO' },
+    // The runtime's own id for the CEO: mainRegistryId only recognises the
+    // installed vocabulary (main / master-orchestrator / main-agent).
+    { id: 'main', name: 'ZZ WS22 CEO' },
     { id: 'dept-zz-ws22-marketing', name: 'Chief Marketing Officer' },
     { id: 'dept-zz-ws22-sales', name: 'Sales' },
     { id: 'dept-zz-ws22-app-dev', name: 'Head of App Development' },
@@ -164,7 +166,7 @@ test('[WS22-d] active count equals the registered count after a reconcile', () =
   assert.equal(stale.is_active, 0, 'a row no registered agent claims is inactive');
   assert.notEqual(stale.status, 'offline', 'the dispatch-visible status column is not repurposed');
   assert.deepEqual(res.missingRegistered, [], 'after the pass every registered agent has a row');
-  assert.equal(res.masterRowId, 'zz-ws22-main', 'the CEO row carries is_master = 1');
+  assert.equal(res.masterRowId, 'main', 'the CEO row carries is_master = 1');
 });
 
 test('[WS22-d] exactly one row carries is_master = 1, and it is the CEO row', () => {
@@ -172,14 +174,14 @@ test('[WS22-d] exactly one row carries is_master = 1, and it is the CEO row', ()
   const first = reconcileAgentRoster(DB(), reg);
   const masters = DB().prepare('SELECT id FROM agents WHERE is_master = 1').all() as { id: string }[];
   assert.equal(masters.length, 1, 'exactly one master');
-  assert.equal(masters[0].id, 'zz-ws22-main');
-  assert.equal(first.masterRowId, 'zz-ws22-main');
+  assert.equal(masters[0].id, 'main');
+  assert.equal(first.masterRowId, 'main');
 
   // A second reconcile changes nothing (idempotent) and keeps one master.
   const second = reconcileAgentRoster(DB(), reg);
   const again = DB().prepare('SELECT id FROM agents WHERE is_master = 1').all() as { id: string }[];
   assert.equal(again.length, 1);
-  assert.equal(again[0].id, 'zz-ws22-main');
+  assert.equal(again[0].id, 'main');
   assert.equal(second.created, 0, 'the second run adds no row');
   assert.equal(second.markedInactive, 0, 'the second run retires nothing new');
 });
