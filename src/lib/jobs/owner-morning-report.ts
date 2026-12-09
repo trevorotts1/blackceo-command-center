@@ -43,6 +43,7 @@ import {
   type FanoutChannel,
 } from '@/lib/jobs/trust-engine';
 import { notifySession, notifyTelegram, resolveOwnerChatId } from '@/lib/notify';
+import { appendTrustMessage } from '@/lib/ceo-chat/store';
 import { tenantRegistryIdentities } from '@/lib/auth/tenant-context';
 import fs from 'fs';
 import type { ChatTransport } from '@/lib/ceo-chat/gateway';
@@ -91,6 +92,9 @@ export interface OwnerMorningReportResult {
   sent: number;
   plainCheck?: PlainMessageCheck;
   text?: string;
+  /** ROW-M5: the My AI CEO session the report was written into, or null when
+   *  the box has no owner chat session. Every copy is the same report. */
+  ceoChatSession?: string | null;
 }
 
 /** 07:30 → 450. Unreadable or out-of-range values fall back to 07:30. */
@@ -609,6 +613,36 @@ function ownerChannels(): FanoutChannel[] {
 }
 
 /**
+ * ROW-M5 (order M5: "the CEO reports to the owner in every channel the owner
+ * uses"). The second channel the owner actually uses is the My AI CEO surface —
+ * the same transcript the owner talks to the CEO in (`ceo_chat_messages`, whose
+ * session id the browser keeps in `my-ai-ceo-session-id`). Before this, the
+ * report reached Telegram alone: the build-state `ownerSessionKey` lane above
+ * is never written by any installer or updater in any of the three repos (it is
+ * read here and only a test fixture sets it), so on a live box `sent` was 1.
+ *
+ * Reads the transcript; invents nothing. The most recent session the OWNER
+ * actually wrote in (a `user` row) is the one they are using — older sessions
+ * are stale per-browser ids and are deliberately not spammed. No such session,
+ * no lane: exactly one channel, as today.
+ */
+function ownerChatSession(): string | null {
+  try {
+    const row = queryOne<{ session_id: string }>(
+      `SELECT session_id FROM ceo_chat_messages
+        WHERE role = 'user'
+        GROUP BY session_id
+        ORDER BY MAX(created_at) DESC
+        LIMIT 1`,
+    );
+    const id = typeof row?.session_id === 'string' ? row.session_id.trim() : '';
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The job the scheduler ticks. Optional overrides exist for tests only; in
  * production it is called with no arguments and sends to the box's owner chat
  * only (an owner-lane send resolved independently of any task row).
@@ -619,6 +653,9 @@ export async function runOwnerMorningReport(opts: {
   /** Tests only: a stand-in CEO transport for the recommendations step. */
   recommendationTransport?: ChatTransport;
   recommendationTimeoutMs?: number;
+  /** Tests only: the My AI CEO session the report is also written into;
+   *  `null` forces the no-session box. Omitted = read the live transcript. */
+  ceoChatSession?: string | null;
 } = {}): Promise<OwnerMorningReportResult> {
   if (process.env.DISABLE_OWNER_MORNING_REPORT === '1' || process.env.DISABLE_OWNER_MORNING_REPORT === 'true') {
     return { skippedReason: 'DISABLE_OWNER_MORNING_REPORT set', sent: 0 };
@@ -695,12 +732,20 @@ export async function runOwnerMorningReport(opts: {
   for (const channel of channels) {
     try { if (dispatch(channel, text)) sent++; } catch { /* one channel refusing never blocks another */ }
   }
+  // ROW-M5: the My AI CEO surface is the second channel the owner uses. It is
+  // a transcript write, not a transport, so it is its own lane here. It counts
+  // as a delivered copy (a box with only this lane must not be "no channel
+  // delivered") and never blocks the chat lane.
+  const ceoSession = opts.ceoChatSession !== undefined ? opts.ceoChatSession : ownerChatSession();
+  if (ceoSession) {
+    try { appendTrustMessage(ceoSession, text, 'trust_ack'); sent++; } catch { /* chat lane stands alone */ }
+  }
   if (sent === 0) {
     releaseDay(local.date);
     return { skippedReason: 'no channel delivered', sent: 0, plainCheck, text };
   }
   if (namingLine) markNaming();
-  return { sent, plainCheck, text };
+  return { sent, plainCheck, text, ceoChatSession: ceoSession ?? null };
 }
 
 // CORE-19's recommendations step lives in its own module so this file (which
