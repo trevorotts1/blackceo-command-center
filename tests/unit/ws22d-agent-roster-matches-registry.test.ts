@@ -34,6 +34,7 @@ import {
   type RegistryEntry,
 } from '../../src/lib/agents/roster-reconcile';
 import { GET as agentsGET } from '../../src/app/api/agents/route';
+import { listPerformanceEligibleAgents } from '../../src/lib/agents/performance';
 
 const DB = () => getDb();
 const count = (sql: string, ...args: unknown[]) =>
@@ -272,4 +273,91 @@ test('[WS22-d] a client custom agent and a custom department stay active', () =>
   }
   const stale = DB().prepare("SELECT is_active FROM agents WHERE id = 'zz-ws22-stale-healer'").get() as { is_active: number };
   assert.equal(stale.is_active, 0, 'shipped stale seed rows are still retired');
+});
+
+// ---------------------------------------------------------------------------
+// F6 (ROW-F6): the agent list matches the REAL roster. These are the cases the
+// shipped board got wrong on the operator Mac: 414 rows for 70 agents, with
+// shipped seed rows in a SHIPPED department and the hex-id heads the
+// departments route mints all still active.
+// ---------------------------------------------------------------------------
+
+test('[ROW-F6] a shipped department\'s stale seed rows retire; a client team\'s rows stay', () => {
+  // `zz-ws22-marketing` is not a shipped department, so it is a client team here;
+  // `billing-finance` IS shipped (finance-legal group). Seed both shapes.
+  run(
+    `INSERT OR IGNORE INTO workspaces (id, name, slug, description, icon, company_id, sort_order, created_at, updated_at)
+     VALUES ('billing-finance', 'Billing', 'billing-finance', 'Billing', '💳', 'default', 700, ?, ?)`,
+    [now(), now()],
+  );
+  const ins = (id: string, name: string, role: string, rt: string | null, ws: string) =>
+    run(
+      `INSERT OR IGNORE INTO agents (id, name, role, role_type, workspace_id, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+      [id, name, role, rt, ws, now(), now()],
+    );
+  // Shipped-department seed rows the runtime does not register.
+  ins('qc-agent-billing-finance', 'Billing & Finance QC Specialist', 'QC Specialist', 'qc', 'billing-finance');
+  ins('head-agent-billing-finance', 'Billing & Finance Department Head', 'Department Head', 'leadership', 'billing-finance');
+  // Another shipped department the board still showed: podcast seeds.
+  ins('podcast-editor', 'Podcast Editor', 'Podcast Editor', 'specialist', 'podcast');
+  // A client team's own rows (marketing is not a shipped department here).
+  ins('zz-ws22-client-helper', 'Client Helper', 'Client Helper', 'specialist', 'zz-ws22-marketing');
+  ins('zz-ws22-client-qc', 'Client QC', 'QC Specialist', 'qc', 'zz-ws22-marketing');
+
+  reconcileAgentRoster(DB(), registry());
+  const active = (id: string) =>
+    (DB().prepare('SELECT is_active FROM agents WHERE id = ?').get(id) as { is_active: number }).is_active;
+
+  assert.equal(active('qc-agent-billing-finance'), 0, 'a shipped department\'s unregistered trio row retires');
+  assert.equal(active('head-agent-billing-finance'), 0, 'a shipped department\'s unregistered head row retires');
+  assert.equal(active('podcast-editor'), 0, 'a shipped podcast seed row no longer in the roster retires');
+  assert.equal(active('zz-ws22-client-helper'), 1, 'a client team\'s own agent stays');
+  assert.equal(active('zz-ws22-client-qc'), 1, 'a client team\'s own QC agent stays');
+
+  // The listing route agrees with the table.
+  return agentsGET(req('/api/agents')).then(async (res) => {
+    const body = (await res.json()) as { agents: Array<{ id: string }> };
+    const ids = new Set(body.agents.map((a) => a.id));
+    assert.ok(!ids.has('qc-agent-billing-finance'), 'the board does not list a retired shipped seed');
+    assert.ok(ids.has('zz-ws22-client-helper'), 'the board still lists the client\'s own agent');
+  });
+});
+
+test('[ROW-F6] a 16-hex minted head retires in a shipped department and stays in a client team', () => {
+  // Mirrors the operator Mac exactly: `20deceba493f25be` (Billing Lead) and
+  // `a348ff96b0a4e0f6` (Legal Compliance Lead) sat in SHIPPED departments and
+  // stayed active; a custom team's own minted head is the client's and is kept.
+  run(
+    `INSERT OR IGNORE INTO workspaces (id, name, slug, description, icon, company_id, sort_order, created_at, updated_at)
+     VALUES ('zz-ws22-hexdept', 'ZZ WS22 Hex Dept', 'zz-ws22-hexdept', 'fixture', '🏢', 'default', 800, ?, ?)`,
+    [now(), now()],
+  );
+  const ins = (id: string, name: string, ws: string) =>
+    run(
+      `INSERT OR IGNORE INTO agents (id, name, role, role_type, workspace_id, is_active, created_at, updated_at)
+       VALUES (?, ?, 'Department Head', '', ?, 1, ?, ?)`,
+      [id, name, ws, now(), now()],
+    );
+  ins('0123456789abcdef', 'Billing Lead', 'billing-finance');
+  ins('fedcba9876543210', 'Client Team Head', 'zz-ws22-hexdept');
+  reconcileAgentRoster(DB(), registry());
+  const active = (id: string) =>
+    (DB().prepare('SELECT is_active FROM agents WHERE id = ?').get(id) as { is_active: number }).is_active;
+  assert.equal(active('0123456789abcdef'), 0, 'a minted head in a shipped department is not the client\'s agent');
+  assert.equal(active('fedcba9876543210'), 1, 'a minted head in a client team is kept (A16)');
+});
+
+test('[ROW-F6] the /agents board and GET /api/agents return the same active set', async () => {
+  // Regression for the screen that read the table directly and bypassed the
+  // active filter: the /agents board must never show more than the route.
+  reconcileAgentRoster(DB(), registry());
+  const res = await agentsGET(req('/api/agents'));
+  const body = (await res.json()) as { agents: Array<{ id: string }> };
+  const routeIds = new Set(body.agents.map((a) => a.id));
+  const boardIds = new Set(listPerformanceEligibleAgents().map((a) => a.id));
+  for (const id of boardIds) {
+    assert.ok(routeIds.has(id), `/agents board lists ${id} but GET /api/agents does not`);
+  }
+  assert.ok(!boardIds.has('zz-ws22-stale-healer'), 'a retired seed row never reaches the board');
 });
