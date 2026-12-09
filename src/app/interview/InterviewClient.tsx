@@ -633,6 +633,13 @@ function WelcomeScreen({
               textUnderlineOffset: '0.15em',
               background: 'none',
               border: 0,
+              /* K4 (DEC8): a bare text button measured 21.75px tall on an iPhone
+                 15 — under the 44px phone tap minimum. The text stays the same;
+                 only the tap box grows. */
+              display: 'inline-flex',
+              alignItems: 'center',
+              minHeight: '2.75rem',
+              padding: '0 0.25rem',
               cursor: 'pointer',
             }}
           >
