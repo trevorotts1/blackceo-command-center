@@ -123,7 +123,7 @@ export default function SOPProposalsPage() {
       body: JSON.stringify({ action: 'approve' }),
     });
     if (r.ok) load();
-    else showPlainError(r, 'SOP-APPROVE');
+    else showPlainError(r, 'PROPOSAL-APPROVE');
   }
 
   async function reject(id: string) {
@@ -137,7 +137,7 @@ export default function SOPProposalsPage() {
       setRejectReason('');
       load();
     } else {
-      showPlainError(r, 'SOP-REJECT');
+      showPlainError(r, 'PROPOSAL-REJECT');
     }
   }
 

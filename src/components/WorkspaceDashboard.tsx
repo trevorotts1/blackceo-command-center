@@ -846,7 +846,7 @@ function AddSopModal({
       if (res.ok && (data.success || data.id)) {
         onCreated();
       } else {
-        setError(plainError(null, 'SOP-ADD'));
+        setError(plainError(null, 'PROCEDURE-ADD'));
       }
     } catch {
       setError('Failed to add SOP');

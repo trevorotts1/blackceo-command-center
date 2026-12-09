@@ -21,6 +21,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { checkPlainMessage } from '../../src/lib/plain-message';
 
 /** The ten files this unit owns, exactly as `tickets/WS22-files.txt` lists them. */
 const OWNED_FILES = [
@@ -69,4 +70,25 @@ test('22-a: every changed component routes its failure through plain-error', () 
     (file) => !readFileSync(join(REPO, file), 'utf8').includes("from '@/lib/plain-error'"),
   );
   assert.deepEqual(missing, [], `components not using plain-error: ${missing.join(', ')}`);
+});
+
+test('22-a: every support code a screen shows passes checkPlainMessage', () => {
+  // A code is printed on the last line and the checker reads it too: a code
+  // holding a banned word ("SOP", "dispatch") makes the whole message fail.
+  const codes = new Set<string>();
+  for (const file of OWNED_FILES) {
+    const source = readFileSync(join(REPO, file), 'utf8');
+    for (const match of source.matchAll(/(?:plainError|showPlainError)\([^)]*?'([A-Z][A-Z0-9-]+)'/g)) {
+      codes.add(match[1]);
+    }
+  }
+  assert.ok(codes.size > 0, 'no support codes found — the guard would be vacuous');
+  const banned = [...codes].filter((code) => {
+    const message = `Code: ${code}\n`;
+    return checkPlainMessage(
+      `That did not go through.\nThis is on our side. Nothing was lost.\n\n` +
+      `Best next step: Try it once more or tap Try again.\n\n${message}`,
+    ).ok === false;
+  });
+  assert.deepEqual(banned, [], `support codes that fail the checker: ${banned.join(', ')}`);
 });

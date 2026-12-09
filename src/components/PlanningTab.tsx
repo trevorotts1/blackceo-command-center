@@ -165,7 +165,7 @@ export function PlanningTab({ taskId, onSpecLocked, engineNotice, initialStartEr
           }
 
           if (data.dispatchError) {
-            setError(plainError(null, 'PLAN-DISPATCH'));
+            setError(plainError(null, 'PLAN-START'));
           }
 
           if (data.complete && onSpecLocked) {
