@@ -121,17 +121,21 @@ export function headingHead(groupId: string, label: string, workspaces: Workspac
 }
 
 /**
- * The roster's agent count from a `/api/departments` payload, else the count of
- * `GET /api/agents` rows. null when unknown — never the specialty count.
+ * The roster's agent count from a `/api/departments` payload — the configured
+ * roster's size (`openclaw.json` `agents.entries` / `agents.list`; see the
+ * route's `rosterAgentCount`). null when the payload does not declare it: an
+ * honest gap, never the specialty count.
+ *
+ * NEVER the `GET /api/agents` row count: that table also holds the specialty
+ * rows a consolidated box folds away (414 on the operator Mac against a
+ * 15-agent roster — cc-agent-count-dedupe-scope.test.ts documents the same
+ * defect class). A number that is not the roster's is worse than no number.
  */
-export function rosterAgentCount(departmentsPayload: unknown, agentsPayload: unknown): number | null {
+export function rosterAgentCount(departmentsPayload: unknown): number | null {
   const declared = (departmentsPayload as { roster_agent_count?: unknown } | null | undefined)
     ?.roster_agent_count;
   if (typeof declared === 'number' && Number.isSafeInteger(declared) && declared > 0) return declared;
-  const agents = Array.isArray(agentsPayload)
-    ? agentsPayload
-    : (agentsPayload as { agents?: unknown } | null | undefined)?.agents;
-  return Array.isArray(agents) && agents.length > 0 ? agents.length : null;
+  return null;
 }
 
 /**

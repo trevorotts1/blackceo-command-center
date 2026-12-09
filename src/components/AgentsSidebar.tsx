@@ -206,22 +206,21 @@ export function groupItemsByHeading<T extends { id: string; department_group?: s
 
 
 /**
- * The roster's agent count from a `/api/departments` payload, else the count of
- * rows `GET /api/agents` returns — the Command Center's own roster table, which
- * is what its boards route to. null when neither is known, so a screen shows no
- * number rather than the specialty count.
+ * The roster's agent count from a `/api/departments` payload — the configured
+ * roster's size (`openclaw.json` `agents.entries` / `agents.list`; see the
+ * route's `rosterAgentCount`). null when the payload does not declare it, so
+ * the screen shows no number rather than a wrong one.
+ *
+ * NEVER the `GET /api/agents` row count: that table also holds the specialty
+ * rows a consolidated box folds away (414 on the operator Mac against a
+ * 15-agent roster — cc-agent-count-dedupe-scope.test.ts documents the same
+ * defect class). A number that is not the roster's is worse than no number.
  */
-export function rosterAgentCount(
-  departmentsPayload: unknown,
-  agentsPayload: unknown,
-): number | null {
+export function rosterAgentCount(departmentsPayload: unknown): number | null {
   const declared = (departmentsPayload as { roster_agent_count?: unknown } | null | undefined)
     ?.roster_agent_count;
   if (typeof declared === 'number' && Number.isSafeInteger(declared) && declared > 0) return declared;
-  const agents = Array.isArray(agentsPayload)
-    ? agentsPayload
-    : (agentsPayload as { agents?: unknown } | null | undefined)?.agents;
-  return Array.isArray(agents) && agents.length > 0 ? agents.length : null;
+  return null;
 }
 
 interface AgentsSidebarProps {
@@ -421,19 +420,9 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
         const body = await res.json();
         if (cancelled) return;
         if (Array.isArray(body?.departments)) setHeadRows(body.departments);
-        setRosterCount(rosterAgentCount(body, null));
+        setRosterCount(rosterAgentCount(body));
       } catch {
-        // Non-fatal: the header falls back to "Head Of <label>".
-      }
-      // WS5: the roster count also comes from /api/agents (the CC's own agents
-      // table) when /api/departments does not declare it.
-      try {
-        const ar = await fetch('/api/agents', { cache: 'no-store' });
-        if (!ar.ok || cancelled) return;
-        const agentBody = await ar.json();
-        setRosterCount((prior) => prior ?? rosterAgentCount(null, agentBody));
-      } catch {
-        // Non-fatal: no count is better than the specialty count.
+        // Non-fatal: the header falls back to "Head Of <label>" and shows no count.
       }
     })();
     return () => {

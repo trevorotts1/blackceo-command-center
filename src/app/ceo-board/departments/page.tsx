@@ -86,17 +86,14 @@ export default function DepartmentBreakdownsPage() {
       } catch {
         // The standard floor list stays in place; the view is never empty.
       }
-      // WS5: head names and the roster's own agent count.
+      // WS5: head names and the roster's own agent count (declared by
+      // /api/departments — never a raw agents-table count).
       try {
-        const [deptRes, agentsRes] = await Promise.all([
-          fetch('/api/departments', { cache: 'no-store' }),
-          fetch('/api/agents', { cache: 'no-store' }),
-        ]);
+        const deptRes = await fetch('/api/departments', { cache: 'no-store' });
         if (cancelled) return;
         const deptBody = deptRes.ok ? await deptRes.json() : null;
-        const agentsBody = agentsRes.ok ? await agentsRes.json() : null;
         setHeads(headsByGroup(deptBody));
-        setRosterCount(rosterAgentCount(deptBody, agentsBody));
+        setRosterCount(rosterAgentCount(deptBody));
       } catch {
         // Non-fatal: heads fall back to "Head Of <label>", no count is shown.
       }

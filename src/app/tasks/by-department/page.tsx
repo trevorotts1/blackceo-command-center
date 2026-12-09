@@ -92,15 +92,12 @@ function DepartmentPickerInner() {
         setWorkspaces(allWorkspaces);
         const name = companyData?.name || companyData?.company?.name || '';
         setCompanyName(name);
-        // WS5: the roster's own agent count (never the specialty count).
+        // WS5: the roster's own agent count (declared by /api/departments —
+        // never a raw agents-table count).
         try {
-          const [deptRes, agentsRes] = await Promise.all([
-            fetch('/api/departments', { cache: 'no-store' }),
-            fetch('/api/agents', { cache: 'no-store' }),
-          ]);
+          const deptRes = await fetch('/api/departments', { cache: 'no-store' });
           const deptBody = deptRes.ok ? await deptRes.json() : null;
-          const agentsBody = agentsRes.ok ? await agentsRes.json() : null;
-          setRosterCount(rosterAgentCount(deptBody, agentsBody));
+          setRosterCount(rosterAgentCount(deptBody));
         } catch {
           // Non-fatal: no count is better than a wrong one.
         }

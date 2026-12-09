@@ -189,15 +189,24 @@ test('[WS5] a row whose department_group is a shipped department stays under it;
 /* ── the roster-agent-count test ─────────────────────────────────────────── */
 
 test('[WS5] the count shown is the ROSTER count, never the specialty count', () => {
-  assert.equal(sidebarRosterCount({ roster_agent_count: 15 }, null), 15);
-  assert.equal(rosterAgentCount({ roster_agent_count: 15 }, null), 15);
-  // Fallback: the CC's own agents table, e.g. 16 rows.
-  const agentsPayload = { agents: Array.from({ length: 16 }, (_, i) => ({ id: `a${i}` })) };
-  assert.equal(sidebarRosterCount(null, agentsPayload), 16);
-  assert.equal(rosterAgentCount(null, agentsPayload), 16);
-  // A specialty count (30) is NEVER substituted: with neither source, no number.
-  assert.equal(sidebarRosterCount(null, null), null);
-  assert.equal(rosterAgentCount(null, null), null);
+  // The REAL contract: /api/departments declares the configured roster's size
+  // (openclaw.json agents.entries / agents.list — the registry the route's own
+  // head names come from), the screens read exactly that field.
+  assert.equal(sidebarRosterCount({ success: true, departments: [], roster_agent_count: 15 }), 15);
+  assert.equal(rosterAgentCount({ success: true, departments: [], roster_agent_count: 15 }), 15);
+  // No declared count: no number. The screens show nothing — never a guess.
+  assert.equal(sidebarRosterCount({ success: true, departments: [] }), null);
+  assert.equal(rosterAgentCount({ success: true, departments: [] }), null);
+  // The /api/agents row count (here 30, the specialty rows a consolidated box
+  // folds away) is NEVER substituted: the function does not even take it.
+  const agentsPayload = {
+    agents: Array.from({ length: 30 }, (_, i) => ({ id: `specialist-${i}` })),
+  };
+  // 30 rows is what a raw agents-table count would answer; the screens must
+  // never read it (cc-agent-count-dedupe-scope.test.ts documents the defect).
+  assert.notEqual(agentsPayload.agents.length, 15);
+  assert.equal(sidebarRosterCount({ success: true, departments: [] }), null);
+  assert.equal(rosterAgentCount({ success: true, departments: [] }), null);
   assert.equal(sidebarRosterCount({ roster_agent_count: 0 }, null), null, 'zero is not a roster count');
 });
 
@@ -205,6 +214,6 @@ test('[WS5] the roster count differs from the specialty count (the bug this test
   const specialties = DEPARTMENTS.reduce((n, d) => n + specialtiesOf(d.id).length, 0) + 1; // + general-task
   const roster = 15;
   assert.notEqual(roster, specialties, 'the two numbers must not be conflated');
-  assert.equal(sidebarRosterCount({ roster_agent_count: roster }, null), roster);
-  assert.equal(rosterAgentCount({ roster_agent_count: roster }, null), roster);
+  assert.equal(sidebarRosterCount({ roster_agent_count: roster }), roster);
+  assert.equal(rosterAgentCount({ roster_agent_count: roster }), roster);
 });

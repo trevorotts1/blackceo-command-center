@@ -18,6 +18,10 @@ export function makeFetch(dbPath: string) {
     }));
   const calls: string[] = [];
 
+  // The specialty rows the seats-to-filled workspaces test feeds /api/agents:
+  // the exact defect shape (a raw row count the roster must never be read from).
+  const specialistAgents = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `specialist-${i}` }));
+
   const stub = async (input: unknown): Promise<Response> => {
     const url = String(input);
     calls.push(url);
@@ -31,7 +35,7 @@ export function makeFetch(dbPath: string) {
 
   function resolve(url: string): Payload {
     if (url.startsWith('/api/workspaces')) return { body: stats };
-    if (url.startsWith('/api/agents')) return { body: { agents: [] } };
+    if (url.startsWith('/api/agents')) return { body: { agents: [{ id: 'main' }, ...specialistAgents(specialists)] } };
     if (url.startsWith('/api/openclaw/sessions')) return { body: [] };
     if (url.startsWith('/api/departments')) return { body: { success: true, departments: heads, roster_agent_count: roster } };
     if (url.startsWith('/api/interview/canonical-departments')) return { body: { mandatory: identities, universal_primary_vertical: [], floor: identities.length } };
