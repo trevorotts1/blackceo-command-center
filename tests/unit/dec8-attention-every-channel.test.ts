@@ -117,6 +117,10 @@ test.after(() => {
 
 test.beforeEach(() => {
   db.run("DELETE FROM events WHERE type = 'fanout_sent'");
+  // The answer path writes a legacy lifecycle `events` row bound to the task,
+  // and events.task_id has NO ON DELETE CASCADE. Clear those first or the
+  // DELETE FROM tasks below trips SQLITE_CONSTRAINT_FOREIGNKEY.
+  db.run('DELETE FROM events');
   db.run('DELETE FROM owner_questions');
   db.run('DELETE FROM approval_requests');
   db.run('DELETE FROM tasks');
