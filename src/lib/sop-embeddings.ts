@@ -72,6 +72,7 @@
  *   When absent: auto-detect selects Google first, OpenAI as optional fallback, then keyword-only.
  */
 
+import { createHash } from 'node:crypto';
 import { queryAll, queryOne, run, getDb } from '@/lib/db';
 import type { SOP } from '@/lib/sops';
 import { departmentGroupOf } from '@/lib/routing/departments.config';
@@ -358,6 +359,22 @@ export function buildSOPEmbedText(sop: Pick<SOP, 'name' | 'task_keywords' | 'ste
   }
 
   return parts.join(' | ');
+}
+
+/**
+ * ROW E5 — the sha256 of the EXACT text this SOP would embed today.
+ *
+ * `sop_embeddings.content_sha` stores this value next to the vector. A row whose
+ * stored sha differs from this is stale: the procedure's text changed after the
+ * vector was made. Empty/NULL on a row means it predates the column and its
+ * freshness cannot be proven — callers must treat that as stale, never fresh.
+ *
+ * Only the embed-text inputs are hashed (`name`, `description`, `task_keywords`,
+ * first 8 step names). A pure `department` move (migration 188) is deliberately
+ * NOT part of the text, so it can never mark a row stale.
+ */
+export function computeSOPContentSha(sop: Pick<SOP, 'name' | 'task_keywords' | 'steps' | 'description'>): string {
+  return createHash('sha256').update(buildSOPEmbedText(sop), 'utf8').digest('hex');
 }
 
 // ---------------------------------------------------------------------------
@@ -838,6 +855,8 @@ export interface SOPEmbeddingRow {
   embedding_model: string;
   embedding_dims: number;
   embedded_at: string;
+  /** sha256 of the embed text this vector was made from (migration 190). NULL on pre-190 rows. */
+  content_sha?: string | null;
 }
 
 /**
@@ -1025,14 +1044,15 @@ export async function storeEmbeddingForSOP(sop: SOP): Promise<void> {
     const blob = float32ToBuffer(embedding);
     const now = new Date().toISOString();
     run(
-      `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at, content_sha)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(sop_id) DO UPDATE SET
          embedding = excluded.embedding,
          embedding_model = excluded.embedding_model,
          embedding_dims = excluded.embedding_dims,
-         embedded_at = excluded.embedded_at`,
-      [sop.id, blob, provider.model, provider.dims, now]
+         embedded_at = excluded.embedded_at,
+         content_sha = excluded.content_sha`,
+      [sop.id, blob, provider.model, provider.dims, now, computeSOPContentSha(sop)]
     );
   } catch (err) {
     console.warn('[sop-embeddings] storeEmbeddingForSOP failed (non-fatal):', (err as Error).message);

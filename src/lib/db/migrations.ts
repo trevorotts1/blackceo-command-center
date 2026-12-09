@@ -9448,6 +9448,33 @@ export const migrations: Migration[] = [
       );
     },
   },
+  {
+    id: '190',
+    name: 'sop_embeddings_content_sha',
+    up: (db) => {
+      // ROW E5 (DEC8 order 6, spec addendum WS14-b): search data must match the
+      // procedure's CURRENT text. Before this column nothing recorded WHICH text
+      // a vector was made from, so 426 rows on the operator Mac written Nov 13
+      // were silently serving procedures edited Dec 7 and 8 — no way to tell a
+      // stale vector from a fresh one.
+      //
+      // `content_sha` is the sha256 of buildSOPEmbedText(sop) — exactly the text
+      // that was embedded. A row whose stored sha differs from the sha of today's
+      // embed text is stale and must be re-embedded. Empty/NULL means "made
+      // before this column existed" and is reported stale (never guessed fresh).
+      //
+      // Additive and idempotent: no row is read, changed or deleted here.
+      const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map(
+        (c) => c.name,
+      );
+      if (cols.includes('content_sha')) {
+        console.log('[Migration 190] sop_embeddings.content_sha already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE sop_embeddings ADD COLUMN content_sha TEXT');
+      console.log('[Migration 190] sop_embeddings.content_sha added (existing rows left NULL = reported stale)');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
