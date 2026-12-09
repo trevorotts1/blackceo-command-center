@@ -659,7 +659,7 @@ test('(d) SOURCE SCAN: exactly the sanctioned writers zero dispatch_attempts —
   const SANCTIONED = new Map<string, string>([
     [
       'src/lib/task-dispatcher.ts',
-      'recordDispatchSuccess — the single success-path reset, non-preserve branch only',
+      'recordDispatchSuccess success-path reset (non-preserve branch) plus the G16 gateway_down cycle reset in recordDispatchFailure, bounded by GATEWAY_CAP_CYCLES (pinned by d2/d2b)',
     ],
     [
       'scripts/remediate/unfreeze-sovereignty-blocks.ts',
@@ -730,7 +730,9 @@ test('(d2) SOURCE SCAN: the one automatic writer zeroes ONLY on a genuine succes
 
   const fnLine = lineOf('function recordDispatchSuccess');
   const preserveBranchLine = lineOf('opts.preserveAttempts', fnLine);
-  const zeroingHit = scanZeroingWrites().find((h) => h.file === rel);
+  // The G16 gateway_down cycle site (recordDispatchFailure) sits BEFORE this
+  // function and is pinned separately by (d2b); this test pins the success path.
+  const zeroingHit = scanZeroingWrites().find((h) => h.file === rel && h.line > fnLine);
   assert.ok(zeroingHit, `${rel} must contain exactly the sanctioned zeroing write`);
 
   // The reset must sit AFTER the preserveAttempts branch, i.e. it is the ELSE —
@@ -747,6 +749,32 @@ test('(d2) SOURCE SCAN: the one automatic writer zeroes ONLY on a genuine succes
     !/dispatch_attempts\s*=\s*(?:0|null|NULL)/.test(preserveBlock),
     'the { preserveAttempts: true } branch must NOT zero dispatch_attempts',
   );
+});
+
+test('(d2b) SOURCE SCAN: the one other zeroing site is the G16 gateway_down cycle, bounded by GATEWAY_CAP_CYCLES', () => {
+  const rel = 'src/lib/task-dispatcher.ts';
+  const lines = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').split('\n');
+  const successFn = lines.findIndex((l) => l.includes('function recordDispatchSuccess')) + 1;
+  const failFn = lines.findIndex((l) => l.includes('function recordDispatchFailure')) + 1;
+  assert.ok(failFn > 0 && successFn > 0, 'both dispatcher recorders must exist');
+
+  const hits = scanZeroingWrites().filter((h) => h.file === rel);
+  const cycleHits = hits.filter((h) => h.line < successFn);
+  assert.equal(cycleHits.length, 1, `exactly one zeroing write outside recordDispatchSuccess is sanctioned (the G16 cycle); found ${cycleHits.length}`);
+  const hit = cycleHits[0];
+  assert.ok(hit.line > failFn, 'the G16 cycle reset must live inside recordDispatchFailure');
+
+  // The guard: the enclosing `if` must be gateway_down only, never a hard block,
+  // and bounded by the persisted cycle count (so it cannot loop forever).
+  const guard = lines.slice(Math.max(0, hit.line - 20), hit.line).join('\n');
+  assert.ok(/!opts\.hardBlock/.test(guard), 'G16 cycle must exclude hard blocks');
+  assert.ok(/opts\.reason === 'gateway_down'/.test(guard), 'G16 cycle must be gateway_down only');
+  assert.ok(/gatewayCyclesUsed\(taskId\)\s*<\s*GATEWAY_CAP_CYCLES/.test(guard), 'G16 cycle must be bounded by GATEWAY_CAP_CYCLES');
+
+  // Each reset records a persisted cycle event in the same block, which is what
+  // gatewayCyclesUsed counts: at most GATEWAY_CAP_CYCLES (3) resets per task.
+  const after = lines.slice(hit.line - 1, hit.line + 14).join('\n');
+  assert.ok(/INSERT INTO events/.test(after) && /GATEWAY_CYCLE_EVENT_TYPE/.test(after), 'each G16 reset must persist a cycle event');
 });
 
 test('(d3) SOURCE SCAN: the only other zeroing site is the operator-gated remediation script', () => {
