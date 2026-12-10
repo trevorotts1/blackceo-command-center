@@ -166,6 +166,7 @@ async function main(): Promise<void> {
   const {
     resolveEmbeddingProvider,
     buildSOPEmbedText,
+    computeSOPContentSha,
     fetchEmbedding,
     float32ToBuffer,
     countStaleGoogleEmbeddings,
@@ -177,6 +178,40 @@ async function main(): Promise<void> {
     sopDepartmentGroup,
   } = emb;
 
+  /**
+   * ROW E5 — a stored vector is stale when the procedure's CURRENT embed text
+   * differs from the text the vector was made from. Two ways that shows up:
+   *   'changed'    — content_sha is recorded and differs from today's sha.
+   *   'unrecorded' — no content_sha (row predates migration 191) AND the
+   *                  procedure was updated AFTER the vector was made, so the
+   *                  vector may be behind its text. Treated as stale, never
+   *                  guessed fresh.
+   * A row with no content_sha whose procedure was NOT updated after
+   * `embedded_at` is provably fresh: its vector was made from the current text,
+   * so a run records the sha without re-embedding it.
+   * Only embed-text inputs are hashed (name, description, keywords, first 8 step
+   * names), so a pure department move (migration 188) is never stale.
+   */
+  type StoredRow = { sop_id: string; embedded_at: string; content_sha: string | null; embedding_model: string };
+
+  const asUtcMs = (value: string | null | undefined): number => {
+    const s = (value ?? '').trim();
+    if (!s) return Number.NaN;
+    const spaceForm = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(s);
+    // SQLite datetime('now') is UTC; app writers use ISO-8601.
+    return Date.parse(spaceForm ? `${spaceForm[1]}T${spaceForm[2]}Z` : s);
+  };
+
+  const contentStaleReason = (sop: SOP, row: StoredRow | undefined): 'changed' | 'unrecorded' | null => {
+    if (!row) return null; // no vector at all — that is the unembedded path, not a content mismatch
+    const stored = (row.content_sha ?? '').trim();
+    if (stored) return stored === computeSOPContentSha(sop) ? null : 'changed';
+    const embeddedAt = asUtcMs(row.embedded_at);
+    const updatedAt = asUtcMs(sop.updated_at);
+    if (Number.isNaN(embeddedAt) || Number.isNaN(updatedAt)) return 'unrecorded';
+    return updatedAt > embeddedAt ? 'unrecorded' : null;
+  };
+
   // ----- --check-stale: every live procedure with no true vector, then exit -----
   // DEC8 WS14-b (order row E5): a retired model was the ONLY thing this counted,
   // so a live procedure with no vector at all still exited 0. It now counts all
@@ -185,6 +220,30 @@ async function main(): Promise<void> {
   if (checkStale) {
     const staleGoogle = countStaleGoogleEmbeddings();
     const s = checkSOPEmbeddingStaleness();
+    // ROW E5 (PR #994): procedure-text change counts on the active model,
+    // printed alongside the WS14-b report so both formats stay true.
+    // Helpers above (contentStaleReason/asUtcMs) mirror checkSOPEmbeddingStaleness.
+    let contentChanged = 0;
+    let contentUnrecorded = 0;
+    try {
+      const liveSOPsForText = queryAll<SOP>('SELECT * FROM sops WHERE deleted_at IS NULL', []);
+      const storedRowsForText = queryAll<StoredRow>(
+        'SELECT sop_id, embedded_at, content_sha, embedding_model FROM sop_embeddings',
+        []
+      );
+      const storedByIdForText = new Map(storedRowsForText.map((r) => [r.sop_id, r]));
+      const activeModelForText = resolveEmbeddingProvider().model || null;
+      for (const sop of liveSOPsForText) {
+        const row = storedByIdForText.get(sopEmbeddingRowKey(sop));
+        if (!row) continue;
+        if (activeModelForText && row.embedding_model !== activeModelForText) continue;
+        const reason = contentStaleReason(sop, row);
+        if (reason === 'changed') contentChanged++;
+        else if (reason === 'unrecorded') contentUnrecorded++;
+      }
+    } catch {
+      // sop_embeddings absent: the tablePresent line already reports it.
+    }
     console.log('[backfill-sop-embeddings] --check-stale report:');
     if (!s.tablePresent) {
       console.log('  sop_embeddings table absent (migration 057 not run) — every procedure needs a vector.');
@@ -197,6 +256,8 @@ async function main(): Promise<void> {
     console.log(`  Unstamped, provably unchanged       : ${s.unverifiedSafe} (stampable, no re-embed)`);
     console.log(`  Rows that need an embed             : ${s.needsEmbed}`);
     console.log(`  Retired-model rows (${staleGoogle.retiredModel}): ${staleGoogle.stale} of ${staleGoogle.total}`);
+    console.log(`  Stale rows (procedure text changed after its vector): ${contentChanged}`);
+    console.log(`  Stale rows (no recorded text hash, procedure edited after its vector): ${contentUnrecorded}`);
     // E4 (DEC8 order 6) coverage view from main: live procedures vs vectors on the active model.
     const cov = countLiveSopVectorCoverage(s.activeModel || '');
     console.log(`  Live procedures (non-deleted)       : ${cov.liveProcedures}`);
@@ -312,6 +373,38 @@ async function main(): Promise<void> {
   // ----- discover work -----
   const allSOPs = queryAll<SOP>('SELECT * FROM sops WHERE deleted_at IS NULL', []);
 
+  // ROW E5 — first run after migration 191 records content_sha on every row that
+  // is provably fresh (same model, procedure NOT updated since its vector), so
+  // the next run can tell a genuine text change from "predates the column".
+  // Nothing is re-embedded here: rows on another model, or whose procedure moved
+  // after the vector, are left for the normal (and model-drift) paths below.
+  if (!dryRun) {
+    const storedRows = queryAll<StoredRow>(
+      'SELECT sop_id, embedded_at, content_sha, embedding_model FROM sop_embeddings',
+      []
+    );
+    const currentById = new Map(
+      allSOPs.map((sop) => [sopEmbeddingRowKey(sop), { sha: computeSOPContentSha(sop), sop }] as const)
+    );
+    let recorded = 0;
+    for (const row of storedRows) {
+      if ((row.content_sha ?? '').trim()) continue;
+      if (row.embedding_model !== provider.model) continue;
+      const current = currentById.get(row.sop_id);
+      if (!current) continue; // procedure deleted or re-keyed — not ours to stamp
+      const embeddedAt = asUtcMs(row.embedded_at);
+      const updatedAt = asUtcMs(current.sop.updated_at);
+      if (Number.isNaN(embeddedAt) || Number.isNaN(updatedAt) || updatedAt > embeddedAt) continue;
+      run('UPDATE sop_embeddings SET content_sha = ? WHERE sop_id = ?', [current.sha, row.sop_id]);
+      recorded++;
+    }
+    if (recorded > 0) {
+      console.log(
+        `[backfill-sop-embeddings] content_sha: recorded on ${recorded} provably-fresh row(s) (no re-embed)`
+      );
+    }
+  }
+
   let toEmbed: SOP[];
   if (forceReEmbed) {
     toEmbed = allSOPs;
@@ -394,7 +487,7 @@ async function main(): Promise<void> {
              embedding_dims = excluded.embedding_dims,
              embedded_at = excluded.embedded_at,
              content_sha = excluded.content_sha`,
-          [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now, sopEmbedTextSha(sop)]
+          [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now, computeSOPContentSha(sop)]
         );
         embedded++;
         process.stdout.write(`  ✓ ${sop.name}\n`);
