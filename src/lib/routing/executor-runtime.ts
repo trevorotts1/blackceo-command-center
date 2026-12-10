@@ -24,12 +24,24 @@ export const DEPARTMENT_HEAD_FALLBACK = 'core-v1';
  * before this change — same lookups, same order, same null.
  */
 function coreRosterModel(): boolean {
-  try {
-    const state = JSON.parse(fs.readFileSync(buildStatePath(), 'utf8')) as { rosterModel?: unknown };
-    return state?.rosterModel === DEPARTMENT_HEAD_FALLBACK;
-  } catch {
-    return false;
+  // ROW-A24: the converter (`core-company-convert.py`, and build-workforce.py on
+  // a new build) writes `rosterModel` into `<openclaw root>/workspace/
+  // .workforce-build-state.json`. The interview resolver's workspace
+  // (`agents.defaults.workspace`) can be a DIFFERENT folder — on the operator
+  // Mac it is `~/clawd`, which carries no build state at all — so reading only
+  // `buildStatePath()` left the head fallback permanently off on a converted
+  // box. Read both; the marker in either build-state file means "converted".
+  const candidates = [
+    buildStatePath(),
+    path.join(resolveOpenClawRuntimeRoot(), 'workspace', '.workforce-build-state.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const state = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { rosterModel?: unknown };
+      if (state?.rosterModel === DEPARTMENT_HEAD_FALLBACK) return true;
+    } catch { /* try the next candidate */ }
   }
+  return false;
 }
 
 /** The runtime ids this installation's registry lists, or null when unreadable. */

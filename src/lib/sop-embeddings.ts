@@ -361,22 +361,130 @@ export function buildSOPEmbedText(sop: Pick<SOP, 'name' | 'task_keywords' | 'ste
   return parts.join(' | ');
 }
 
+// SQLite datetime('now') writes space-separated UTC; app writers use ISO-8601
+// with Z. Date.parse treats the space form as LOCAL time, which shifted the
+// unstamped-row verdict by the box timezone offset. Parse space form as UTC
+// (ROW E5 / PR #994; main's checkSOPEmbeddingStaleness uses this too).
+function parseUtcMs(value: string | null | undefined): number {
+  const s = (value ?? '').trim();
+  if (!s) return Number.NaN;
+  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(s);
+  return Date.parse(m ? `${m[1]}T${m[2]}Z` : s);
+}
+
 /**
- * ROW E5 — the sha256 of the EXACT text this SOP would embed today.
- *
- * `sop_embeddings.content_sha` stores this value next to the vector. A row whose
- * stored sha differs from this is stale: the procedure's text changed after the
- * vector was made. Empty/NULL on a row means it predates the column and its
- * freshness cannot be proven — callers must treat that as stale, never fresh.
- *
- * Only the embed-text inputs are hashed (`name`, `description`, `task_keywords`,
- * first 8 step names). A pure `department` move (migration 188) is deliberately
- * NOT part of the text, so it can never mark a row stale.
+ * DEC8 WS14-b (order row E5): the sha256 of the exact text a vector was made
+ * from. Stored on the sop_embeddings row (migration 191) so a later run can
+ * tell "this vector still matches its procedure" from "the procedure was
+ * edited after the vector was made" WITHOUT trusting timestamps alone (a
+ * department move, WS6/migration 188, changes `department` and must NOT count
+ * as a content change — the embedded text never contains it).
  */
-export function computeSOPContentSha(sop: Pick<SOP, 'name' | 'task_keywords' | 'steps' | 'description'>): string {
+export function sopEmbedTextSha(sop: Pick<SOP, 'name' | 'task_keywords' | 'steps' | 'description'>): string {
   return createHash('sha256').update(buildSOPEmbedText(sop), 'utf8').digest('hex');
 }
 
+// ROW E5 (PR #994) name for the same hash — kept as an alias so both
+// call-site spellings resolve to one implementation.
+export const computeSOPContentSha = sopEmbedTextSha;
+
+export interface SOPStaleReport {
+  /** Live procedures with no vector at all. */
+  missing: number;
+  /** Vectors on a model other than the active one. */
+  wrongModel: number;
+  /** Vectors whose stored content_sha differs from today's embed text. */
+  contentChanged: number;
+  /** Vectors with no content_sha, on a procedure NOT edited after the vector was made (safe to stamp). */
+  unverifiedSafe: number;
+  /** Vectors with no content_sha, on a procedure edited after the vector was made (cannot be proven). */
+  unverifiedDirty: number;
+  /** missing + wrongModel + contentChanged + unverifiedDirty — the rows a run must re-embed. */
+  needsEmbed: number;
+  /** Ids of the rows that need an embed, so a run touches exactly those. */
+  needsEmbedIds: string[];
+  /** Ids whose empty content_sha can be stamped without re-embedding. */
+  stampIds: string[];
+  activeModel: string;
+  tablePresent: boolean;
+}
+
+/**
+ * Every live procedure's vector, checked against the active provider model and
+ * against today's embed text. Read-only; never embeds and never writes.
+ *
+ * A procedure edited on Dec 7-8 after a Nov-13 vector is found by `content_sha`
+ * (exact), not by comparing `updated_at` > `embedded_at` — that comparison is
+ * the fallback ONLY for rows this migration has not stamped yet, and it is
+ * deliberately conservative: such a row is reported `unverifiedDirty` (needs a
+ * re-embed) rather than assumed clean.
+ */
+export function checkSOPEmbeddingStaleness(): SOPStaleReport {
+  const provider = resolveEmbeddingProvider();
+  const empty: SOPStaleReport = {
+    missing: 0, wrongModel: 0, contentChanged: 0, unverifiedSafe: 0, unverifiedDirty: 0,
+    needsEmbed: 0, needsEmbedIds: [], stampIds: [], activeModel: provider.model, tablePresent: false,
+  };
+  const db = getDb();
+  const hasTable = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sop_embeddings'")
+    .get();
+  if (!hasTable) return empty;
+  empty.tablePresent = true;
+
+  const hasSha = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[])
+    .some((c) => c.name === 'content_sha');
+
+  const live = queryAll<SOP>(
+    `SELECT id, name, description, task_keywords, steps, created_at, updated_at
+       FROM sops WHERE deleted_at IS NULL`,
+    []
+  );
+  const byId = new Map<string, { embedding_model: string; content_sha: string | null; embedded_at: string }>();
+  for (const r of queryAll<{ sop_id: string; embedding_model: string; content_sha: string | null; embedded_at: string }>(
+    `SELECT sop_id, embedding_model, ${hasSha ? 'content_sha' : 'NULL AS content_sha'}, embedded_at FROM sop_embeddings`,
+    []
+  )) {
+    byId.set(r.sop_id, r);
+  }
+
+  const report = empty;
+  for (const sop of live) {
+    const id = sopEmbeddingRowKey(sop);
+    const row = byId.get(id);
+    if (!row) {
+      report.missing++;
+      report.needsEmbedIds.push(id);
+      continue;
+    }
+    if (provider.name !== 'none' && row.embedding_model !== provider.model) {
+      report.wrongModel++;
+      report.needsEmbedIds.push(id);
+      continue;
+    }
+    if (!hasSha || !row.content_sha) {
+      // No recorded hash: prove it by timestamp. `updated_at` is maintained by
+      // every real edit path (PATCH /api/sops/[id] sets it); a procedure not
+      // edited since the vector was made still has today's text.
+      const updated = parseUtcMs(sop.updated_at ?? sop.created_at);
+      const embedded = parseUtcMs(row.embedded_at);
+      if (Number.isFinite(updated) && Number.isFinite(embedded) && updated <= embedded) {
+        report.unverifiedSafe++;
+        report.stampIds.push(id);
+      } else {
+        report.unverifiedDirty++;
+        report.needsEmbedIds.push(id);
+      }
+      continue;
+    }
+    if (row.content_sha !== sopEmbedTextSha(sop)) {
+      report.contentChanged++;
+      report.needsEmbedIds.push(id);
+    }
+  }
+  report.needsEmbed = report.needsEmbedIds.length;
+  return report;
+}
 // ---------------------------------------------------------------------------
 // OpenAI API calls
 // ---------------------------------------------------------------------------

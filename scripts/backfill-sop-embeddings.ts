@@ -170,6 +170,8 @@ async function main(): Promise<void> {
     fetchEmbedding,
     float32ToBuffer,
     countStaleGoogleEmbeddings,
+    checkSOPEmbeddingStaleness,
+    sopEmbedTextSha,
     countLiveSopVectorCoverage,
     PINNED_GOOGLE_MODEL,
     sopEmbeddingRowKey,
@@ -210,63 +212,72 @@ async function main(): Promise<void> {
     return updatedAt > embeddedAt ? 'unrecorded' : null;
   };
 
-  // ----- --check-stale: report stale rows (model or text) and exit -----
+  // ----- --check-stale: every live procedure with no true vector, then exit -----
+  // DEC8 WS14-b (order row E5): a retired model was the ONLY thing this counted,
+  // so a live procedure with no vector at all still exited 0. It now counts all
+  // four ways a vector can be wrong (missing / wrong model / content changed /
+  // unstamped and unprovable) and exits 1 when any is non-zero.
   if (checkStale) {
-    const { stale, total, pinnedModel, retiredModel } = countStaleGoogleEmbeddings();
-
-    const liveSOPs = queryAll<SOP>('SELECT * FROM sops WHERE deleted_at IS NULL', []);
-    const storedRows = queryAll<StoredRow>(
-      'SELECT sop_id, embedded_at, content_sha, embedding_model FROM sop_embeddings',
-      []
-    );
-    const storedById = new Map(storedRows.map((r) => [r.sop_id, r]));
-    // Content staleness is only meaningful for rows already on the active model;
-    // a retired-model row is re-embedded by the model-drift path anyway.
-    const activeModel = resolveEmbeddingProvider().model || null;
+    const staleGoogle = countStaleGoogleEmbeddings();
+    const s = checkSOPEmbeddingStaleness();
+    // ROW E5 (PR #994): procedure-text change counts on the active model,
+    // printed alongside the WS14-b report so both formats stay true.
+    // Helpers above (contentStaleReason/asUtcMs) mirror checkSOPEmbeddingStaleness.
     let contentChanged = 0;
     let contentUnrecorded = 0;
-    for (const sop of liveSOPs) {
-      const row = storedById.get(sopEmbeddingRowKey(sop));
-      if (!row) continue;
-      if (activeModel && row.embedding_model !== activeModel) continue;
-      const reason = contentStaleReason(sop, row);
-      if (reason === 'changed') contentChanged++;
-      else if (reason === 'unrecorded') contentUnrecorded++;
+    try {
+      const liveSOPsForText = queryAll<SOP>('SELECT * FROM sops WHERE deleted_at IS NULL', []);
+      const storedRowsForText = queryAll<StoredRow>(
+        'SELECT sop_id, embedded_at, content_sha, embedding_model FROM sop_embeddings',
+        []
+      );
+      const storedByIdForText = new Map(storedRowsForText.map((r) => [r.sop_id, r]));
+      const activeModelForText = resolveEmbeddingProvider().model || null;
+      for (const sop of liveSOPsForText) {
+        const row = storedByIdForText.get(sopEmbeddingRowKey(sop));
+        if (!row) continue;
+        if (activeModelForText && row.embedding_model !== activeModelForText) continue;
+        const reason = contentStaleReason(sop, row);
+        if (reason === 'changed') contentChanged++;
+        else if (reason === 'unrecorded') contentUnrecorded++;
+      }
+    } catch {
+      // sop_embeddings absent: the tablePresent line already reports it.
     }
-    const contentStale = contentChanged + contentUnrecorded;
-
-
-    const { liveProcedures, missingVector, offActiveModel } = countLiveSopVectorCoverage(activeModel);
     console.log('[backfill-sop-embeddings] --check-stale report:');
-    console.log(`  Live procedures (non-deleted): ${liveProcedures}`);
-    console.log(`  Live procedures with no vector: ${missingVector}`);
-    console.log(`  Active model               : ${activeModel || '(none configured)'}`);
-    console.log(`  Live vectors off active model: ${offActiveModel}`);
-    console.log(`  Total SOP embeddings in DB : ${total}`);
-    console.log(`  Stale rows (${retiredModel}): ${stale}`);
-    console.log(`  Pinned model (target)      : ${pinnedModel}`);
+    if (!s.tablePresent) {
+      console.log('  sop_embeddings table absent (migration 057 not run) — every procedure needs a vector.');
+    }
+    console.log(`  Active model                        : ${s.activeModel || '(none configured)'}`);
+    console.log(`  Live procedures with NO vector      : ${s.missing}`);
+    console.log(`  Vectors on a different model        : ${s.wrongModel}`);
+    console.log(`  Vectors older than the SOP text     : ${s.contentChanged}`);
+    console.log(`  Unstamped, SOP edited since vector  : ${s.unverifiedDirty}`);
+    console.log(`  Unstamped, provably unchanged       : ${s.unverifiedSafe} (stampable, no re-embed)`);
+    console.log(`  Rows that need an embed             : ${s.needsEmbed}`);
+    console.log(`  Retired-model rows (${staleGoogle.retiredModel}): ${staleGoogle.stale} of ${staleGoogle.total}`);
     console.log(`  Stale rows (procedure text changed after its vector): ${contentChanged}`);
     console.log(`  Stale rows (no recorded text hash, procedure edited after its vector): ${contentUnrecorded}`);
-    if (missingVector > 0 || offActiveModel > 0 || stale > 0 || contentStale > 0) {
+    // E4 (DEC8 order 6) coverage view from main: live procedures vs vectors on the active model.
+    const cov = countLiveSopVectorCoverage(s.activeModel || '');
+    console.log(`  Live procedures (non-deleted)       : ${cov.liveProcedures}`);
+    console.log(`  Live procedures with no vector: ${cov.missingVector}`);
+    console.log(`  Live vectors off active model: ${cov.offActiveModel}`);
+    if (s.needsEmbed > 0 || staleGoogle.stale > 0 || cov.missingVector > 0 || cov.offActiveModel > 0) {
       console.log('');
-      if (missingVector > 0) {
-        console.log(`  ⚠️  ACTION REQUIRED: ${missingVector} live procedure(s) have NO search data (no vector).`);
+      if (cov.missingVector > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${cov.missingVector} live procedure(s) have NO search data (no vector).`);
       }
-      if (offActiveModel > 0) {
-        console.log(`  ⚠️  ACTION REQUIRED: ${offActiveModel} live vector(s) are on a model other than ${activeModel || '(active)'}.`);
+      if (cov.offActiveModel > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${cov.offActiveModel} live vector(s) are on a model other than ${s.activeModel || '(active)'}.`);
       }
-      if (stale > 0) {
-        console.log(`  ⚠️  ACTION REQUIRED: ${stale} row(s) must be re-embedded with ${pinnedModel}`);
-      }
-      if (contentStale > 0) {
-        console.log(`  ⚠️  ACTION REQUIRED: ${contentStale} row(s) were made from older procedure text`);
-      }
-      console.log(`  Run: SOP_EMBEDDING_PROVIDER=google GOOGLE_API_KEY=<key> tsx scripts/backfill-sop-embeddings.ts`);
+      console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale, cov.missingVector, cov.offActiveModel)} row(s) must be re-embedded.`);
+      console.log('  Run: tsx scripts/backfill-sop-embeddings.ts   (a normal run re-embeds exactly these rows)');
       process.exit(1); // non-zero so CI / health checks can detect this state
-    } else {
-      console.log('  ✓ Every live procedure has search data on the active model and matches its procedure text.');
-      process.exit(0);
     }
+    console.log('  No stale embeddings detected. Every live procedure has a vector for its current text.');
+    console.log('  ✓ Every live procedure has search data on the active model.');
+    process.exit(0);
   }
 
   // ----- resolve provider -----
@@ -398,28 +409,39 @@ async function main(): Promise<void> {
   if (forceReEmbed) {
     toEmbed = allSOPs;
   } else {
-    // Skip SOPs that already have a row in sop_embeddings for the ACTIVE provider model
-    // AND whose vector was made from the procedure's current text (ROW E5).
-    // SOPs embedded with a different model, a changed description/keywords/steps,
-    // or no recorded content hash (and edited since their vector) are re-embedded.
-    const storedRows = queryAll<StoredRow>(
-      'SELECT sop_id, embedded_at, content_sha, embedding_model FROM sop_embeddings',
-      []
-    );
-    const storedById = new Map(storedRows.map((r) => [r.sop_id, r]));
-    toEmbed = allSOPs.filter((sop) => {
-      const row = storedById.get(sopEmbeddingRowKey(sop));
-      // Embed when there is no row, or the row is another provider/model.
-      if (!row || row.embedding_model !== provider.model) return true;
-      // Embed when the vector is behind the procedure's current text.
-      return contentStaleReason(sop, row) !== null;
-    });
+    // DEC8 WS14-b: skip only a row that is TRUE for today's text — same model
+    // AND the same content_sha. A row whose procedure was edited after its
+    // vector was made is work again (it used to be skipped forever, which is
+    // how 426 edited procedures kept Nov-13 vectors). A row with no recorded
+    // sha is work unless the procedure was provably not edited since (the
+    // checkSOPEmbeddingStaleness rule, the same one --check-stale reports).
+    const stale = checkSOPEmbeddingStaleness();
+    const workIds = new Set(stale.needsEmbedIds);
+    toEmbed = allSOPs.filter((sop) => workIds.has(sopEmbeddingRowKey(sop)));
+
+    // Rows with no recorded sha that are provably unchanged: stamp them so the
+    // next run does no timestamp guesswork. Never touches a vector.
+    if (stale.stampIds.length > 0) {
+      const hasSha = (db.getDb().prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[])
+        .some((c) => c.name === 'content_sha');
+      if (hasSha) {
+        for (const id of stale.stampIds) {
+          const sop = allSOPs.find((s) => sopEmbeddingRowKey(s) === id);
+          if (!sop) continue;
+          run('UPDATE sop_embeddings SET content_sha = ? WHERE sop_id = ? AND (content_sha IS NULL OR content_sha = ?)',
+            [sopEmbedTextSha(sop), id, '']);
+        }
+        console.log(
+          `[backfill-sop-embeddings] Stamped content_sha on ${stale.stampIds.length} provably-unchanged row(s) — no embed call.`
+        );
+      }
+    }
   }
 
   console.log(`[backfill-sop-embeddings] Total SOPs in DB (non-deleted): ${allSOPs.length}`);
   console.log(
     `[backfill-sop-embeddings] SOPs to embed: ${toEmbed.length}` +
-    `${forceReEmbed ? ' (force mode)' : ` (skipping already-embedded with model=${provider.model})`}`
+    `${forceReEmbed ? ' (force mode)' : ` (skipping rows whose vector still matches model=${provider.model} and today's text)`}`
   );
 
   if (dryRun) {
