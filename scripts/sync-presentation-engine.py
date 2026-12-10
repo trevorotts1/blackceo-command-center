@@ -19,7 +19,7 @@ canonically. The copy is now GENERATED OUTPUT, never hand-edited:
           file present with matching blob SHA and sha256, no unlisted
           files, the recorded digest recomputes, and the engine contract
           invariants hold. This is the CI parity gate (warn-first; see
-          .github/workflows/presentation-engine-parity.yml).
+          .github/workflows/qc-cc.yml, job "Static checks").
   drift   Compare the pinned commit against a source checkout's current
           package tree and report the delta. Used by the weekly drift
           workflow (.github/workflows/presentation-engine-drift.yml).

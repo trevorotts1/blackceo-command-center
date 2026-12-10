@@ -8,6 +8,13 @@ name: QC Command Center
 # scored by an independent agent (not the writer). Self-assessed entries
 # without a following independent correction fail the gate.
 #
+# CHECKS CLEANUP: the old per-guard jobs each spent about three minutes on the
+# same `npm ci` before a test that takes under a minute. They are merged so one
+# checkout + one install serves many tests. Nothing was dropped, only the
+# three-leg interview-lock matrix became one job; see REMOVED-CHECKS.md for the
+# old-job -> merged-job map. Every merged job keeps its original steps in order,
+# under a comment naming the job they came from.
+#
 # Triggers on every push to main and every PR targeting main.
 
 on:
@@ -23,72 +30,423 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # ── U60/JM-U63b — My AI CEO off-brand color gate ────────────────────────
-  # BINARY acceptance item 1: zero indigo/purple/fuchsia utility classes
-  # under src/app/my-ai-ceo/ + src/components/ceo-chat/, gate fails on
-  # introduction. The mutation self-test proves the scanner actually bites
-  # BEFORE trusting its clean verdict on the real tree.
-  ceo-chat-color-gate:
+
+  static-checks:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: My AI CEO off-brand color gate (indigo/purple/fuchsia)
+    name: Static checks
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
+      # One toolchain setup for every static job below (Python 3.11 from
+      # agent-identity-guardrail.yml; Node 24 from ci-pins.yml and
+      # dependency-audit.yml, which only needs the lockfile, not node_modules).
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
+          node-version: "24"
+          cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      # ── from job: shell-syntax (qc-cc.yml) ──
 
-      - name: Mutation self-test — a planted violation MUST fail the gate
+      - name: bash -n every tracked shell script
         run: |
-          node --import tsx --test tests/unit/ceo-chat-color-lint.test.ts
+          FAIL=0
+          while IFS= read -r f; do
+            if bash -n "$f"; then
+              echo "OK   $f"
+            else
+              echo "FAIL $f"
+              FAIL=1
+            fi
+          done < <(find . -type d \( -name node_modules -o -name .git \) -prune \
+                     -o -type f -name '*.sh' -print)
+          if [ "$FAIL" -ne 0 ]; then
+            echo "One or more shell scripts failed bash -n"
+            exit 1
+          fi
+          echo "All shell scripts parsed cleanly."
 
-      - name: Run the real gate against the tree
-        run: npm run lint:ceo-chat-colors
+      # ── from job: no-client-names (qc-cc.yml) ──
 
-  # ── U117 (E6-3/G9) — comms-artifact QC conformance gate + mutation proof ──
-  # Extends U26/B-U12 (runQCOnReview's producer-scorecard contract) with a
-  # comms-artifact-specific requirement: review→done for a comms/content
-  # source card additionally requires the ONB-posted `comms_qc_passed`
-  # verdict (per-part governance/topic/audience/blend-used, U115+U116 folded
-  # into QC — master spec §E6-3) to PASS. BINARY acceptance (e): the CI
-  # conformance guard FAILS on a scratch-branch mutation that neuters the
-  # gate, then passes when restored — proven by
-  # scripts/u117-comms-qc-mutation-proof.sh, which seeds a real one-line
-  # source mutation, proves the guard test goes RED, restores the file byte
-  # for byte, and proves it goes GREEN again. Additive, flag-gated behind
-  # COMMS_QC_CONFORMANCE (see .env.example) — inert until a producer posts
-  # comms_qc_passed onto a review card.
-  u117-comms-qc-conformance-guard:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: U117 comms-QC conformance gate + mutation proof
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+      - name: Self-test — planted placeholder name MUST fail the gate (box mode)
+        run: |
+          # Hermetic: copy the planted fixture (which holds an obviously-fake
+          # PLACEHOLDER name + the operator path) into an isolated temp repo-root
+          # under a NON-excluded name and confirm the gate exits 1. Point the gate
+          # at the committed .example roster (fake placeholder names) so BOX-mode
+          # detection is exercised without any real client roster. The denylisted
+          # literal lives only in the self-excluded fixture, never inline here.
+          TMP="$(mktemp -d)"
+          # The gate's authoritative scan walks TRACKED files (git ls-files), so
+          # the temp root must be a git repo with the leak tracked — a bare dir
+          # yields an empty file list and the gate passes vacuously (the exact
+          # failure this self-test exists to catch, measured on main CI
+          # 2026-09-03/04: 'fatal: not a git repository' → 0 files → PASS).
+          git -C "$TMP" init -q
+          cp tests/fixtures/no-client-names/planted-client-name.txt "$TMP/leak.ts"
+          git -C "$TMP" add leak.ts
+          git -C "$TMP" -c user.email=ci@example.com -c user.name=ci commit -qm "planted leak fixture"
+          if OPENCLAW_CLIENT_ROSTER="$PWD/scripts/client-roster.example.txt" \
+               bash scripts/qc-assert-no-client-names.sh --repo-root "$TMP"; then
+            echo "ERROR: gate passed on a planted placeholder name — the check is broken"
+            rm -rf "$TMP"
+            exit 1
+          fi
+          echo "OK: gate correctly failed (exit 1) on the planted fixture"
+          rm -rf "$TMP"
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Self-test — fail-closed path MUST exit non-zero with NO roster anywhere (AGW item 25)
+        run: |
+          # Simulate a human's machine (not CI) with neither a curated roster
+          # NOR an accounts.md-derived one reachable, by pointing HOME at an
+          # empty scratch dir and unsetting the CI-detection vars for just this
+          # step. The gate must FAIL CLOSED (exit 2) here, never exit 0 — this
+          # is the mutation proof that the fail-closed branch actually bites,
+          # not merely a comment claiming it does.
+          FAKE_HOME="$(mktemp -d)"
+          set +e
+          env -u OPENCLAW_CLIENT_ROSTER -u OPENCLAW_ACCOUNTS_MD -u GITHUB_ACTIONS -u CI \
+            HOME="$FAKE_HOME" bash scripts/qc-assert-no-client-names.sh
+          RC=$?
+          set -e
+          rm -rf "$FAKE_HOME"
+          if [ "$RC" -ne 2 ]; then
+            echo "ERROR: fail-closed path returned exit $RC, expected 2 — the check is broken"
+            exit 1
+          fi
+          echo "OK: gate correctly fails closed (exit 2) with no roster reachable outside CI"
 
-      - name: Mutation proof — neutering the U117 gate MUST fail the guard test, restoring MUST pass it again
-        run: bash scripts/u117-comms-qc-mutation-proof.sh
 
-      - name: Run the real guard test against the unmodified tree
-        run: node --import tsx --import ./tests/setup/no-owner-telegram.ts --test tests/unit/u117-e6-3-comms-qc-conformance.test.ts
-        env:
-          NODE_ENV: test
+      # Real CI never has a curated OR accounts.md-derived roster (no operator-
+      # local files on a bare runner; client PII is never provisioned into CI
+      # secrets) — the gate itself detects GITHUB_ACTIONS/CI and reports
+      # CANNOT VERIFY (exit 0, loud ::warning:: annotation) for that state
+      # instead of a bare PASS, while the operator-path + .example placeholder-
+      # leak checks still run unconditionally and fail closed on a hit. The
+      # authoritative per-name scan runs on operator boxes / pre-commit where
+      # a roster (curated or accounts.md-derived) exists.
+      - name: Assert no operator paths / placeholder leaks in any tracked file (structural, CI report-only)
+        run: |
+          bash scripts/qc-assert-no-client-names.sh 2>&1 | tee /tmp/no-client-names-out.txt
+          RC=${PIPESTATUS[0]}
+          if [ "$RC" -ne 0 ]; then
+            echo "ERROR: structural CI run exited $RC — a real hit was found (operator path or placeholder leak); see output above."
+            exit "$RC"
+          fi
+          # Regression guard for the exact AGW item 25 defect: this job must
+          # never again report a bare/misleading PASS while having skipped the
+          # roster-specific scan. If the roster genuinely was unreachable here
+          # (the normal case on this bare runner), the output MUST say CANNOT
+          # VERIFY, never the old "STRUCTURAL PASS" wording.
+          if grep -q "STRUCTURAL PASS" /tmp/no-client-names-out.txt; then
+            echo "ERROR: REGRESSION — output uses the old misleading 'STRUCTURAL PASS' wording. A skipped scan must say CANNOT VERIFY, never PASS."
+            exit 1
+          fi
+          if grep -q "CANNOT VERIFY" /tmp/no-client-names-out.txt && ! grep -q "::warning" /tmp/no-client-names-out.txt; then
+            echo "ERROR: REGRESSION — a CANNOT VERIFY state must also emit a loud ::warning:: GitHub Actions annotation."
+            exit 1
+          fi
+          echo "OK: structural run is clean and, if the scan was skipped, said so loudly (no misleading PASS wording)."
+
+      # ── from job: qc-independence (qc-cc.yml) ──
+
+      - name: Self-test — planted fixture MUST fail (verifies the check bites)
+        run: |
+          bash scripts/check-qc-independence.sh scripts/fixtures/qc-self-assessed-fixture.md \
+            && echo "ERROR: fixture should have exited 1 but exited 0 — check is broken" \
+            && exit 1 \
+            || echo "OK: fixture correctly detected self-assessed entry (exit 1)"
+
+
+      - name: Assert CHANGELOG.md has no uncorrected self-assessed QC entries
+        run: bash scripts/check-qc-independence.sh
+
+      # ── from job: identity-guardrail (agent-identity-guardrail.yml) ──
+
+      # The check itself must be proven in BOTH directions before its verdict is
+      # trusted: a clean tree passes, a reintroduced directive fails, a generator
+      # template stripped of the guardrail fails, and a missing dispatch-layer
+      # anchor reports CANNOT-RUN rather than passing.
+      - name: Self-test the checker (fails on a real defect, in both directions)
+        run: python3 scripts/check-agent-identity-guardrail.py --self-test
+
+
+      - name: Every agent identity file carries the style-inspired guardrail
+        run: python3 scripts/check-agent-identity-guardrail.py
+
+      # ── from job: n8n-workflow-validator (agent-identity-guardrail.yml) ──
+
+      - name: Self-test the validator (accepts a valid workflow, rejects every defect class)
+        run: python3 agents/n8n-workflow-builder/validate-workflow-json.py --self-test
+
+      # ── from job: check-config-template-state (config-guard.yml) ──
+
+      - name: Check runtime config is untracked and ignored
+        shell: bash
+        run: |
+          set -euo pipefail
+          for FILE in config/company-config.json config/departments.json config/board-slas.json public/logo-config.json; do
+            if git ls-files --error-unmatch "$FILE" >/dev/null 2>&1; then
+              echo "FAIL: runtime config is git-tracked: $FILE"
+              exit 1
+            fi
+            if ! git check-ignore -q "$FILE"; then
+              echo "FAIL: runtime config is not ignored: $FILE"
+              exit 1
+            fi
+          done
+
+
+      - name: Check config/departments.example.json is empty array
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="config/departments.example.json"
+
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: $FILE is missing from the repository."
+            exit 1
+          fi
+
+          # Parse and count entries
+          ENTRY_COUNT=$(python3 -c "
+          import json, sys
+          with open('$FILE') as f:
+              data = json.load(f)
+          if not isinstance(data, list):
+              print('NOT_LIST')
+              sys.exit(1)
+          print(len(data))
+          ")
+
+          echo "departments.json entry count: $ENTRY_COUNT"
+
+          if [ "$ENTRY_COUNT" != "0" ]; then
+            echo ""
+            echo "FAIL: config/departments.example.json contains $ENTRY_COUNT department(s)."
+            echo "      This file must be an empty array ([]) in the repository."
+            echo "      Client-specific department data is generated at runtime by Skill 23"
+            echo "      and must NEVER be committed to the repo."
+            echo ""
+            echo "      This guard exists to prevent the v4.0.3 demo-departments regression,"
+            echo "      where demo department data was accidentally shipped in the repo."
+            echo ""
+            echo "FIX: reset config/departments.example.json to []"
+            exit 1
+          fi
+
+          echo "OK: config/departments.example.json is empty array."
+
+
+      - name: Check config/company-config.example.json is template (companyName = 'Your Company')
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="config/company-config.example.json"
+
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: $FILE is missing from the repository."
+            exit 1
+          fi
+
+          COMPANY_NAME=$(python3 -c "
+          import json
+          with open('$FILE') as f:
+              data = json.load(f)
+          print(data.get('companyName', ''))
+          ")
+
+          echo "company-config.json companyName: '$COMPANY_NAME'"
+
+          TEMPLATE_NAME="Your Company"
+
+          if [ "$COMPANY_NAME" != "$TEMPLATE_NAME" ]; then
+            echo ""
+            echo "FAIL: config/company-config.example.json has companyName='$COMPANY_NAME'."
+            echo "      The repository template value must be 'Your Company'."
+            echo "      Real client/company names must NEVER be committed to this repo."
+            echo ""
+            echo "      This guard exists to prevent the v4.0.3 demo-departments regression,"
+            echo "      where 'BlackCEO Demo' company config was accidentally shipped in the repo."
+            echo ""
+            echo "FIX:  Reset companyName to 'Your Company' and clear industry/commandCenterName:"
+            echo "        python3 -c \""
+            echo "          import json; f='config/company-config.example.json'"
+            echo "          d=json.load(open(f)); d['companyName']='Your Company'"
+            echo "          d['industry']=''; d['commandCenterName']='Command Center'"
+            echo "          d['departments']=[]; json.dump(d,open(f,'w'),indent=2)"
+            echo "        \""
+            echo "      Then: git add config/company-config.example.json"
+            exit 1
+          fi
+
+          # Also fail if industry or commandCenterName contain real-looking client data.
+          # A non-empty industry combined with a template company name is a half-reset state.
+          INDUSTRY=$(python3 -c "
+          import json
+          with open('$FILE') as f:
+              data = json.load(f)
+          print(data.get('industry', ''))
+          ")
+
+          if [ -n "$INDUSTRY" ]; then
+            echo ""
+            echo "FAIL: config/company-config.example.json has a non-empty industry='$INDUSTRY'."
+            echo "      The repository template must have industry='' (empty string)."
+            echo "      Reset: set industry to '' and commit the cleaned file."
+            exit 1
+          fi
+
+          # Check departments array inside company-config is also empty
+          DEPT_COUNT=$(python3 -c "
+          import json
+          with open('$FILE') as f:
+              data = json.load(f)
+          print(len(data.get('departments', [])))
+          ")
+
+          if [ "$DEPT_COUNT" != "0" ]; then
+            echo ""
+            echo "FAIL: config/company-config.example.json has $DEPT_COUNT department reference(s) in its"
+            echo "      departments[] array. This must be empty ([]) in the repo template."
+            echo "      Reset: set departments to [] and commit the cleaned file."
+            exit 1
+          fi
+
+          echo "OK: config/company-config.example.json is at template state."
+
+
+      - name: Summary
+        if: success()
+        run: |
+          echo ""
+          echo "All config guard checks passed:"
+          echo "  runtime config paths — ignored and untracked"
+          echo "  config/departments.example.json — empty array template"
+          echo "  config/company-config.example.json — template state (companyName='Your Company')"
+
+      # ── from job: ci-pin-drift (ci-pins.yml) ──
+
+      - name: Every workflow pin is explicit and in the reviewed set
+        run: node scripts/check-ci-pins.mjs
+
+
+      # The guard proves it can fail before its pass is trusted: this replays a
+      # reintroduced float, an exact-pin drift, an unreviewed action ref and an
+      # empty scan against a throwaway copy.
+      - name: Self-test the pin check (+ mutation proof)
+        run: bash tests/unit/ci-pin-drift.test.sh
+
+      # ── from job: pin-suite (update-approved-target.yml) ──
+
+      - name: Run the approved-target updater suite end to end
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/update-approved-target.test.sh
+
+
+      - name: Run the shared-lock and version-report updater suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/update-lock-and-report.test.sh
+
+
+      - name: Run the Playwright install retry suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/playwright-install.test.sh
+
+      # ── from job: networked-ls-remote (update-approved-target.yml) ──
+
+      - name: Resolve main through the real updater check
+        shell: bash
+        run: |
+          set -euo pipefail
+          CC_APP_DIR="$GITHUB_WORKSPACE" bash check-updates.sh > "$RUNNER_TEMP/check-updates.json"
+          python3 -I - "$RUNNER_TEMP/check-updates.json" <<'PY'
+          import json, re, sys
+          with open(sys.argv[1]) as fh:
+              body = json.load(fh)
+          head = body.get("remote_head", "")
+          if not re.fullmatch(r"[0-9a-f]{40}", head):
+              sys.exit("remote_head is not a commit SHA: %r" % (head,))
+          source = body.get("remote_head_source", "")
+          if source != "git ls-remote refs/heads/main":
+              sys.exit("expected a networked ls-remote, got source %r" % (source,))
+          install = body.get("install_dir_status", "")
+          if install != "pinned":
+              sys.exit("checkout did not validate as a Command Center install: %r %r"
+                       % (install, body.get("install_dir_detail", "")))
+          if body.get("status") != "ok":
+              sys.exit("check-updates status %r reason %r"
+                       % (body.get("status"), body.get("reason_code")))
+          print("networked ls-remote OK: main at %s" % head)
+          PY
+
+      # ── from job: parity (presentation-engine-parity.yml) ──
+
+      - name: Self-test -- the verifier MUST fail a tampered copy
+        run: |
+          set -euo pipefail
+          TMP="$RUNNER_TEMP/parity-selftest"
+          mkdir -p "$TMP"
+          # cp -r, not cp -a: the gate hashes content bytes, so ownership
+          # preservation is irrelevant -- and cp -a exits non-zero when it
+          # cannot chown, which would abort this step before the tamper.
+          cp -r presentation_job "$TMP/presentation_job"
+          # Flip one byte in a data file of the COPY (never the real tree).
+          python3 - "$TMP/presentation_job/model_catalog.json" <<'EOF'
+          import sys
+          p = sys.argv[1]
+          data = bytearray(open(p, "rb").read())
+          data[10] ^= 0x01
+          open(p, "wb").write(bytes(data))
+          EOF
+          if python3 scripts/sync-presentation-engine.py verify --target "$TMP"; then
+            echo "ERROR: verifier PASSED a tampered copy -- the gate is broken"
+            exit 1
+          fi
+          echo "OK: verifier failed the tampered copy (exit 1), naming the drift"
+          # Warn mode against the same tampered copy must exit 0 but speak.
+          OUT="$(python3 scripts/sync-presentation-engine.py verify --warn --target "$TMP")"
+          echo "$OUT" | grep -q "::warning::" || {
+            echo "ERROR: warn mode produced no ::warning:: annotation on drift"
+            exit 1
+          }
+          echo "OK: warn mode annotated the drift and exited 0"
+
+
+      - name: Check parity against the pin (warn-first)
+        run: |
+          python3 scripts/sync-presentation-engine.py verify --warn
+          echo "NOTE: warn-first staging (design Step 4 flips this to enforce)."
+
+
+      - name: Run pres039 (parity + origin protections, loud skips in CI)
+        run: |
+          # pres039's live-origin sections (T5) need an onboarding checkout
+          # for the canonical pipeline manifest; CI has none, so they SKIP
+          # loudly here by design (a skip is printed and counted, never a
+          # silent pass). The parity, state-compatibility and census
+          # sections run in full.
+          bash tests/unit/pres039-engine-origin.test.sh
+
+      # ── from job: dependency-audit (dependency-audit.yml) ──
+      - name: Reject known advisories in production dependencies
+        run: npm audit --omit=dev --audit-level=low
 
   qc-cc:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -107,9 +465,12 @@ jobs:
       - name: Install dependencies for QC behavioral proofs
         run: npm ci
 
+      # ── from job: qc-cc (qc-cc.yml) ──
+
       - name: Ensure jq is available
         run: |
           command -v jq >/dev/null 2>&1 || sudo apt-get update -y && sudo apt-get install -y jq
+
 
       # Round-2 fix #5 self-test: check_claude_literals() must detect a
       # double-quoted claude-* literal (the original single-quote-only regex
@@ -136,6 +497,7 @@ jobs:
           fi
           echo "OK: check 5.1 correctly matched double-quoted claude-* literal in fixture"
 
+
       # Round-3 optional: Row 33 CF-challenge self-test.
       # cc-health-check.sh line 116 detects a 200+CF-challenge response and
       # returns CF_INDET=true (exit 3 UNKNOWN, not exit 1 RED).
@@ -161,18 +523,22 @@ jobs:
             echo "OK: normal app body correctly bypasses CF-challenge guard — PASS classified correctly"
           fi
 
+
       - name: Run qc-cc.sh
         run: bash scripts/qc-cc.sh
+
 
       - name: T-33 fulfillment thread-state suite (explicit path)
         run: node --import tsx --import ./tests/setup/no-owner-telegram.ts --import ./tests/setup/tmp-sandbox.ts --test tests/unit/t33-fulfillment-state.test.ts tests/unit/t33-fulfillment-operations.test.ts tests/unit/t33-fulfillment-migration.test.ts
         env:
           NODE_ENV: test
 
+
       - name: T-45 remote merge receipt suite (explicit path)
         run: node --import tsx --test tests/unit/pbb126-t45-remote-merge-receipt.test.ts tests/unit/pbb141-t45-remote-merge-receipt-repair.test.ts tests/unit/pbb181-t45-remote-merge-receipt-round3.test.ts
         env:
           NODE_ENV: test
+
 
       # WFC P-08 — the review's section 3c/3d double-routing examples through
       # the real routing code: a Sales/Legal keyword tie is not a confident
@@ -184,101 +550,631 @@ jobs:
         env:
           NODE_ENV: test
 
-  # ── Hardening plan ITEM 08 — real paired onboarding invitation acceptance ──
-  # The onboarding contract workflow's paired check scans source strings and
-  # mocks a receipt, so nothing exercised the PRES-046 manifest refusal or
-  # registration-dependent issuance from THIS side either. This job checks out
-  # the paired onboarding repository and runs its real acceptance against THIS
-  # checkout: a real production build sealed through build-inventory.sh, the
-  # real cc-start exit-78 refusal when the manifest is absent, a fixture
-  # install whose missing Access triple refuses issuance, and a fixture install
-  # whose full triple reaches a real mint through the real onboarding
-  # validator behind a fixture edge. Fixture identities only — no client key,
-  # no fleet write, no client send. The proof records paired revisions and
-  # never the ticket; a missing, failed or skipped proof fails this job.
-  paired-invitation-acceptance:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Real paired onboarding invitation acceptance (no skips, no ticket)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout the Command Center under test
-        uses: actions/checkout@v4
+      # ── from job: ceo-chat-color-gate (qc-cc.yml) ──
 
-      - name: Checkout the paired onboarding repository
-        uses: actions/checkout@v4
-        with:
-          repository: trevorotts1/openclaw-onboarding
-          # ROW H5: pinned to the paired acceptance revision that expects a self box
-          # with a missing Access triple to warn but stay ready (onboarding branch
-          # dec8/ROW-H5-paired). Return to `main` once that lands there.
-          ref: 5e9d5340de1f447086b717516199202d5175b9ee
-          path: paired-onboarding
-          persist-credentials: false
+      - name: Mutation self-test — a planted violation MUST fail the gate
+        run: |
+          node --import tsx --test tests/unit/ceo-chat-color-lint.test.ts
 
-      - name: Set up Node for the real paired build
+
+      - name: Run the real gate against the tree
+        run: npm run lint:ceo-chat-colors
+
+      # ── from job: u117-comms-qc-conformance-guard (qc-cc.yml) ──
+
+      - name: Mutation proof — neutering the U117 gate MUST fail the guard test, restoring MUST pass it again
+        run: bash scripts/u117-comms-qc-mutation-proof.sh
+
+
+      - name: Run the real guard test against the unmodified tree
+        run: node --import tsx --import ./tests/setup/no-owner-telegram.ts --test tests/unit/u117-e6-3-comms-qc-conformance.test.ts
+        env:
+          NODE_ENV: test
+
+      # ── from job: route-tests (update-approved-target.yml) - was Node 24; runs here on Node 20 with the other tsx suites ──
+
+      - name: Run the version route and commit-identity tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --import tsx --test \
+            tests/unit/p1-03-version-route.test.ts \
+            tests/unit/p1-03-version-route-commit.test.ts
+
+      # ── from job: rescue-rangers-tests (qc-cc.yml) - needs Node 22 for node:sqlite; no install needed ──
+      - name: Set up Node 22 (node:sqlite)
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
-          cache: npm
+          node-version: "22"
 
-      - name: Set up Python for the real onboarding validator
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
-      - name: Install the Command Center's reviewed dependencies
-        run: npm ci --no-audit --no-fund
+      - name: Run every fleet-heartbeat rescue suite
+        run: node --test fleet-heartbeat/scripts/lib/*.test.mjs
 
-      - name: Run the real paired acceptance against THIS checkout
-        working-directory: paired-onboarding
-        env:
-          CC_REPO: ${{ github.workspace }}
-          PAIRED_CC_REF: ${{ github.sha }}
-          INTERVIEW_ACCEPTANCE_PROOF: ${{ runner.temp }}/paired-invitation-proof.json
-        run: |
-          python3 - <<'PY'
-          import importlib.util, json, os, pathlib, unittest
-          spec = importlib.util.spec_from_file_location('paired_acceptance', 'tests/unit/interview-paired-acceptance.test.py')
-          module = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(module)
-          suite = unittest.defaultTestLoader.loadTestsFromModule(module)
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if result.skipped:
-              raise SystemExit('skips are forbidden: an unexercised paired proof is a failed proof')
-          if result.errors or result.failures or result.testsRun == 0:
-              raise SystemExit(1)
-          proof_path = os.environ.get('INTERVIEW_ACCEPTANCE_PROOF', '')
-          if not proof_path or not pathlib.Path(proof_path).is_file():
-              raise SystemExit('paired acceptance proof was not written')
-          raw = pathlib.Path(proof_path).read_text()
-          if 'enroll=' in raw:
-              raise SystemExit('paired acceptance proof leaked a ticket')
-          proof = json.loads(raw)
-          checks = proof.get('checks') or {}
-          if not checks or any(not v.get('ok') for v in checks.values()):
-              bad = [k for k, v in checks.items() if not v.get('ok')]
-              raise SystemExit(f'paired acceptance proof carries failed/absent checks: {bad}')
-          print('paired revisions:', json.dumps(proof.get('pairedRevisions', {})))
-          print('paired acceptance checks:', json.dumps({k: v['ok'] for k, v in checks.items()}))
-          PY
-
-  qc-independence:
+  client-message-and-status-guards:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: QC scorer independence
+    name: Client-message and status guards
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Self-test — planted fixture MUST fail (verifies the check bites)
-        run: |
-          bash scripts/check-qc-independence.sh scripts/fixtures/qc-self-assessed-fixture.md \
-            && echo "ERROR: fixture should have exited 1 but exited 0 — check is broken" \
-            && exit 1 \
-            || echo "OK: fixture correctly detected self-assessed entry (exit 1)"
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
 
-      - name: Assert CHANGELOG.md has no uncorrected self-assessed QC entries
-        run: bash scripts/check-qc-independence.sh
+      - name: Install dependencies
+        run: npm ci
+
+      # ── from job: static-guard (raw-status-writer-guard.yml) ──
+
+      - name: Mutation proof + real-tree pass (raw-status-writer-guard.test.ts)
+        run: |
+          node --import tsx --test tests/unit/raw-status-writer-guard.test.ts
+
+
+      - name: Run the guard directly against the tree (belt-and-braces)
+        run: npx tsx scripts/guard-raw-status-writers.ts
+
+      # ── from job: static-guard (report-back-invariant.yml) ──
+
+      - name: Guard script is executable
+        run: |
+          test -x scripts/guard-report-back-invariant.sh || {
+            echo "FAIL: scripts/guard-report-back-invariant.sh is not executable." >&2
+            exit 1
+          }
+
+
+      - name: Mutation proof + real-tree pass (report-back-invariant.test.ts)
+        run: |
+          node --import tsx --test tests/unit/report-back-invariant.test.ts
+
+
+      - name: Run the guard directly against the tree (belt-and-braces)
+        run: bash scripts/guard-report-back-invariant.sh
+
+      # ── from job: static-guard (silent-terminal-stop-guard.yml) ──
+
+      - name: Mutation proof + real-tree pass (silent-terminal-stop-guard.test.ts)
+        run: |
+          node --import tsx --test tests/unit/silent-terminal-stop-guard.test.ts
+
+
+      - name: Run the guard directly against the tree (belt-and-braces)
+        run: npx tsx scripts/guard-silent-terminal-stops.ts
+
+      # ── from job: static-guard (department-optout-wiring-guard.yml) ──
+
+      - name: Mutation proof + real-tree pass (department-optout-wiring-guard.test.ts)
+        run: |
+          node --import tsx --test tests/unit/department-optout-wiring-guard.test.ts
+
+
+      - name: Run the guard directly against the tree (belt-and-braces)
+        run: npx tsx scripts/guard-department-optout-wiring.ts
+
+      # ── from job: behavioral-fixture (raw-status-writer-guard.yml) ──
+
+      - name: Behavioral proof (raw-status-writer-audit-fixture.test.ts)
+        run: |
+          node --import tsx --test tests/unit/raw-status-writer-audit-fixture.test.ts
+
+      # ── from job: behavioral-fixture (report-back-invariant.yml) ──
+
+      - name: Behavioral proof (same file — the [BEHAVIOR] cases)
+        run: |
+          node --import tsx --test tests/unit/report-back-invariant.test.ts
+
+      # ── from job: behavioral (silent-terminal-stop-guard.yml) ──
+
+      - name: Behavioral proof (stop-card-permanently.test.ts)
+        run: |
+          node --import tsx --import ./tests/setup/no-owner-telegram.ts --test tests/unit/stop-card-permanently.test.ts
+
+  build-smoke:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Build smoke test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install
+        run: npm ci
+
+      # ── from job: build-smoke (qc-cc.yml) ──
+      # Deliberately NO DATABASE_PATH: the build must succeed on a bare checkout,
+      # which is exactly the condition that exposed the C8 module-eval throw.
+      - name: Build
+        run: npm run build
+
+      # C8 build-time regression guard. `next build` imports every route module,
+      # so if DB resolution ever becomes eager again — or someone "fixes" a build
+      # break by setting __CC_SERVER_ENTRYPOINT__/DATABASE_PATH during the build —
+      # the build would OPEN a database and leave the file behind. Importing must
+      # never mean accessing: a clean build creates no database.
+      - name: C8 — the build must not open a database
+        run: |
+          if ls mission-control.db* >/dev/null 2>&1; then
+            echo "::error::C8 REGRESSION: 'next build' created a database file:"
+            ls -la mission-control.db*
+            echo "The build must IMPORT route modules without OPENING the database."
+            echo "Resolve the db path lazily (getDbPath()) — never at module evaluation,"
+            echo "and never by setting the server marker during a build."
+            exit 1
+          fi
+          echo "OK: build completed and opened no database (C8 guard intact)."
+
+      # ── from job: port-pin-env-bleed-guard (qc-cc.yml) ──
+
+      # Self-test: the planted fixture MUST fail checks 11.1 and 11.2.
+      # If the grep pattern silently misses the fixture, the guard is broken.
+      - name: Self-test — bleeding-ecosystem.cjs MUST be detected by guard 11.1
+        run: |
+          FIXTURE="tests/fixtures/port-guard/bleeding-ecosystem.cjs"
+          if ! [ -f "$FIXTURE" ]; then
+            echo "ERROR: planted fixture $FIXTURE is missing — add it to the repo"
+            exit 1
+          fi
+          # Check 11.1 pattern: process.env.PORT in active (non-comment) code must be detected.
+          # The guard excludes comment lines (// and *) so the fixture must have an active-code hit.
+          if grep -E 'process\.env\.PORT' "$FIXTURE" | grep -vE '^\s*(//|\*)' | grep -q .; then
+            echo "OK: guard 11.1 correctly detects process.env.PORT in active code in planted fixture"
+          else
+            echo "ERROR: guard 11.1 pattern missed process.env.PORT in fixture active code — false PASS regression"
+            exit 1
+          fi
+          # Check 11.2 pattern: PORT: key in env block must be detected
+          if grep -qE '^\s+PORT:' "$FIXTURE"; then
+            echo "OK: guard 11.2 correctly detects PORT: key in planted fixture"
+          else
+            echo "ERROR: guard 11.2 pattern missed PORT: key in fixture — false PASS regression"
+            exit 1
+          fi
+          echo "Self-test PASSED — planted fixture is correctly detectable"
+
+
+      # Self-test: the REAL ecosystem.config.cjs must NOT trigger the guard
+      # (proves the canonical config is actually clean).
+      - name: Self-test — canonical ecosystem.config.cjs must NOT trigger guard 11.1
+        run: |
+          # Same non-comment filter as check 11.1: active-code lines only.
+          if grep -E 'process\.env\.PORT' ecosystem.config.cjs | grep -vE '^\s*(//|\*)' | grep -q .; then
+            echo "ERROR: canonical ecosystem.config.cjs still contains process.env.PORT in active code — env-bleed not fixed"
+            exit 1
+          else
+            echo "OK: canonical ecosystem.config.cjs correctly has no process.env.PORT in active code"
+          fi
+
+
+      - name: Run qc-cc.sh section 11 (port-pin-and-env-bleed-guard)
+        run: |
+          # Run the full qc-cc.sh; the job is named for section 11 but the full
+          # script must pass (no regressions in other sections).
+          bash scripts/qc-cc.sh
+
+
+      # P1-02 Unit B, item 4: the non-4000 drift ACK guard in cc-start.sh.
+      # Fail-first contract test — see the file header for the four assertions.
+      - name: cc-start.sh non-4000 drift ACK guard test (P1-02 Unit B)
+        run: bash tests/unit/cc-start-port-ack-guard.test.sh
+
+      - name: atomic-deploy inventory diagnostics + receipt archive race test
+        run: bash tests/unit/atomic-deploy-inventory-diagnostics.test.sh
+
+      # RR-03: parse the Rescue webhook secret without evaluation and resolve
+      # its store from the actual service identity, not inherited HOME.
+      - name: Rescue credential loader parser and service-store tests
+        run: bash tests/unit/rescue-credential-loader.test.sh
+
+      # remediate.sh per-box Mac shell is read from private config, not the repo.
+      - name: remediate.sh per-box Mac shell config test
+        run: bash tests/unit/remediate-mac-shell.test.sh
+
+      # remediate.sh resolves the tunnel CF Access token from the private map.
+      - name: remediate.sh CF token stem test
+        run: bash tests/unit/remediate-cf-token.test.sh
+
+      # The deploy's green gate judges build/serve rows only; content rows warn.
+      - name: cc-health-check.sh --deploy-gate test
+        run: bash scripts/cc-health-check-deploy-gate.test.sh
+
+      # A box with a tenant registry: the loopback probe asks for its public host.
+      - name: cc-health-check.sh loopback probe host test
+        run: bash tests/unit/cc-health-check-loopback-host.test.sh
+
+      # The embedding probe is told the box's SOP provider (ollama boxes are not "foreign").
+      - name: cc-health-check.sh embedding provider test
+        run: bash tests/unit/cc-health-check-embedding-provider.test.sh
+
+      # The watchdog schedule: launchd, crontab, and a container's host crontab.
+      - name: install-watchdog-cc.sh schedule test
+        run: bash tests/unit/install-watchdog-cc.test.sh
+
+      # A Command Center missing from pm2 is RED, and the watchdog starts it.
+      - name: watchdog-cc.sh down-is-red test
+        run: bash tests/unit/watchdog-cc-down-is-red.test.sh
+
+      # The watchdog must never pm2-save a list smaller than the saved dump.
+      - name: watchdog-cc.sh pm2 save race test
+        run: bash tests/unit/watchdog-cc-pm2-save-race.test.sh
+
+      # The launcher must load better-sqlite3 with the node that will run the app.
+      - name: cc-start.sh database module guard test
+        run: bash tests/unit/cc-start-sqlite-module-guard.test.sh
+
+      # A dead database must be labelled database-failed, never no-pm2-app.
+      - name: watchdog-cc.sh database-failed label test
+        run: bash tests/unit/watchdog-cc-database-failed-label.test.sh
+
+      # Seven defects that kept the stale-build rebuild from acting (mktemp, budget reset, bash 4+ PATH / --app-dir, stop-exit-codes, waiting restart, stale file lock).
+      - name: watchdog / health-check / atomic-deploy rebuild defects test
+        run: bash tests/unit/watchdog-cc-rebuild-defects.test.sh
+
+      # A pm2 version banner before the app list must not read as "no apps".
+      - name: pm2 version-banner parse test
+        run: bash tests/unit/pm2-version-banner-parse.test.sh
+
+      # The tunnel token must reach pm2 as a mode-600 --token-file, never on argv.
+      - name: create-tunnel.sh token-file test
+        run: bash tests/unit/create-tunnel-token-file.test.sh
+
+      # pm2 modules are not apps (D14), self-heal reads parsed JSON (D21), backups on the persistent root (D22).
+      - name: fleet defects D14/D21/D22 test
+        run: bash tests/unit/fxcc-fleet-defects.test.sh
+
+  deep-health:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Deep health (truth table + probe)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # ── from job: deep-health-truth-table (qc-cc.yml) ──
+
+      - name: Run vitest truth-table suite
+        run: npm run test:vitest
+        env:
+          NODE_ENV: test
+          # No DB or server needed — tests use mocks and temp dirs
+          DATABASE_PATH: ""
+
+
+      # These Vitest suites are intentionally excluded from the Node runner.
+      - name: PRES-020 and PRES-021 presentation integration tests
+        run: npx vitest run --config vitest.pres020-021.config.ts
+        env:
+          NODE_ENV: test
+          DATABASE_PATH: ""
+
+
+      - name: F3.1 no-naked-dispatch contract test (persona invariant)
+        run: bash tests/unit/no-naked-dispatch.test.sh
+        env:
+          NODE_ENV: test
+
+
+      - name: F3.2 standup task-counting regression test (count_task_ids at every call site)
+        run: bash tests/unit/standup-count-task-ids.test.sh
+        env:
+          NODE_ENV: test
+
+      # ── from job: deep-health-probe-fixture (qc-cc.yml) ──
+
+      # Company configuration is a compile-affecting inventory input. Set it
+      # before building/sealing so the fixture serves exactly what was built.
+      - name: Write fixture company-config.json
+        run: |
+          mkdir -p config
+          echo '{"companyId":"1","companyName":"Fixture Corp","slug":"fixture-corp"}' > config/company-config.json
+          # The original job-level env of deep-health-probe-fixture, exported here so it
+          # applies to the thin-probe steps below and not to the truth-table steps above.
+          {
+            echo 'MC_INSTALLATION_ID=thin-probe-fixture'
+            echo 'MC_API_TOKEN=thin-probe-fixture-not-a-production-secret'
+            echo 'MC_TENANT_REGISTRY_JSON={"127.0.0.1":{"kind":"self","tenantId":"thin-probe","companyId":"1","installationId":"thin-probe-fixture"}}'
+          } >> "$GITHUB_ENV"
+
+
+      - name: Build app for fixture
+        run: npm run build
+        env:
+          DATABASE_PATH: /tmp/probe-fixture.db
+
+
+      - name: Seed fixture DB with branded company
+        run: |
+          node -e "
+            const Database = require('better-sqlite3');
+            const db = new Database('/tmp/probe-fixture.db');
+            db.exec(\"CREATE TABLE IF NOT EXISTS companies (id INTEGER PRIMARY KEY, name TEXT, slug TEXT)\");
+            db.exec(\"INSERT OR REPLACE INTO companies (id, name, slug) VALUES (1, 'Fixture Corp', 'fixture-corp')\");
+            db.exec(\"CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY)\");
+            db.close();
+            console.log('Fixture DB seeded');
+          "
+
+
+      - name: Write pre-rendered branded index.html (html_title check)
+        run: |
+          # checkHtmlTitle() reads .next/server/pages/index.html (rows 8-9).
+          # `next start` does not create pre-rendered HTML — inject it so the
+          # html_title check returns PASS instead of indeterminate, which would
+          # otherwise elevate the probe to exit 3 (UNKNOWN) instead of exit 0 (GREEN).
+          mkdir -p .next/server/pages
+          printf '<!DOCTYPE html><html><head><title>Fixture Corp</title></head><body></body></html>\n' \
+            > .next/server/pages/index.html
+          echo "Pre-rendered index.html written"
+
+
+      - name: Seal build-content manifest (PRES-046)
+        run: |
+          # Seal AFTER every content-affecting fixture write: config/company-config.json
+          # is a canonical inventory input, so sealing before the fixture overwrite
+          # guarantees MISMATCH + RECEIPT_INVALID at probe time. .next writes above
+          # are outside the inventory (only src/public/config + lockfile + build
+          # configs hash), so no re-seal is needed between here and `next start`.
+          BUILD_ID="$(cat .next/BUILD_ID 2>/dev/null || printf 'fixture-build')"
+          bash scripts/lib/build-inventory.sh --manifest "$PWD" "$PWD/.next" "$BUILD_ID" "$(date +%s)"
+
+
+      - name: Start app for outside-in probe
+        run: |
+          # Bind explicitly on 0.0.0.0 so both IPv4 and IPv6 curl calls work.
+          # Ubuntu runners resolve 'localhost' to ::1 (IPv6); without -H 0.0.0.0
+          # the server may only accept ::1 connections and the probe's
+          # --public-url http://127.0.0.1:4000 would get CF_HTTP=000.
+          DATABASE_PATH=/tmp/probe-fixture.db npx next start -p 4000 -H 0.0.0.0 &
+          # Wait for the server to be ready (up to 30s)
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:4000/api/health && break || sleep 1
+          done
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:4000/api/health >/dev/null
+          # A healthy enrollment shell must render assets without weakening auth.
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:4000/interview > /tmp/probe-interview.html
+          grep -q '/_next/static/' /tmp/probe-interview.html
+          UNKNOWN_CODE=$(curl --silent --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: unknown-fixture.invalid' http://127.0.0.1:4000/interview)
+          test "$UNKNOWN_CODE" = 403
+        env:
+          DATABASE_PATH: /tmp/probe-fixture.db
+          PORT: 4000
+          # No Cloudflare edge exists in this local fixture. Tenant registration
+          # and API authentication remain enforced by the production middleware.
+          REQUIRE_CF_ACCESS: "false"
+
+
+      - name: Run cc-health-check.sh — expect GREEN (exit 0)
+        run: |
+          # --public-url http://127.0.0.1:4000 so the CF probe hits the running
+          # server (IPv4 explicit, avoids ::1 vs 0.0.0.0 mismatch on Ubuntu runners).
+          bash scripts/cc-health-check.sh --port 4000 --public-url http://127.0.0.1:4000 --json-only
+          echo "EXIT: $?"
+
+
+      - name: Break the build — remove a static asset to simulate stale manifest
+        run: |
+          # Select a reference the actual manifest checker reads, not an
+          # arbitrary chunk which might be absent from its checked references.
+          ASSET=$(node -e '
+            const fs = require("fs");
+            const manifest = JSON.parse(fs.readFileSync(".next/build-manifest.json", "utf8"));
+            const refs = Object.values(manifest).flatMap(v => Array.isArray(v) ? v : typeof v === "object" && v ? Object.values(v).flat() : []);
+            const ref = refs.find(v => typeof v === "string" && v.startsWith("static/") && v.endsWith(".js") && fs.existsSync(".next/" + v));
+            if (!ref) throw new Error("No manifest-referenced JavaScript asset found");
+            process.stdout.write(".next/" + ref);
+          ')
+          rm "$ASSET"
+          echo "Removed manifest asset: $ASSET"
+
+
+      - name: cc-health-check.sh with broken asset — expect RED (exit 1)
+        run: |
+          CODE=0
+          bash scripts/cc-health-check.sh --port 4000 --json-only || CODE=$?
+          if [[ "$CODE" -ne 1 ]]; then
+            echo "ERROR: expected exit 1 (RED) for missing manifest asset, got $CODE"
+            exit 1
+          fi
+          echo "OK: correctly returned exit 1 (RED) for stale manifest"
+
+  interview-lock-e2e:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Interview-unlock shell-lock e2e (Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers (Chromium + WebKit + OS deps)
+        # Chromium covers the desktop + Pixel 7 projects; WebKit covers the
+        # iPhone 15 project. One install serves all three projects, which now run
+        # in a single Playwright invocation (they used to be a 3-leg matrix).
+        uses: ./.github/actions/playwright-install
+        with:
+          browsers: "chromium webkit"
+        timeout-minutes: 20
+
+
+      - name: Build production interview fixture
+        env:
+          INTERVIEW_LOCK_PRODUCTION: "1"
+        run: |
+          node --import tsx --input-type=module <<'NODE'
+          import * as fixture from './tests/integration/interview-lock.fixture.ts';
+          const { serverEnv } = fixture.default ?? fixture;
+          import { spawnSync } from 'node:child_process';
+          const result = spawnSync('npm', ['run', 'build'], {
+            env: { ...process.env, ...serverEnv(), NODE_ENV: 'production' },
+            stdio: 'inherit',
+          });
+          process.exit(result.status ?? 1);
+          NODE
+        timeout-minutes: 12
+
+      # ILG-003: the SAME interview-lock spec on desktop + phone surfaces. webkit-iphone
+      # runs the iPhone 15 project (Mobile Safari agent, touch, 390x844); chromium-pixel7
+      # runs Pixel 7 (Android Chrome agent, touch, 412x915); chromium-desktop is the
+      # original gate. Previously three matrix legs; now one run over all three projects.
+      - name: Run production HTTPS interview and shell-lock e2e (chromium-pixel7, chromium-desktop, webkit-iphone)
+        env:
+          INTERVIEW_LOCK_PRODUCTION: "1"
+        run: npm run test:e2e:interview-lock -- --project=chromium-pixel7 --project=chromium-desktop --project=webkit-iphone
+        timeout-minutes: 30
+
+
+      - name: Upload Playwright trace + fixture artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interview-lock-e2e-traces
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  create-task-and-prove-zhe-e2e:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Create-task and prove-zhe e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      # prove-zhe-web-e2e ran on Node 22 and create-task-e2e on Node 20; the repo
+      # supports both (package.json engines), so one Node 22 install serves both.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # ── from job: create-task-e2e (qc-cc.yml) ──
+
+      - name: Install Playwright browser (Chromium + OS deps)
+        uses: ./.github/actions/playwright-install
+        with:
+          browsers: chromium
+        timeout-minutes: 20
+
+
+      - name: Warm-list regression lock (every board-render route is pre-compiled)
+        run: node --import tsx --test tests/unit/create-task-warm-list-covers-board.test.ts
+
+
+      - name: Run create-task e2e (untouched picker + chosen specialty)
+        run: npm run test:e2e:create-task
+        timeout-minutes: 20
+
+
+      - name: Upload Playwright trace + fixture artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: create-task-e2e-traces
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # ── from job: prove-zhe-web-e2e (qc-cc.yml) ──
+
+      # The gate proof drives the REAL Skill-23 enforcers (build-workforce.py,
+      # department-floor.py, list-canonical-departments.py, prove-zhe.py). Point
+      # OPENCLAW_SKILL23_SCRIPTS at an onboarding-skill checkout to run the FULL
+      # gate; without it the harness SKIPS loudly (never a false pass). Example:
+      #   - uses: actions/checkout@v4
+      #     with:
+      #       repository: ${{ vars.ONBOARDING_REPO }}
+      #       path: _onboarding
+      #   then set OPENCLAW_SKILL23_SCRIPTS below to
+      #   ${{ github.workspace }}/_onboarding/23-ai-workforce-blueprint/scripts
+      - name: Run prove-zhe web e2e (interview -> ZHE gate proof)
+        run: npm run test:prove-zhe-web
+        timeout-minutes: 6
+        env:
+          # Empty -> harness resolves the default skill path; if the enforcers are
+          # not installed on the runner the suite SKIPS loudly rather than fake-pass.
+          OPENCLAW_SKILL23_SCRIPTS: ${{ vars.OPENCLAW_SKILL23_SCRIPTS || '' }}
+
+  duck-e2e:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Duck pipeline e2e (mock generator)
+    runs-on: ubuntu-24.04
+    # NOTE: add this job to branch-protection required-status-checks so it
+    # blocks merges when the duck pipeline is broken. Steps:
+    #   Settings → Branches → main protection rule → Required status checks
+    #   → Add "Duck pipeline e2e (mock generator)".
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Next.js app (enables `next start` for faster e2e runs)
+        run: npm run build
+        env:
+          # Build needs a placeholder DB path; the e2e test uses its own temp DB
+          DATABASE_PATH: /tmp/duck-e2e-build.db
+
+      - name: Run specialist, General and CEO pipeline tests (mock generator)
+        run: |
+          node --import tsx --test tests/e2e/duck-test.ts
+          DUCK_CATCH_ALL=general node --import tsx --test tests/e2e/duck-test.ts
+          DUCK_CATCH_ALL=ceo node --import tsx --test tests/e2e/duck-test.ts
+        timeout-minutes: 5
+        env:
+          # DUCK_E2E_USE_REAL_KIE: unset → mock generator (CI default)
+          # Set DUCK_E2E_USE_REAL_KIE=1 in a scheduled workflow for nightly
+          # runs against real KIE (requires KIE_API_KEY secret).
+          DUCK_E2E_USE_REAL_KIE: ""
+          # ARTIFACT_PATH_VARIANT: unset → main contract (PROJECTS_PATH/<slug>/)
+          # Set ARTIFACT_PATH_VARIANT=80 once PR #80 merges.
+          ARTIFACT_PATH_VARIANT: ""
+          # DUCK_E2E_ARTIFACT_QC: unset → heuristic QC (no LLM key in CI)
+          # Set DUCK_E2E_ARTIFACT_QC=1 once PR #80 merges + QC_SCORER_MODEL configured.
+          DUCK_E2E_ARTIFACT_QC: ""
 
   # ── U55: CEO-hero contract + real render-level proof ───────────────────────
   # `npm run test:unit` (the Node built-in --test glob over tests/unit/*.test.ts)
@@ -361,719 +1257,80 @@ jobs:
         env:
           NODE_ENV: test
 
-  # ── B.1 deep-health truth-table suite ────────────────────────────────────
-  # Ports every applicable row of docs/B1-truth-table.md into vitest.
-  # A wrong verdict on any row blocks merge (per the severity tier table).
-  deep-health-truth-table:
+  # ── Hardening plan ITEM 08 — real paired onboarding invitation acceptance ──
+  # The onboarding contract workflow's paired check scans source strings and
+  # mocks a receipt, so nothing exercised the PRES-046 manifest refusal or
+  # registration-dependent issuance from THIS side either. This job checks out
+  # the paired onboarding repository and runs its real acceptance against THIS
+  # checkout: a real production build sealed through build-inventory.sh, the
+  # real cc-start exit-78 refusal when the manifest is absent, a fixture
+  # install whose missing Access triple refuses issuance, and a fixture install
+  # whose full triple reaches a real mint through the real onboarding
+  # validator behind a fixture edge. Fixture identities only — no client key,
+  # no fleet write, no client send. The proof records paired revisions and
+  # never the ticket; a missing, failed or skipped proof fails this job.
+  paired-invitation-acceptance:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: B.1 deep-health truth table (vitest)
+    name: Real paired onboarding invitation acceptance (no skips, no ticket)
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repo
+      - name: Checkout the Command Center under test
         uses: actions/checkout@v4
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run vitest truth-table suite
-        run: npm run test:vitest
-        env:
-          NODE_ENV: test
-          # No DB or server needed — tests use mocks and temp dirs
-          DATABASE_PATH: ""
-
-      # These Vitest suites are intentionally excluded from the Node runner.
-      - name: PRES-020 and PRES-021 presentation integration tests
-        run: npx vitest run --config vitest.pres020-021.config.ts
-        env:
-          NODE_ENV: test
-          DATABASE_PATH: ""
-
-      - name: F3.1 no-naked-dispatch contract test (persona invariant)
-        run: bash tests/unit/no-naked-dispatch.test.sh
-        env:
-          NODE_ENV: test
-
-      - name: F3.2 standup task-counting regression test (count_task_ids at every call site)
-        run: bash tests/unit/standup-count-task-ids.test.sh
-        env:
-          NODE_ENV: test
-
-  # ── B.1 thin-probe fixture run ─────────────────────────────────────────────
-  # Exercises cc-health-check.sh against a real Next.js build + pm2-less fixture
-  # to confirm the script exits 0 (green) on a known-good state and exits 1 on
-  # a broken state (missing asset).  Does NOT require pm2 (pm2 check is skipped
-  # when pm2 is absent; fixture covers the app-level checks).
-  deep-health-probe-fixture:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: B.1 thin-probe fixture (cc-health-check.sh)
-    runs-on: ubuntu-24.04
-    env:
-      # Register the isolated installation at both build and runtime. The public
-      # enrollment shell exposes asset refs only on explicitly registered hosts.
-      # Health remains public; this does not grant anonymous access to board APIs.
-      MC_INSTALLATION_ID: thin-probe-fixture
-      MC_API_TOKEN: thin-probe-fixture-not-a-production-secret
-      MC_TENANT_REGISTRY_JSON: '{"127.0.0.1":{"kind":"self","tenantId":"thin-probe","companyId":"1","installationId":"thin-probe-fixture"}}'
-    steps:
-      - name: Checkout repo
+      - name: Checkout the paired onboarding repository
         uses: actions/checkout@v4
+        with:
+          repository: trevorotts1/openclaw-onboarding
+          # ROW H5: pinned to the paired acceptance revision that expects a self box
+          # with a missing Access triple to warn but stay ready (onboarding branch
+          # dec8/ROW-H5-paired). Return to `main` once that lands there.
+          ref: 5e9d5340de1f447086b717516199202d5175b9ee
+          path: paired-onboarding
+          persist-credentials: false
 
-      - name: Set up Node
+      - name: Set up Node for the real paired build
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      # Company configuration is a compile-affecting inventory input. Set it
-      # before building/sealing so the fixture serves exactly what was built.
-      - name: Write fixture company-config.json
-        run: |
-          mkdir -p config
-          echo '{"companyId":"1","companyName":"Fixture Corp","slug":"fixture-corp"}' > config/company-config.json
-
-      - name: Build app for fixture
-        run: npm run build
-        env:
-          DATABASE_PATH: /tmp/probe-fixture.db
-
-      - name: Seed fixture DB with branded company
-        run: |
-          node -e "
-            const Database = require('better-sqlite3');
-            const db = new Database('/tmp/probe-fixture.db');
-            db.exec(\"CREATE TABLE IF NOT EXISTS companies (id INTEGER PRIMARY KEY, name TEXT, slug TEXT)\");
-            db.exec(\"INSERT OR REPLACE INTO companies (id, name, slug) VALUES (1, 'Fixture Corp', 'fixture-corp')\");
-            db.exec(\"CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY)\");
-            db.close();
-            console.log('Fixture DB seeded');
-          "
-
-      - name: Write pre-rendered branded index.html (html_title check)
-        run: |
-          # checkHtmlTitle() reads .next/server/pages/index.html (rows 8-9).
-          # `next start` does not create pre-rendered HTML — inject it so the
-          # html_title check returns PASS instead of indeterminate, which would
-          # otherwise elevate the probe to exit 3 (UNKNOWN) instead of exit 0 (GREEN).
-          mkdir -p .next/server/pages
-          printf '<!DOCTYPE html><html><head><title>Fixture Corp</title></head><body></body></html>\n' \
-            > .next/server/pages/index.html
-          echo "Pre-rendered index.html written"
-
-      - name: Seal build-content manifest (PRES-046)
-        run: |
-          # Seal AFTER every content-affecting fixture write: config/company-config.json
-          # is a canonical inventory input, so sealing before the fixture overwrite
-          # guarantees MISMATCH + RECEIPT_INVALID at probe time. .next writes above
-          # are outside the inventory (only src/public/config + lockfile + build
-          # configs hash), so no re-seal is needed between here and `next start`.
-          BUILD_ID="$(cat .next/BUILD_ID 2>/dev/null || printf 'fixture-build')"
-          bash scripts/lib/build-inventory.sh --manifest "$PWD" "$PWD/.next" "$BUILD_ID" "$(date +%s)"
-
-      - name: Start app for outside-in probe
-        run: |
-          # Bind explicitly on 0.0.0.0 so both IPv4 and IPv6 curl calls work.
-          # Ubuntu runners resolve 'localhost' to ::1 (IPv6); without -H 0.0.0.0
-          # the server may only accept ::1 connections and the probe's
-          # --public-url http://127.0.0.1:4000 would get CF_HTTP=000.
-          DATABASE_PATH=/tmp/probe-fixture.db npx next start -p 4000 -H 0.0.0.0 &
-          # Wait for the server to be ready (up to 30s)
-          for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:4000/api/health && break || sleep 1
-          done
-          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:4000/api/health >/dev/null
-          # A healthy enrollment shell must render assets without weakening auth.
-          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:4000/interview > /tmp/probe-interview.html
-          grep -q '/_next/static/' /tmp/probe-interview.html
-          UNKNOWN_CODE=$(curl --silent --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: unknown-fixture.invalid' http://127.0.0.1:4000/interview)
-          test "$UNKNOWN_CODE" = 403
-        env:
-          DATABASE_PATH: /tmp/probe-fixture.db
-          PORT: 4000
-          # No Cloudflare edge exists in this local fixture. Tenant registration
-          # and API authentication remain enforced by the production middleware.
-          REQUIRE_CF_ACCESS: "false"
-
-      - name: Run cc-health-check.sh — expect GREEN (exit 0)
-        run: |
-          # --public-url http://127.0.0.1:4000 so the CF probe hits the running
-          # server (IPv4 explicit, avoids ::1 vs 0.0.0.0 mismatch on Ubuntu runners).
-          bash scripts/cc-health-check.sh --port 4000 --public-url http://127.0.0.1:4000 --json-only
-          echo "EXIT: $?"
-
-      - name: Break the build — remove a static asset to simulate stale manifest
-        run: |
-          # Select a reference the actual manifest checker reads, not an
-          # arbitrary chunk which might be absent from its checked references.
-          ASSET=$(node -e '
-            const fs = require("fs");
-            const manifest = JSON.parse(fs.readFileSync(".next/build-manifest.json", "utf8"));
-            const refs = Object.values(manifest).flatMap(v => Array.isArray(v) ? v : typeof v === "object" && v ? Object.values(v).flat() : []);
-            const ref = refs.find(v => typeof v === "string" && v.startsWith("static/") && v.endsWith(".js") && fs.existsSync(".next/" + v));
-            if (!ref) throw new Error("No manifest-referenced JavaScript asset found");
-            process.stdout.write(".next/" + ref);
-          ')
-          rm "$ASSET"
-          echo "Removed manifest asset: $ASSET"
-
-      - name: cc-health-check.sh with broken asset — expect RED (exit 1)
-        run: |
-          CODE=0
-          bash scripts/cc-health-check.sh --port 4000 --json-only || CODE=$?
-          if [[ "$CODE" -ne 1 ]]; then
-            echo "ERROR: expected exit 1 (RED) for missing manifest asset, got $CODE"
-            exit 1
-          fi
-          echo "OK: correctly returned exit 1 (RED) for stale manifest"
-
-  duck-e2e:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Duck pipeline e2e (mock generator)
-    runs-on: ubuntu-24.04
-    # NOTE: add this job to branch-protection required-status-checks so it
-    # blocks merges when the duck pipeline is broken. Steps:
-    #   Settings → Branches → main protection rule → Required status checks
-    #   → Add "Duck pipeline e2e (mock generator)".
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build Next.js app (enables `next start` for faster e2e runs)
-        run: npm run build
-        env:
-          # Build needs a placeholder DB path; the e2e test uses its own temp DB
-          DATABASE_PATH: /tmp/duck-e2e-build.db
-
-      - name: Run specialist, General and CEO pipeline tests (mock generator)
-        run: |
-          node --import tsx --test tests/e2e/duck-test.ts
-          DUCK_CATCH_ALL=general node --import tsx --test tests/e2e/duck-test.ts
-          DUCK_CATCH_ALL=ceo node --import tsx --test tests/e2e/duck-test.ts
-        timeout-minutes: 5
-        env:
-          # DUCK_E2E_USE_REAL_KIE: unset → mock generator (CI default)
-          # Set DUCK_E2E_USE_REAL_KIE=1 in a scheduled workflow for nightly
-          # runs against real KIE (requires KIE_API_KEY secret).
-          DUCK_E2E_USE_REAL_KIE: ""
-          # ARTIFACT_PATH_VARIANT: unset → main contract (PROJECTS_PATH/<slug>/)
-          # Set ARTIFACT_PATH_VARIANT=80 once PR #80 merges.
-          ARTIFACT_PATH_VARIANT: ""
-          # DUCK_E2E_ARTIFACT_QC: unset → heuristic QC (no LLM key in CI)
-          # Set DUCK_E2E_ARTIFACT_QC=1 once PR #80 merges + QC_SCORER_MODEL configured.
-          DUCK_E2E_ARTIFACT_QC: ""
-
-  port-pin-env-bleed-guard:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Port-pin and env-bleed guard (v4.42.0+)
-    # Prevents re-introduction of the CC crash-loop root causes:
-    #   - process.env.PORT in ecosystem → OpenClaw gateway PORT bleeds in
-    #   - PORT: in env block → Hostinger injected PORT bleeds in
-    #   - missing cc-start.sh → no orphan-port kill
-    #   - missing circuit-breaker fields → PM2 loops forever
-    # A planted fixture is used to PROVE the guard actually bites (self-test).
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Node for QC probes and behavioral proofs
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
 
-      - name: Install dependencies for QC behavioral proofs
-        run: npm ci
-
-      # Self-test: the planted fixture MUST fail checks 11.1 and 11.2.
-      # If the grep pattern silently misses the fixture, the guard is broken.
-      - name: Self-test — bleeding-ecosystem.cjs MUST be detected by guard 11.1
-        run: |
-          FIXTURE="tests/fixtures/port-guard/bleeding-ecosystem.cjs"
-          if ! [ -f "$FIXTURE" ]; then
-            echo "ERROR: planted fixture $FIXTURE is missing — add it to the repo"
-            exit 1
-          fi
-          # Check 11.1 pattern: process.env.PORT in active (non-comment) code must be detected.
-          # The guard excludes comment lines (// and *) so the fixture must have an active-code hit.
-          if grep -E 'process\.env\.PORT' "$FIXTURE" | grep -vE '^\s*(//|\*)' | grep -q .; then
-            echo "OK: guard 11.1 correctly detects process.env.PORT in active code in planted fixture"
-          else
-            echo "ERROR: guard 11.1 pattern missed process.env.PORT in fixture active code — false PASS regression"
-            exit 1
-          fi
-          # Check 11.2 pattern: PORT: key in env block must be detected
-          if grep -qE '^\s+PORT:' "$FIXTURE"; then
-            echo "OK: guard 11.2 correctly detects PORT: key in planted fixture"
-          else
-            echo "ERROR: guard 11.2 pattern missed PORT: key in fixture — false PASS regression"
-            exit 1
-          fi
-          echo "Self-test PASSED — planted fixture is correctly detectable"
-
-      # Self-test: the REAL ecosystem.config.cjs must NOT trigger the guard
-      # (proves the canonical config is actually clean).
-      - name: Self-test — canonical ecosystem.config.cjs must NOT trigger guard 11.1
-        run: |
-          # Same non-comment filter as check 11.1: active-code lines only.
-          if grep -E 'process\.env\.PORT' ecosystem.config.cjs | grep -vE '^\s*(//|\*)' | grep -q .; then
-            echo "ERROR: canonical ecosystem.config.cjs still contains process.env.PORT in active code — env-bleed not fixed"
-            exit 1
-          else
-            echo "OK: canonical ecosystem.config.cjs correctly has no process.env.PORT in active code"
-          fi
-
-      - name: Run qc-cc.sh section 11 (port-pin-and-env-bleed-guard)
-        run: |
-          # Run the full qc-cc.sh; the job is named for section 11 but the full
-          # script must pass (no regressions in other sections).
-          bash scripts/qc-cc.sh
-
-      # P1-02 Unit B, item 4: the non-4000 drift ACK guard in cc-start.sh.
-      # Fail-first contract test — see the file header for the four assertions.
-      - name: cc-start.sh non-4000 drift ACK guard test (P1-02 Unit B)
-        run: bash tests/unit/cc-start-port-ack-guard.test.sh
-      - name: atomic-deploy inventory diagnostics + receipt archive race test
-        run: bash tests/unit/atomic-deploy-inventory-diagnostics.test.sh
-      # RR-03: parse the Rescue webhook secret without evaluation and resolve
-      # its store from the actual service identity, not inherited HOME.
-      - name: Rescue credential loader parser and service-store tests
-        run: bash tests/unit/rescue-credential-loader.test.sh
-      # remediate.sh per-box Mac shell is read from private config, not the repo.
-      - name: remediate.sh per-box Mac shell config test
-        run: bash tests/unit/remediate-mac-shell.test.sh
-      # remediate.sh resolves the tunnel CF Access token from the private map.
-      - name: remediate.sh CF token stem test
-        run: bash tests/unit/remediate-cf-token.test.sh
-      # The deploy's green gate judges build/serve rows only; content rows warn.
-      - name: cc-health-check.sh --deploy-gate test
-        run: bash scripts/cc-health-check-deploy-gate.test.sh
-      # A box with a tenant registry: the loopback probe asks for its public host.
-      - name: cc-health-check.sh loopback probe host test
-        run: bash tests/unit/cc-health-check-loopback-host.test.sh
-      # The embedding probe is told the box's SOP provider (ollama boxes are not "foreign").
-      - name: cc-health-check.sh embedding provider test
-        run: bash tests/unit/cc-health-check-embedding-provider.test.sh
-      # The watchdog schedule: launchd, crontab, and a container's host crontab.
-      - name: install-watchdog-cc.sh schedule test
-        run: bash tests/unit/install-watchdog-cc.test.sh
-      # A Command Center missing from pm2 is RED, and the watchdog starts it.
-      - name: watchdog-cc.sh down-is-red test
-        run: bash tests/unit/watchdog-cc-down-is-red.test.sh
-      # The watchdog must never pm2-save a list smaller than the saved dump.
-      - name: watchdog-cc.sh pm2 save race test
-        run: bash tests/unit/watchdog-cc-pm2-save-race.test.sh
-      # The launcher must load better-sqlite3 with the node that will run the app.
-      - name: cc-start.sh database module guard test
-        run: bash tests/unit/cc-start-sqlite-module-guard.test.sh
-      # A dead database must be labelled database-failed, never no-pm2-app.
-      - name: watchdog-cc.sh database-failed label test
-        run: bash tests/unit/watchdog-cc-database-failed-label.test.sh
-      # Seven defects that kept the stale-build rebuild from acting (mktemp, budget reset, bash 4+ PATH / --app-dir, stop-exit-codes, waiting restart, stale file lock).
-      - name: watchdog / health-check / atomic-deploy rebuild defects test
-        run: bash tests/unit/watchdog-cc-rebuild-defects.test.sh
-      # A pm2 version banner before the app list must not read as "no apps".
-      - name: pm2 version-banner parse test
-        run: bash tests/unit/pm2-version-banner-parse.test.sh
-      # The tunnel token must reach pm2 as a mode-600 --token-file, never on argv.
-      - name: create-tunnel.sh token-file test
-        run: bash tests/unit/create-tunnel-token-file.test.sh
-      # pm2 modules are not apps (D14), self-heal reads parsed JSON (D21), backups on the persistent root (D22).
-      - name: fleet defects D14/D21/D22 test
-        run: bash tests/unit/fxcc-fleet-defects.test.sh
-
-
-  # ── Build smoke test — BLOCKING ───────────────────────────────────────────
-  # This job used to carry `continue-on-error: true` ("Don't block the QC gate
-  # on build issues — track separately"). Nothing tracked it. The job went RED
-  # while the workflow rolled up GREEN, so branch protection never saw it and
-  # main shipped UNBUILDABLE at v6.0.39: commit 8a0155e made src/lib/db/index.ts
-  # throw at module evaluation, and `next build`'s page-data collection — which
-  # imports every route module WITHOUT running src/instrumentation.ts — died on
-  # "Failed to collect page data for /api/ad-campaigns/[id]". A red job that
-  # blocks nothing is indistinguishable from no job at all. It blocks now.
-  build-smoke:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Build smoke test
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - name: Set up Python for the real onboarding validator
+        uses: actions/setup-python@v5
         with:
-          node-version: "20"
-          cache: "npm"
-      - name: Install
-        run: npm ci
-      # Deliberately NO DATABASE_PATH: the build must succeed on a bare checkout,
-      # which is exactly the condition that exposed the C8 module-eval throw.
-      - name: Build
-        run: npm run build
-      # C8 build-time regression guard. `next build` imports every route module,
-      # so if DB resolution ever becomes eager again — or someone "fixes" a build
-      # break by setting __CC_SERVER_ENTRYPOINT__/DATABASE_PATH during the build —
-      # the build would OPEN a database and leave the file behind. Importing must
-      # never mean accessing: a clean build creates no database.
-      - name: C8 — the build must not open a database
-        run: |
-          if ls mission-control.db* >/dev/null 2>&1; then
-            echo "::error::C8 REGRESSION: 'next build' created a database file:"
-            ls -la mission-control.db*
-            echo "The build must IMPORT route modules without OPENING the database."
-            echo "Resolve the db path lazily (getDbPath()) — never at module evaluation,"
-            echo "and never by setting the server marker during a build."
-            exit 1
-          fi
-          echo "OK: build completed and opened no database (C8 guard intact)."
+          python-version: "3.11"
 
-  # ── Authoritative client-name scan (PRD P0-3 / P2-5) ──────────────────────
-  # qc-blocked-gate.sh Assertion 5 only scans the git DIFF, so client names that
-  # were ALREADY committed never trip it. This job runs the tracked-file gate
-  # (scripts/qc-assert-no-client-names.sh) which walks EVERY tracked file on
-  # disk — the authoritative scan. A planted-fixture self-test proves the gate
-  # actually bites before the real scan runs.
-  #
-  # AGW item 25 FIX: this job used to run the gate with no roster of any kind
-  # reachable (this bare ubuntu-latest runner never has $OPENCLAW_CLIENT_ROSTER,
-  # ~/.openclaw/client-roster.txt, or ~/clawd/accounts/accounts.md — no
-  # operator-local files exist here, and client PII is intentionally never put
-  # in CI secrets) and reported a silent, misleadingly-worded "STRUCTURAL PASS"
-  # — the job NAMED "authoritative scan" never actually scanned for a single
-  # real client name. The gate now ports openclaw-onboarding's accounts.md-
-  # derived roster fallback (so the real per-name check genuinely runs on
-  # operator boxes / pre-commit where accounts.md exists) and, for the
-  # genuinely-unverifiable bare-CI case specifically, reports CANNOT VERIFY
-  # with a loud `::warning::` annotation instead of a bare/misleading PASS —
-  # see scripts/qc-assert-no-client-names.sh's own v2.1.0 changelog entry. The
-  # new self-test step below proves the fail-closed capability itself still
-  # works (a real regression, not just a comment), and the final step's
-  # assertion on its own output means a future revert back to the old
-  # misleading wording fails this job outright.
-  no-client-names:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: No client names in tracked files (authoritative scan)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+      - name: Install the Command Center's reviewed dependencies
+        run: npm ci --no-audit --no-fund
 
-      - name: Self-test — planted placeholder name MUST fail the gate (box mode)
-        run: |
-          # Hermetic: copy the planted fixture (which holds an obviously-fake
-          # PLACEHOLDER name + the operator path) into an isolated temp repo-root
-          # under a NON-excluded name and confirm the gate exits 1. Point the gate
-          # at the committed .example roster (fake placeholder names) so BOX-mode
-          # detection is exercised without any real client roster. The denylisted
-          # literal lives only in the self-excluded fixture, never inline here.
-          TMP="$(mktemp -d)"
-          # The gate's authoritative scan walks TRACKED files (git ls-files), so
-          # the temp root must be a git repo with the leak tracked — a bare dir
-          # yields an empty file list and the gate passes vacuously (the exact
-          # failure this self-test exists to catch, measured on main CI
-          # 2026-09-03/04: 'fatal: not a git repository' → 0 files → PASS).
-          git -C "$TMP" init -q
-          cp tests/fixtures/no-client-names/planted-client-name.txt "$TMP/leak.ts"
-          git -C "$TMP" add leak.ts
-          git -C "$TMP" -c user.email=ci@example.com -c user.name=ci commit -qm "planted leak fixture"
-          if OPENCLAW_CLIENT_ROSTER="$PWD/scripts/client-roster.example.txt" \
-               bash scripts/qc-assert-no-client-names.sh --repo-root "$TMP"; then
-            echo "ERROR: gate passed on a planted placeholder name — the check is broken"
-            rm -rf "$TMP"
-            exit 1
-          fi
-          echo "OK: gate correctly failed (exit 1) on the planted fixture"
-          rm -rf "$TMP"
-
-      - name: Self-test — fail-closed path MUST exit non-zero with NO roster anywhere (AGW item 25)
-        run: |
-          # Simulate a human's machine (not CI) with neither a curated roster
-          # NOR an accounts.md-derived one reachable, by pointing HOME at an
-          # empty scratch dir and unsetting the CI-detection vars for just this
-          # step. The gate must FAIL CLOSED (exit 2) here, never exit 0 — this
-          # is the mutation proof that the fail-closed branch actually bites,
-          # not merely a comment claiming it does.
-          FAKE_HOME="$(mktemp -d)"
-          set +e
-          env -u OPENCLAW_CLIENT_ROSTER -u OPENCLAW_ACCOUNTS_MD -u GITHUB_ACTIONS -u CI \
-            HOME="$FAKE_HOME" bash scripts/qc-assert-no-client-names.sh
-          RC=$?
-          set -e
-          rm -rf "$FAKE_HOME"
-          if [ "$RC" -ne 2 ]; then
-            echo "ERROR: fail-closed path returned exit $RC, expected 2 — the check is broken"
-            exit 1
-          fi
-          echo "OK: gate correctly fails closed (exit 2) with no roster reachable outside CI"
-
-      # Real CI never has a curated OR accounts.md-derived roster (no operator-
-      # local files on a bare runner; client PII is never provisioned into CI
-      # secrets) — the gate itself detects GITHUB_ACTIONS/CI and reports
-      # CANNOT VERIFY (exit 0, loud ::warning:: annotation) for that state
-      # instead of a bare PASS, while the operator-path + .example placeholder-
-      # leak checks still run unconditionally and fail closed on a hit. The
-      # authoritative per-name scan runs on operator boxes / pre-commit where
-      # a roster (curated or accounts.md-derived) exists.
-      - name: Assert no operator paths / placeholder leaks in any tracked file (structural, CI report-only)
-        run: |
-          bash scripts/qc-assert-no-client-names.sh 2>&1 | tee /tmp/no-client-names-out.txt
-          RC=${PIPESTATUS[0]}
-          if [ "$RC" -ne 0 ]; then
-            echo "ERROR: structural CI run exited $RC — a real hit was found (operator path or placeholder leak); see output above."
-            exit "$RC"
-          fi
-          # Regression guard for the exact AGW item 25 defect: this job must
-          # never again report a bare/misleading PASS while having skipped the
-          # roster-specific scan. If the roster genuinely was unreachable here
-          # (the normal case on this bare runner), the output MUST say CANNOT
-          # VERIFY, never the old "STRUCTURAL PASS" wording.
-          if grep -q "STRUCTURAL PASS" /tmp/no-client-names-out.txt; then
-            echo "ERROR: REGRESSION — output uses the old misleading 'STRUCTURAL PASS' wording. A skipped scan must say CANNOT VERIFY, never PASS."
-            exit 1
-          fi
-          if grep -q "CANNOT VERIFY" /tmp/no-client-names-out.txt && ! grep -q "::warning" /tmp/no-client-names-out.txt; then
-            echo "ERROR: REGRESSION — a CANNOT VERIFY state must also emit a loud ::warning:: GitHub Actions annotation."
-            exit 1
-          fi
-          echo "OK: structural run is clean and, if the scan was skipped, said so loudly (no misleading PASS wording)."
-
-  # ── Shell script syntax guard (PRD P0-1 regression guard) ─────────────────
-  # bash -n every shell script so a broken heredoc / quoting error can never
-  # ship. Covers scripts/*.sh and every nested scripts dir (install/, cloudflare/,
-  # integration-tests/, conversational-ai/, fleet-heartbeat/scripts/, .claude/).
-  shell-syntax:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Shell script syntax (bash -n) guard
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: bash -n every tracked shell script
-        run: |
-          FAIL=0
-          while IFS= read -r f; do
-            if bash -n "$f"; then
-              echo "OK   $f"
-            else
-              echo "FAIL $f"
-              FAIL=1
-            fi
-          done < <(find . -type d \( -name node_modules -o -name .git \) -prune \
-                     -o -type f -name '*.sh' -print)
-          if [ "$FAIL" -ne 0 ]; then
-            echo "One or more shell scripts failed bash -n"
-            exit 1
-          fi
-          echo "All shell scripts parsed cleanly."
-
-  prove-zhe-web-e2e:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: prove-zhe web e2e + interview ZHE gates (P3-8)
-    runs-on: ubuntu-24.04
-    # Proves a completed interview through THIS app produces a Zero-Human-Everything
-    # -compliant build state, and FAILS loudly if any ZHE gate (consent/exit-87,
-    # decision-coverage/exit-88, provenanced-decline, expected-set equality) is
-    # bypassable from the web path. Runs the harness against a SANDBOXED throwaway
-    # HOME so the real Skill-23 enforcers never touch a live workspace.
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      # The gate proof drives the REAL Skill-23 enforcers (build-workforce.py,
-      # department-floor.py, list-canonical-departments.py, prove-zhe.py). Point
-      # OPENCLAW_SKILL23_SCRIPTS at an onboarding-skill checkout to run the FULL
-      # gate; without it the harness SKIPS loudly (never a false pass). Example:
-      #   - uses: actions/checkout@v4
-      #     with:
-      #       repository: ${{ vars.ONBOARDING_REPO }}
-      #       path: _onboarding
-      #   then set OPENCLAW_SKILL23_SCRIPTS below to
-      #   ${{ github.workspace }}/_onboarding/23-ai-workforce-blueprint/scripts
-      - name: Run prove-zhe web e2e (interview -> ZHE gate proof)
-        run: npm run test:prove-zhe-web
-        timeout-minutes: 6
+      - name: Run the real paired acceptance against THIS checkout
+        working-directory: paired-onboarding
         env:
-          # Empty -> harness resolves the default skill path; if the enforcers are
-          # not installed on the runner the suite SKIPS loudly rather than fake-pass.
-          OPENCLAW_SKILL23_SCRIPTS: ${{ vars.OPENCLAW_SKILL23_SCRIPTS || '' }}
-
-  # ── Interview-mode shell-lock e2e (WG-6 / WG-10c command-center half) ──────
-  # Drives the REAL Edge middleware + sanctioned Node cookie-setter through a live
-  # Next server in a real browser (Playwright/Chromium), proving the P0-5 / WG-9
-  # lock end-to-end: locked while the interview is incomplete, exempt routes open,
-  # and the dashboard unlocks once completion is signalled the sanctioned way.
-  #
-  # Builds and runs the production server against an isolated fixture over local
-  # HTTPS. This exercises secure enrollment cookies, pause/resume and gate locking
-  # without client credentials, external providers or the operator's workspace.
-  interview-lock-e2e:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Interview-unlock shell-lock e2e (Playwright)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        # ILG-003: the SAME interview-lock spec on desktop + phone surfaces.
-        # webkit-iphone runs the iPhone 15 project (real Mobile Safari agent,
-        # touch, 390x844); chromium-pixel7 runs Pixel 7 (Android Chrome agent,
-        # touch, 412x915); chromium-desktop is today’s gate, unchanged.
-        project: [chromium-desktop, webkit-iphone, chromium-pixel7]
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Playwright browsers (Chromium + WebKit + OS deps)
-        # Chromium covers the desktop + Pixel 7 projects; WebKit covers the
-        # iPhone 15 project. --with-deps pulls the apt libs the runner is
-        # missing so the browsers launch.
-        uses: ./.github/actions/playwright-install
-        with:
-          # Only the browser this matrix project drives: chromium-desktop and
-          # chromium-pixel7 never launch WebKit, and WebKit's OS libraries are the
-          # bulk of the apt download that stalls on a slow mirror.
-          browsers: ${{ startsWith(matrix.project, 'webkit') && 'webkit' || 'chromium' }}
-        timeout-minutes: 20
-
-      - name: Build production interview fixture
-        env:
-          INTERVIEW_LOCK_PRODUCTION: "1"
+          CC_REPO: ${{ github.workspace }}
+          PAIRED_CC_REF: ${{ github.sha }}
+          INTERVIEW_ACCEPTANCE_PROOF: ${{ runner.temp }}/paired-invitation-proof.json
         run: |
-          node --import tsx --input-type=module <<'NODE'
-          import * as fixture from './tests/integration/interview-lock.fixture.ts';
-          const { serverEnv } = fixture.default ?? fixture;
-          import { spawnSync } from 'node:child_process';
-          const result = spawnSync('npm', ['run', 'build'], {
-            env: { ...process.env, ...serverEnv(), NODE_ENV: 'production' },
-            stdio: 'inherit',
-          });
-          process.exit(result.status ?? 1);
-          NODE
-        timeout-minutes: 12
-
-      - name: Run production HTTPS interview and shell-lock e2e (${{ matrix.project }})
-        env:
-          INTERVIEW_LOCK_PRODUCTION: "1"
-        run: npm run test:e2e:interview-lock -- --project=${{ matrix.project }}
-        timeout-minutes: 12
-
-      - name: Upload Playwright trace + fixture artifacts on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: interview-lock-e2e-traces-${{ matrix.project }}
-          path: |
-            test-results/
-            playwright-report/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  # ── F-19 (I-18) — Create-task browser test on GitHub ──────────────────────
-  # Drives the create-task regression suite (title-only with the Department
-  # picker untouched + a chosen specialty) on every PR, exactly as it runs
-  # locally, so the P2-03 create wiring cannot regress without a red check.
-  # Mirrors the interview-lock job above: checkout, npm ci, Chromium, then the
-  # suite's own config stands up an isolated fixture (throwaway DB, interview
-  # pre-completed) and its own dev server — no production build step needed.
-  create-task-e2e:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Create-task e2e (Playwright)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Playwright browser (Chromium + OS deps)
-        uses: ./.github/actions/playwright-install
-        with:
-          browsers: chromium
-        timeout-minutes: 20
-
-      - name: Warm-list regression lock (every board-render route is pre-compiled)
-        run: node --import tsx --test tests/unit/create-task-warm-list-covers-board.test.ts
-
-      - name: Run create-task e2e (untouched picker + chosen specialty)
-        run: npm run test:e2e:create-task
-        timeout-minutes: 20
-
-      - name: Upload Playwright trace + fixture artifacts on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: create-task-e2e-traces
-          path: |
-            test-results/
-            playwright-report/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  # ── FIX-RESCUE-13 — Rescue Rangers ticket-store + relay-snippet tests ──────
-  # These suites existed but were never wired into CI, so the escalation cap
-  # could regress unnoticed — which is exactly what happened: the cap branch
-  # posted a "cap reached" message PER TASK and turned the brake into the
-  # amplifier. The regression suite pins the contract (past the cap: at most ONE
-  # consolidated notice, never a per-task message) AND the never-silence
-  # invariants (under the cap everything still pages; the gate fails OPEN).
-  # Node 22: the durable store uses `node:sqlite` (built in from 22.5).
-  rescue-rangers-tests:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Rescue Rangers ticket store + relay snippets (node --test)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Node 22 (node:sqlite)
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Run every fleet-heartbeat rescue suite
-        run: node --test fleet-heartbeat/scripts/lib/*.test.mjs
+          python3 - <<'PY'
+          import importlib.util, json, os, pathlib, unittest
+          spec = importlib.util.spec_from_file_location('paired_acceptance', 'tests/unit/interview-paired-acceptance.test.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.skipped:
+              raise SystemExit('skips are forbidden: an unexercised paired proof is a failed proof')
+          if result.errors or result.failures or result.testsRun == 0:
+              raise SystemExit(1)
+          proof_path = os.environ.get('INTERVIEW_ACCEPTANCE_PROOF', '')
+          if not proof_path or not pathlib.Path(proof_path).is_file():
+              raise SystemExit('paired acceptance proof was not written')
+          raw = pathlib.Path(proof_path).read_text()
+          if 'enroll=' in raw:
+              raise SystemExit('paired acceptance proof leaked a ticket')
+          proof = json.loads(raw)
+          checks = proof.get('checks') or {}
+          if not checks or any(not v.get('ok') for v in checks.values()):
+              bad = [k for k, v in checks.items() if not v.get('ok')]
+              raise SystemExit(f'paired acceptance proof carries failed/absent checks: {bad}')
+          print('paired revisions:', json.dumps(proof.get('pairedRevisions', {})))
+          print('paired acceptance checks:', json.dumps({k: v['ok'] for k, v in checks.items()}))
+          PY

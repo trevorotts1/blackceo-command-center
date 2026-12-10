@@ -1,0 +1,136 @@
+name: Council room tests
+
+# CHECKS CLEANUP: the nine council-*.yml workflows (each re-installed the same
+# packages) are one job. Path filter = the union of the nine original lists, so
+# the job runs exactly when any of the nine would have. See REMOVED-CHECKS.md.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/components/council/council-portrait-manifest.ts"
+      - "tests/unit/council-approved-portrait-manifest.test.ts"
+      - ".github/workflows/council.yml"
+      - "src/components/council/CouncilShell.tsx"
+      - "src/components/council/AdvisorCardDrawer.tsx"
+      - "tests/unit/council-room-render.test.tsx"
+      - "src/components/council/CouncilRoom.tsx"
+      - "src/components/council/council-room.css"
+      - "tests/unit/council-mobile-layout-contract.test.ts"
+      - "tests/unit/council-room-logic.test.ts"
+      - "tests/browser/council-frame-geometry.mjs"
+      - "src/components/council/council-theme.css"
+      - "vitest.component.config.ts"
+      - "src/components/council/SessionDetail.tsx"
+      - "src/components/council/CouncilLiveSession.tsx"
+      - "src/components/council/council-session-client.ts"
+      - "src/components/council/useCouncilLiveSession.ts"
+      - "tests/unit/council-journey-render.test.tsx"
+      - "tests/unit/council-session-ui-render.test.tsx"
+      - "scripts/council/build_portrait_assets.py"
+      - "tests/council-assets/**"
+      - "tests/unit/council-approved-roster-parity.test.ts"
+      - "src/components/council/council-room-types.ts"
+      - "src/components/council/medallions.ts"
+      - "src/components/council/portraits/**"
+      - "src/components/council/AdvisorSeat.tsx"
+      - "tests/unit/council-portrait-seat-render.test.tsx"
+      - "tests/browser/council-portrait-geometry.mjs"
+      - "src/components/council/council-session-types.ts"
+      - "tests/unit/council-projection-card-hydration.test.ts"
+      - "src/components/council/council-replay-timeline.ts"
+      - "src/components/council/CouncilRecordedReplay.tsx"
+      - "tests/unit/council-recorded-replay-timeline.test.ts"
+      - "src/lib/council/journey-client.ts"
+      - "src/components/council/CouncilRunStartPanel.tsx"
+      - "src/app/council/[sessionId]/page.tsx"
+      - "tests/unit/council-mounted-start.test.tsx"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  council-room-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Council room tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install locked project dependencies
+        run: npm ci --no-audit --no-fund
+
+      # ── from job: variant-generation (council-portrait-asset-contract.yml) ──
+      - name: Install pinned build-only image converter
+        run: python -m pip install "Pillow==12.0.0"
+
+      - name: Verify real variant encoder, budgets, provenance and atomic failure behavior
+        run: python -m unittest discover -s tests/council-assets -p "test_*.py" -v
+
+      # ── from job: exact-owner-roster (council-portrait-asset-contract.yml) ──
+      - name: Require precisely the nine selected people in every shipped visual manifest
+        run: node --import tsx --test tests/unit/council-approved-roster-parity.test.ts
+
+      # ── from job: approved-art-contract (council-approved-portrait-manifest.yml) ──
+      - name: Verify fail-closed approval provenance and all nine asset paths
+        run: node --import tsx --test tests/unit/council-approved-portrait-manifest.test.ts
+
+      # ── from job: advisor-drawer (council-live-advisor-drawer.yml) ──
+      - name: Exercise real React Council room and live drawer rendering
+        run: npx vitest run --config vitest.component.config.ts tests/unit/council-room-render.test.tsx
+
+      # ── from job: mobile-contract (council-mobile-responsive-contract.yml) ──
+      - name: Verify mobile layout contract and Council room unit tests
+        run: |
+          node --import tsx --test tests/unit/council-mobile-layout-contract.test.ts tests/unit/council-room-logic.test.ts
+          npx vitest run --config vitest.component.config.ts tests/unit/council-room-render.test.tsx
+
+      - name: Install browser for real layout regression
+        uses: ./.github/actions/playwright-install
+        with:
+          browsers: "chromium"
+
+      - name: Verify Council browser geometry
+        run: node tests/browser/council-frame-geometry.mjs
+
+      # ── from job: real-room (council-mounted-event-room.yml) ──
+      - name: Test mounted live room and snapshot-first lifecycle
+        run: |
+          npx vitest run --config vitest.component.config.ts tests/unit/council-journey-render.test.tsx tests/unit/council-session-ui-render.test.tsx
+
+      # ── from job: portrait-seats (council-portrait-seat-render.yml) ──
+      - name: Run genuine nine-seat portrait/medallion rendering and existing room tests
+        run: |
+          npx vitest run --config vitest.component.config.ts tests/unit/council-portrait-seat-render.test.tsx tests/unit/council-room-render.test.tsx
+
+      - name: Verify Council browser geometry
+        run: node tests/browser/council-portrait-geometry.mjs
+
+      # ── from job: projection (council-projection-card-coherence.yml) ──
+      - name: Exercise projection and authorized-card matching
+        run: node --import tsx --test tests/unit/council-projection-card-hydration.test.ts
+
+      # ── from job: saved-event-replay (council-recorded-replay.yml) ──
+      - name: Verify read-only event timeline, timestamps, scope and exact seeking
+        run: node --import tsx --test tests/unit/council-recorded-replay-timeline.test.ts
+
+      - name: Verify mounted React Replay controls never open stream
+        run: npx vitest run --config vitest.component.config.ts tests/unit/council-session-ui-render.test.tsx
+
+      # ── from job: start-receipt (council-run-start-receipt.yml) ──
+      - name: Verify actual typed Start admission and read-only support
+        run: npx vitest run --config vitest.component.config.ts tests/unit/council-journey-render.test.tsx tests/unit/council-mounted-start.test.tsx
