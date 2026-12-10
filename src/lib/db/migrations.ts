@@ -9550,24 +9550,28 @@ export const migrations: Migration[] = [
     id: '191',
     name: 'sop_embeddings_content_sha',
     up: (db) => {
-      // DEC8 WS14-b (order row E5): a vector is only true for the text it was
-      // made from. 426 procedures on the operator Mac were edited on Dec 7-8
-      // after their vectors were made (Nov 13) and nothing recorded whether
-      // the embedded text had changed.
-      //
-      // `content_sha` is the sha256 of buildSOPEmbedText(sop) at the moment the
-      // vector was written. It is ADDITIVE and nullable: an existing row starts
-      // empty, which `--check-stale` reports as unknown, never as clean, and
-      // the first run after this migration fills it for every row whose
-      // procedure was NOT updated after the vector was made (those are the rows
-      // we can prove are still true) and re-embeds only the rest.
-      //
-      // `embedded_at` is never touched by this migration, and no row is deleted.
-      const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);
-      if (cols.length === 0) {
+      // DEC8 WS14-b / ROW E5: a vector is only true for the text it was made
+      // from. 426 procedures on the operator Mac were edited on Dec 7-8 after
+      // their vectors were made (Nov 13) and nothing recorded whether the
+      // embedded text had changed. `content_sha` is the sha256 of
+      // buildSOPEmbedText(sop) at the moment the vector was written. It is
+      // ADDITIVE and nullable: an existing row starts empty, which
+      // `--check-stale` reports as unknown, never as clean, and the first run
+      // after this migration fills it for every row whose procedure was NOT
+      // updated after the vector was made (provably still true) and re-embeds
+      // only the rest. `embedded_at` is never touched; no row is deleted.
+      const table = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sop_embeddings'")
+        .get() as { name: string } | undefined;
+      if (!table) {
+        // Partial/pre-schema fixture DBs run the full chain without ever
+        // creating sop_embeddings (e.g. migration-114 identity fixtures).
+        // The column lands when the table is created on a real box; ALTER
+        // on a missing table would throw and abort the whole boot chain.
         console.log('[Migration 191] sop_embeddings absent (migration 057 not run) — nothing to add');
         return;
       }
+      const cols = (db.prepare('PRAGMA table_info(sop_embeddings)').all() as { name: string }[]).map((c) => c.name);
       if (cols.includes('content_sha')) {
         console.log('[Migration 191] sop_embeddings.content_sha already present, nothing to do');
         return;

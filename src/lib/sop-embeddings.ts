@@ -361,6 +361,17 @@ export function buildSOPEmbedText(sop: Pick<SOP, 'name' | 'task_keywords' | 'ste
   return parts.join(' | ');
 }
 
+// SQLite datetime('now') writes space-separated UTC; app writers use ISO-8601
+// with Z. Date.parse treats the space form as LOCAL time, which shifted the
+// unstamped-row verdict by the box timezone offset. Parse space form as UTC
+// (ROW E5 / PR #994; main's checkSOPEmbeddingStaleness uses this too).
+function parseUtcMs(value: string | null | undefined): number {
+  const s = (value ?? '').trim();
+  if (!s) return Number.NaN;
+  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(s);
+  return Date.parse(m ? `${m[1]}T${m[2]}Z` : s);
+}
+
 /**
  * DEC8 WS14-b (order row E5): the sha256 of the exact text a vector was made
  * from. Stored on the sop_embeddings row (migration 191) so a later run can
@@ -372,6 +383,10 @@ export function buildSOPEmbedText(sop: Pick<SOP, 'name' | 'task_keywords' | 'ste
 export function sopEmbedTextSha(sop: Pick<SOP, 'name' | 'task_keywords' | 'steps' | 'description'>): string {
   return createHash('sha256').update(buildSOPEmbedText(sop), 'utf8').digest('hex');
 }
+
+// ROW E5 (PR #994) name for the same hash — kept as an alias so both
+// call-site spellings resolve to one implementation.
+export const computeSOPContentSha = sopEmbedTextSha;
 
 export interface SOPStaleReport {
   /** Live procedures with no vector at all. */
@@ -451,8 +466,8 @@ export function checkSOPEmbeddingStaleness(): SOPStaleReport {
       // No recorded hash: prove it by timestamp. `updated_at` is maintained by
       // every real edit path (PATCH /api/sops/[id] sets it); a procedure not
       // edited since the vector was made still has today's text.
-      const updated = Date.parse(sop.updated_at ?? sop.created_at ?? '');
-      const embedded = Date.parse(row.embedded_at ?? '');
+      const updated = parseUtcMs(sop.updated_at ?? sop.created_at);
+      const embedded = parseUtcMs(row.embedded_at);
       if (Number.isFinite(updated) && Number.isFinite(embedded) && updated <= embedded) {
         report.unverifiedSafe++;
         report.stampIds.push(id);
@@ -470,7 +485,6 @@ export function checkSOPEmbeddingStaleness(): SOPStaleReport {
   report.needsEmbed = report.needsEmbedIds.length;
   return report;
 }
-
 // ---------------------------------------------------------------------------
 // OpenAI API calls
 // ---------------------------------------------------------------------------
@@ -949,6 +963,8 @@ export interface SOPEmbeddingRow {
   embedding_model: string;
   embedding_dims: number;
   embedded_at: string;
+  /** sha256 of the embed text this vector was made from (migration 191). NULL on pre-191 rows. */
+  content_sha?: string | null;
 }
 
 /**
@@ -1191,7 +1207,7 @@ export async function storeEmbeddingForSOP(sop: SOP): Promise<void> {
          embedding_dims = excluded.embedding_dims,
          embedded_at = excluded.embedded_at,
          content_sha = excluded.content_sha`,
-      [sop.id, blob, provider.model, provider.dims, now, sopEmbedTextSha(sop)]
+      [sop.id, blob, provider.model, provider.dims, now, computeSOPContentSha(sop)]
     );
   } catch (err) {
     console.warn('[sop-embeddings] storeEmbeddingForSOP failed (non-fatal):', (err as Error).message);
