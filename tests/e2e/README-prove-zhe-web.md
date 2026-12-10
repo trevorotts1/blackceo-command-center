@@ -50,4 +50,4 @@ node --experimental-strip-types --import ./tests/e2e/ts-register.mjs \
 Where the Skill-23 enforcers are not installed (e.g. a bare command-center CI
 checkout), the suite **SKIPS loudly** — it never fake-passes. Point
 `OPENCLAW_SKILL23_SCRIPTS` at an onboarding-skill checkout to run the full gate.
-Wired into `.github/workflows/qc-cc.yml` as the `prove-zhe-web-e2e` job.
+Wired into `.github/workflows/qc-cc.yml` as the `prove-zhe web e2e` section of the `Create-task and prove-zhe e2e` job (job id `create-task-and-prove-zhe-e2e`).

@@ -1,0 +1,83 @@
+name: Update and sync contracts
+
+# CHECKS CLEANUP: fleet-gate-routes.yml, sync-departments-contract.yml and
+# update-main-convergence-guard.yml are one job. Path filter = the union of the
+# three original lists; the push-to-main trigger of update-main-convergence is
+# kept. See REMOVED-CHECKS.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "accounts/fleet-coverage-gate.py"
+      - "tests/unit/test_fleet_gate_q12_routes.py"
+      - ".github/workflows/contracts.yml"
+      - "scripts/sync-departments-from-build-state.py"
+      - "scripts/test_sync_departments_*.py"
+      - "scripts/test_sync_never_deletes.py"
+      - "tests/unit/test_sync_departments_from_build_state.py"
+      - "update.sh"
+      - "scripts/update-preserve-per-box-config.test.sh"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "accounts/fleet-coverage-gate.py"
+      - "tests/unit/test_fleet_gate_q12_routes.py"
+      - ".github/workflows/contracts.yml"
+      - "scripts/sync-departments-from-build-state.py"
+      - "scripts/test_sync_departments_*.py"
+      - "scripts/test_sync_never_deletes.py"
+      - "tests/unit/test_sync_departments_from_build_state.py"
+      - "update.sh"
+      - "scripts/update-preserve-per-box-config.test.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  update-and-sync-contracts:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Update and sync contracts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install "pytest==8.3.4"
+
+      # ── from job: update-main-convergence (update-main-convergence-guard.yml) ──
+
+      - name: Syntax-check updater and test fixture payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n update.sh
+          bash -n scripts/update-preserve-per-box-config.test.sh
+          awk '/<<'"'"'FAKENPM'"'"'/{inside=1; next} inside && /^FAKENPM$/{inside=0; exit} inside{print}' \
+            scripts/update-preserve-per-box-config.test.sh > /tmp/update-fixture-npm.sh
+          awk '/<<'"'"'FAKEDEPLOY'"'"'/{inside=1; next} inside && /^FAKEDEPLOY$/{inside=0; exit} inside{print}' \
+            scripts/update-preserve-per-box-config.test.sh > /tmp/update-fixture-deploy.sh
+          bash -n /tmp/update-fixture-npm.sh
+          bash -n /tmp/update-fixture-deploy.sh
+
+
+      - name: Run updater end to end against isolated repositories
+        shell: bash
+        run: bash scripts/update-preserve-per-box-config.test.sh
+
+      # ── from job: fleet-gate-routes (fleet-gate-routes.yml) ──
+      - name: Hermetic route and Contabo-coverage contracts
+        run: python -m pytest tests/unit/test_fleet_gate_q12_routes.py -v
+
+      # ── from job: sync-departments (sync-departments-contract.yml) ──
+      - name: Archived-row, alias, never-delete, dedupe and reseed contracts
+        run: python -m pytest scripts/test_sync_departments_description_exact.py scripts/test_sync_departments_slug_collision.py scripts/test_sync_never_deletes.py scripts/test_sync_departments_dedupe.py tests/unit/test_sync_departments_from_build_state.py -v
