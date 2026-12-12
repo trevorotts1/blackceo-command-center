@@ -49,7 +49,7 @@ function runScript(dbPath: string, env: Record<string, string>, args: string[]):
   });
 }
 const baseEnv = { SOP_EMBEDDING_PROVIDER: 'ollama', GOOGLE_API_KEY: '', GOOGLE_AI_STUDIO_API_KEY: '', GEMINI_API_KEY: '', OPENAI_API_KEY: '' };
-type Mode = 'ok' | 'hang-first-then-ok' | 'always-hang' | 'always-fail-match';
+type Mode = 'ok' | 'hang-first-then-ok' | 'always-hang' | 'always-fail-match' | 'quota429';
 function stubServer(getMode: (text: string) => Promise<Mode> | Mode) {
   const counts = new Map<string, number>();
   const server = http.createServer((req, res) => {
@@ -63,6 +63,7 @@ function stubServer(getMode: (text: string) => Promise<Mode> | Mode) {
       if (mode === 'always-hang') return; // never respond: socket held, no CPU/network completion
       if (mode === 'hang-first-then-ok' && n === 1) return;
       if (mode === 'always-fail-match') { res.statusCode = 500; res.end('stub fail'); return; }
+      if (mode === 'quota429') { res.statusCode = 429; res.end('quota exceeded'); return; }
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ embeddings: [new Array(DIMS).fill(0)] }));
     });
@@ -141,5 +142,29 @@ test('stub always hang one item, others complete, bounded named skip', withDb(['
     assert.match(r.stdout, /Failed ids: hangx/);
     assert.equal(hasVector(dbPath, 'ok1'), true);
     assert.equal(hasVector(dbPath, 'hangx'), false);
+  });
+}));
+
+test('stub quota 429: failed counted (not 0), named, rest skipped resumable', withDb(['q1', 'rest1', 'rest2'], async (dbPath) => {
+  await withStub((text) => (text.includes('SOP q1') ? 'quota429' : 'ok'), async (url) => {
+    const r = await runScript(dbPath, { ...baseEnv, SOP_EMBEDDING_OLLAMA_URL: url }, ['--batch-delay-ms=0', '--timeout-ms=300', '--retries=2']);
+    assert.equal(r.status, 1, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`);
+    assert.ok(r.ms < 30_000, `bounded, took ${r.ms}ms`);
+    assert.match(r.stdout, /Embedded: 0, Failed: 1, Skipped: 2, Total: 3/);
+    assert.match(r.stdout, /Failed ids: q1/);
+    assert.match(r.stdout, /Skipped ids: rest1,rest2/);
+    assert.equal(hasVector(dbPath, 'q1'), false);
+    assert.equal(hasVector(dbPath, 'rest1'), false);
+  });
+}));
+
+test('stub many permanent fails: counts exact, id list bounded to 20', withDb(Array.from({length: 25}, (_, i) => `bad${i}`), async (dbPath) => {
+  await withStub(() => 'always-fail-match', async (url) => {
+    const r = await runScript(dbPath, { ...baseEnv, SOP_EMBEDDING_OLLAMA_URL: url }, ['--batch-delay-ms=0', '--timeout-ms=300', '--retries=0']);
+    assert.equal(r.status, 1, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`);
+    assert.match(r.stdout, /Embedded: 0, Failed: 25, Skipped: 0, Total: 25/);
+    assert.match(r.stdout, /Failed ids: bad0,[^\n]* \(\+5 more\)/);
+    const line = (r.stdout.match(/Failed ids:.*$/m) || [''])[0];
+    assert.ok(line.length < 300, `id line bounded, len=${line.length}: ${line}`);
   });
 }));
