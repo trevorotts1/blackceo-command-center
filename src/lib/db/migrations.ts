@@ -9580,6 +9580,40 @@ export const migrations: Migration[] = [
       console.log('[Migration 191] sop_embeddings.content_sha added (empty = unknown, never clean)');
     },
   },
+  {
+    id: '192',
+    name: 'workspace_department_group_legacy_restamp',
+    up: (db) => {
+      // H6 hotfix port (BOX-CONTROL 2026-12-11 9:50 PM): legacy workspace rows
+      // id=operations/creative/hr/it carried department_group NULL after
+      // 182/183 ran. Re-stamp ONLY null/empty rows via the shared resolver
+      // (compatibility lists cover these spellings). Operator-set values
+      // preserved; second run true no-op. Same helper as 182/183.
+      console.log('[Migration 192] workspaces.department_group legacy re-stamp...');
+      const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+      if (!cols.includes('id')) {
+        console.log('[Migration 192] workspaces table absent — nothing to stamp');
+        return;
+      }
+      if (!cols.includes('department_group')) {
+        db.exec('ALTER TABLE workspaces ADD COLUMN department_group TEXT');
+      }
+      const rows = db
+        .prepare("SELECT id, slug, name FROM workspaces WHERE department_group IS NULL OR department_group = ''")
+        .all() as { id: string; slug: string | null; name: string | null }[];
+      const stamp = db.prepare(
+        "UPDATE workspaces SET department_group = ? WHERE id = ? AND (department_group IS NULL OR department_group = '')",
+      );
+      let stamped = 0;
+      for (const row of rows) {
+        const group = departmentGroupForWorkspaceRow(row);
+        if (!group) continue;
+        stamped += stamp.run(group, row.id).changes;
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_department_group ON workspaces(department_group)');
+      console.log(`[Migration 192] workspaces.department_group legacy re-stamp done (stamped=${stamped}/${rows.length})`);
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
