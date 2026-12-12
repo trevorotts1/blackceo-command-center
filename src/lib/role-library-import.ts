@@ -425,12 +425,22 @@ interface ExistingSopRow {
   id: string;
   source: string | null;
   version: number;
+  name: string | null;
+  description: string | null;
+  department: string | null;
+  role: string | null;
+  task_keywords: string | null;
+  steps: string | null;
+  deleted_at: string | null;
+  department_original: string | null;
+  specialty: string | null;
+  home_department: string | null;
 }
 
 function upsertRoleSOP(parsed: ParsedRoleSOP): ImportedSOPSummary {
   const now = new Date().toISOString();
   const existing = queryOne<ExistingSopRow>(
-    'SELECT id, source, version FROM sops WHERE slug = ?',
+    'SELECT id, source, version, name, description, department, role, task_keywords, steps, deleted_at, department_original, specialty, home_department FROM sops WHERE slug = ?',
     [parsed.slug]
   );
 
@@ -452,6 +462,31 @@ function upsertRoleSOP(parsed: ParsedRoleSOP): ImportedSOPSummary {
     // ON-DISK specialty, unchanged: a changed key would strand every task that
     // points at the old procedure.
     const dept = sopDepartmentFields(parsed.department);
+    // ponytail: skip-if-unchanged + never shrink steps. Re-import on every
+    // roll must not rewrite identical rows, and the heading extractor emits
+    // {name,hint} only -- overwriting rich stored steps (checklist etc.)
+    // destroys content (Mac final3: 451 rows truncated in one burst).
+    // Keep stored steps when parsed steps are a name-subset of them.
+    let storedParsed: unknown = null;
+    try { storedParsed = JSON.parse(existing.steps ?? ''); } catch { storedParsed = null; }
+    const storedJson = storedParsed === null ? existing.steps : JSON.stringify(storedParsed);
+    const richerStored = Array.isArray(storedParsed) && storedParsed.length >= parsed.steps.length &&
+      storedParsed.some((s: any) => s && (Array.isArray(s.checklist) || s.persona_hint || (typeof s.success_criteria === 'string' && s.success_criteria.length > 200)));
+    const stepsJson = richerStored ? (storedJson as string) : JSON.stringify(parsed.steps);
+    const unchanged =
+      existing.name === parsed.name &&
+      existing.description === parsed.description &&
+      existing.department === dept.department &&
+      existing.role === parsed.role &&
+      existing.task_keywords === parsed.task_keywords &&
+      storedJson === stepsJson &&
+      existing.deleted_at === null &&
+      existing.department_original === dept.department_original &&
+      existing.specialty === dept.specialty &&
+      existing.home_department === dept.home_department;
+    if (unchanged) {
+      return { slug: parsed.slug, department: parsed.department, role: parsed.role, name: parsed.name, action: 'skipped', reason: 'unchanged' };
+    }
     run(
       `UPDATE sops
          SET name = ?, description = ?, department = ?, role = ?, source = ?,
@@ -466,7 +501,7 @@ function upsertRoleSOP(parsed: ParsedRoleSOP): ImportedSOPSummary {
         parsed.role,
         ROLE_LIBRARY_SOURCE,
         parsed.task_keywords,
-        JSON.stringify(parsed.steps),
+        stepsJson,
         now,
         dept.department_original,
         dept.specialty,

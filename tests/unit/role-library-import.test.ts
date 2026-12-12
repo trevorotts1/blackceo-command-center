@@ -183,10 +183,10 @@ test('importRoleLibrary: INSERT then UPDATE is idempotent with zero duplicate sl
   assert.equal(rowAfterInsert?.role, 'appointment-setter', 'role column populated');
   assert.equal(rowAfterInsert?.source, ROLE_LIBRARY_SOURCE, 'source tagged role-library');
 
-  // Re-run: must UPDATE the SAME rows, never duplicate, and bump version.
+  // Re-run: C6R skip-if-unchanged -- same rows, no version bump, no duplicates.
   const second = importRoleLibrary({ departmentsPath: root });
   assert.equal(second.inserted, 0, 'second run INSERTs nothing');
-  assert.equal(second.updated, 2, 'second run UPDATEs both rows in place');
+  assert.equal(second.updated, 0, 'C6R: second run skips unchanged rows'); assert.equal(second.skipped, 2, 'C6R: both rows skipped unchanged');
 
   const dupCount = queryOne<{ c: number }>(
     'SELECT COUNT(*) AS c FROM sops WHERE slug = ?',
@@ -198,7 +198,7 @@ test('importRoleLibrary: INSERT then UPDATE is idempotent with zero duplicate sl
     'SELECT version FROM sops WHERE slug = ?',
     [slugSetter],
   );
-  assert.equal(rowAfterUpdate?.version, 2, 'update bumps version 1 -> 2');
+  assert.equal(rowAfterUpdate?.version, 1, 'C6R: unchanged re-run does not bump version');
 });
 
 // ---------- 2b. no per-box embedding (build once, push to all clients) ----------
@@ -223,7 +223,7 @@ test('importRoleLibrary: makes ZERO embedding calls even when a client embedding
     });
     const first = importRoleLibrary({ departmentsPath: root });
     const second = importRoleLibrary({ departmentsPath: root });
-    assert.equal(first.inserted + second.updated, 2, 'the import itself still wrote the row twice');
+    assert.equal(first.inserted + second.updated, 1, 'C6R: unchanged re-run writes nothing');
     await new Promise((r) => setTimeout(r, 50)); // let any fire-and-forget embed run
     assert.equal(embedCalls, 0, 'importRoleLibrary must not call an embedding provider');
     const vecs = queryOne<{ c: number }>(
