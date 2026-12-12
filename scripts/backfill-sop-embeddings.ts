@@ -55,6 +55,9 @@
  *   --check-stale      Report live procedures with no vector, live vectors off the
  *                      active model, and stale retired-model rows; exit 1 if any. Embeds nothing.
  *   --batch-delay-ms=N Pause between batches (default: 2000 Google, 1000 otherwise).
+ *   --timeout-ms=N     Per-request ceiling for one embed call (default env SOP_EMBEDDING_TIMEOUT_MS or 30000).
+ *   --retries=N        Retries per SOP after a timeout/transient failure (default env SOP_EMBEDDING_MAX_RETRIES or 2).
+ *   --deadline-ms=N    Overall step budget; remaining SOPs are named/skipped past it (default env SOP_EMBEDDING_DEADLINE_MS or 0=unbounded here; onboarding H7 owns its outer 1800s bound).
  *
  * LOCAL OLLAMA MODE (SOP_EMBEDDING_PROVIDER=ollama)
  *   A normal run re-embeds every SOP not already on the local model (the shipped
@@ -111,6 +114,17 @@ const forceFullRebuildShipped = args.includes('--force-full-rebuild-shipped');
 const checkStale = args.includes('--check-stale');
 const batchSizeArg = args.find((a) => a.startsWith('--batch-size='));
 const batchDelayArg = args.find((a) => a.startsWith('--batch-delay-ms='));
+const timeoutMsArg = args.find((a) => a.startsWith('--timeout-ms='));
+const retriesArg = args.find((a) => a.startsWith('--retries='));
+const deadlineMsArg = args.find((a) => a.startsWith('--deadline-ms='));
+const numFlag = (arg: string | undefined, env: string | undefined, dflt: number): number => {
+  const raw = arg ? arg.split('=')[1] : env;
+  const n = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : dflt;
+};
+export const EMBED_TIMEOUT_MS = numFlag(timeoutMsArg, process.env.SOP_EMBEDDING_TIMEOUT_MS, 30_000);
+export const EMBED_MAX_RETRIES = numFlag(retriesArg, process.env.SOP_EMBEDDING_MAX_RETRIES, 2);
+export const EMBED_DEADLINE_MS = numFlag(deadlineMsArg, process.env.SOP_EMBEDDING_DEADLINE_MS, 0);
 
 /**
  * P4-03 step 3 — mirrors embedding_engine.py::_refuse_full_rebuild_if_prebuilt
@@ -148,6 +162,37 @@ function refuseFullRebuildIfShipped(
       'surface this to a client).'
   );
   process.exit(3);
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const isQuota = (m: string): boolean => m.toLowerCase().includes('quota exceeded') || m.includes('429');
+const isTransient = (m: string): boolean =>
+  isQuota(m) || /timeout|timed out|abort|ECONNRESET|ETIMEDOUT|fetch failed|socket|network/i.test(m);
+
+/** ponytail: Promise.race timeout (provider already has AbortSignal timeouts; race also bounds a never-settling stub/provider). Ceiling: race cannot cancel underlying fetch—AbortSignal in sop-embeddings.ts does. Upgrade: thread AbortSignal into fetchEmbedding if a provider proves to ignore its own timeout. */
+export async function embedWithTimeoutRetry<T>(
+  fn: () => Promise<T>,
+  opts: { timeoutMs?: number; retries?: number; deadlineAt?: number; label?: string } = {},
+): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? EMBED_TIMEOUT_MS;
+  const retries = opts.retries ?? EMBED_MAX_RETRIES;
+  let last: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) throw new Error('deadline-exceeded');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        fn(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timeout after ${timeoutMs}ms`)), timeoutMs); }),
+      ]);
+    } catch (err) {
+      last = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isQuota(msg) || attempt >= retries || !isTransient(msg)) throw err;
+      await sleep(Math.min(1000 * 2 ** attempt, 8000));
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  throw last;
 }
 
 async function main(): Promise<void> {
@@ -464,6 +509,10 @@ async function main(): Promise<void> {
   let embedded = 0;
   let failed = 0;
   let quotaHit = false;
+  const failedIds: string[] = [];
+  const skippedIds: string[] = [];
+  const deadlineAt = EMBED_DEADLINE_MS > 0 ? Date.now() + EMBED_DEADLINE_MS : undefined;
+  console.log(`[backfill-sop-embeddings] Per-request timeout=${EMBED_TIMEOUT_MS}ms retries=${EMBED_MAX_RETRIES} deadline=${EMBED_DEADLINE_MS || 'unbounded'} outer H7 bound applies`);
 
   for (let i = 0; i < toEmbed.length; i += BATCH_SIZE) {
     const batch = toEmbed.slice(i, i + BATCH_SIZE);
@@ -472,9 +521,13 @@ async function main(): Promise<void> {
     console.log(`[backfill-sop-embeddings] Batch ${batchNum}/${totalBatches} (${batch.length} SOPs)...`);
 
     for (const sop of batch) {
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        skippedIds.push(sopEmbeddingRowKey(sop));
+        continue;
+      }
       try {
         const text = buildSOPEmbedText(sop);
-        const embedding = await fetchEmbedding(text);
+        const embedding = await embedWithTimeoutRetry(() => fetchEmbedding(text), { deadlineAt, label: sopEmbeddingRowKey(sop) });
         const blob = float32ToBuffer(embedding);
         const now = new Date().toISOString();
 
@@ -493,16 +546,23 @@ async function main(): Promise<void> {
         process.stdout.write(`  ✓ ${sop.name}\n`);
       } catch (err) {
         const msg = (err as Error).message;
+        if (msg === 'deadline-exceeded') {
+          skippedIds.push(sopEmbeddingRowKey(sop));
+          continue;
+        }
         // Detect quota exhaustion (Google 429) — stop gracefully
-        if (msg.toLowerCase().includes('quota exceeded') || msg.includes('429')) {
+        if (isQuota(msg)) {
           quotaHit = true;
+          failedIds.push(sopEmbeddingRowKey(sop));
           console.error(`\n[backfill-sop-embeddings] QUOTA LIMIT HIT (${provider.name} 429): ${msg}`);
           console.error(`  Embedded so far: ${embedded}/${toEmbed.length}`);
           console.error(`  The script is RESUMABLE — re-run later and it will skip already-embedded rows.`);
+          for (const rest of toEmbed.slice(toEmbed.indexOf(sop) + 1)) skippedIds.push(sopEmbeddingRowKey(rest));
           break;
         }
         failed++;
-        console.error(`  ✗ ${sop.name} (${sop.id}): ${msg}`);
+        failedIds.push(sopEmbeddingRowKey(sop));
+        console.error(`  ✗ ${sop.name} (${sopEmbeddingRowKey(sop)}): ${msg}`);
       }
     }
 
@@ -515,23 +575,29 @@ async function main(): Promise<void> {
   }
 
   console.log('');
+  const uniqueSkipped = [...new Set(skippedIds)];
   console.log(
-    `[backfill-sop-embeddings] Done. Embedded: ${embedded}, Failed: ${failed}, ` +
+    `[backfill-sop-embeddings] Done. Embedded: ${embedded}, Failed: ${failed}, Skipped: ${uniqueSkipped.length}, ` +
     `Total: ${toEmbed.length}${quotaHit ? ' (stopped early — quota limit)' : ''}`
   );
+  if (failedIds.length) console.log(`[backfill-sop-embeddings] Failed ids: ${failedIds.join(',')}`);
+  if (uniqueSkipped.length) console.log(`[backfill-sop-embeddings] Skipped ids: ${uniqueSkipped.join(',')}`);
 
   if (quotaHit) {
     console.log('[backfill-sop-embeddings] Re-run when quota resets to embed remaining SOPs.');
     process.exit(1);
   }
-  if (failed > 0) {
-    console.log('[backfill-sop-embeddings] Re-run to retry failed rows (already-embedded rows are skipped).');
+  if (failed > 0 || uniqueSkipped.length > 0) {
+    console.log('[backfill-sop-embeddings] Re-run to retry failed/skipped rows (already-embedded rows are skipped).');
     process.exit(1);
   }
   process.exit(0);
 }
 
-main().catch((err) => {
-  console.error('[backfill-sop-embeddings] Fatal error:', err);
-  process.exit(1);
-});
+const _entry = process.argv[1] ? new URL(`file://${process.argv[1].startsWith('/') ? '' : process.cwd() + '/'}${process.argv[1]}`).href : '';
+if (_entry && import.meta.url === _entry) {
+  main().catch((err) => {
+    console.error('[backfill-sop-embeddings] Fatal error:', err);
+    process.exit(1);
+  });
+}
