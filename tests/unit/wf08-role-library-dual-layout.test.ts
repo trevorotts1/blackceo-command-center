@@ -102,7 +102,8 @@ test('WF-08: old layout -> migrated tree keeps every sop id, every embedding id,
   // 2. Migrated tree on the SAME database.
   const second = importer.importRoleLibrary({ departmentsPath: newTree });
   assert.equal(second.inserted, 0, 'the migrated tree inserts nothing new');
-  assert.equal(second.updated, 3, 'the same three rows are updated in place');
+  assert.equal(second.updated, 0, 'unchanged rows are skipped, not updated');
+  assert.equal(second.skipped, 3, 'the same three rows are skipped as unchanged');
   assert.equal(second.pruned, 0, 'pruning stays off');
 
   const rows2 = db.queryAll<{ id: string; slug: string; department: string }>(
@@ -176,7 +177,7 @@ test('WF-08: a half-migrated tree imports every role exactly once', async () => 
   // slugs already exist and are updated rather than inserted. The contract under
   // test is discovery: a role present in BOTH spellings is emitted once.
   assert.equal(result.scanned_roles, 3, 'three logical roles, each discovered once');
-  assert.equal(result.inserted + result.updated, 3, 'each logical role written once');
+  assert.equal(result.inserted + result.updated + result.skipped, 3, 'each logical role accounted once (rows already exist, unchanged -> skipped)');
 
   // Exclude the deliberate prune probe the first test left behind.
   const rows = db.queryAll<{ slug: string }>(
@@ -280,7 +281,8 @@ process.stdout.write('RESULT=' + JSON.stringify({
 
     // Re-run: no insert, no prune, same rows.
     assert.equal(out.second.inserted, 0, 'second pass inserts nothing');
-    assert.equal(out.second.updated, 3, 'second pass updates the same three in place');
+    assert.equal(out.second.updated, 0, 'second pass updates nothing (unchanged skipped)');
+    assert.equal(out.second.skipped, 3, 'second pass skips the same three as unchanged');
     assert.equal(out.second.pruned, 0, 'second pass prunes nothing');
     assert.deepEqual(out.slugsSecond, expected, 'the key set is stable across passes');
 
