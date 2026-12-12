@@ -553,6 +553,7 @@ async function main(): Promise<void> {
         // Detect quota exhaustion (Google 429) — stop gracefully
         if (isQuota(msg)) {
           quotaHit = true;
+          failed++;
           failedIds.push(sopEmbeddingRowKey(sop));
           console.error(`\n[backfill-sop-embeddings] QUOTA LIMIT HIT (${provider.name} 429): ${msg}`);
           console.error(`  Embedded so far: ${embedded}/${toEmbed.length}`);
@@ -580,8 +581,10 @@ async function main(): Promise<void> {
     `[backfill-sop-embeddings] Done. Embedded: ${embedded}, Failed: ${failed}, Skipped: ${uniqueSkipped.length}, ` +
     `Total: ${toEmbed.length}${quotaHit ? ' (stopped early — quota limit)' : ''}`
   );
-  if (failedIds.length) console.log(`[backfill-sop-embeddings] Failed ids: ${failedIds.join(',')}`);
-  if (uniqueSkipped.length) console.log(`[backfill-sop-embeddings] Skipped ids: ${uniqueSkipped.join(',')}`);
+  // ponytail: ids bounded 20 each — 688 missing would flood log on quota/deadline stop; counts above stay exact, rerun is missing-only so full list unnecessary. Upgrade: env SOP_EMBEDDING_ID_LIST_LIMIT.
+  const _boundIds = (ids: string[]): string => ids.slice(0, 20).join(',') + (ids.length > 20 ? ` (+${ids.length - 20} more)` : '');
+  if (failedIds.length) console.log(`[backfill-sop-embeddings] Failed ids: ${_boundIds(failedIds)}`);
+  if (uniqueSkipped.length) console.log(`[backfill-sop-embeddings] Skipped ids: ${_boundIds(uniqueSkipped)}`);
 
   if (quotaHit) {
     console.log('[backfill-sop-embeddings] Re-run when quota resets to embed remaining SOPs.');
