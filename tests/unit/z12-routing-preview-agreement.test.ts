@@ -16,7 +16,10 @@
  *       lands there on commit;
  *   a5  preview writes nothing (no task row);
  *   a6  preview and commit return the same specialty evidence for the same
- *       department payload.
+ *       department payload;
+ *   a7  (QC D1/D2) a bare General request previews the catch-all worker the
+ *       row carries, and a held multi-job message holds every card;
+ *   a8  (QC D3) a dry change-request writes no owner_message activity.
  */
 import './_isolated-db';
 import test from 'node:test';
@@ -122,7 +125,10 @@ interface PreviewBody {
   ok?: boolean; dry_run?: boolean; department?: string | null; specialty?: string | null;
   agent_id?: string | null; agent_name?: string | null; routed_by?: string | null;
   workspace_id?: string | null; resolved_by?: string | null; specialty_evidence?: string | null;
-  hold?: string | null;
+  hold?: string | null; company_id?: string | null;
+  sop?: { id: string; slug: string | null; name: string } | null;
+  reason?: string | null;
+  reply_route?: { requester_channel: string | null; requester_chat_id: string | null; requester_session_key: string | null } | null;
 }
 
 // ── a1 — an explicit specialist beats the department head in BOTH doors ────
@@ -231,4 +237,63 @@ test('a5: a dry run leaves no task row behind', async () => {
   assert.equal(after, before, 'dry run wrote a task row');
   const stray = db.queryOne<{ id: string }>("SELECT id FROM tasks WHERE title = 'z12 a5 nothing written'");
   assert.equal(stray, undefined, 'dry run left a card');
+});
+
+// ── a7 — bare General: preview names the catch-all worker the row carries ──
+test('a7: a bare General request previews the worker the commit assigns (QC D1)', async () => {
+  const dry = await ingest({ title: 'please take care of the odd errand z12-a7' }, '?dry=1');
+  assert.equal(dry.status, 200);
+  const dryBody = (await dry.json()) as PreviewBody;
+  assert.ok(dryBody.agent_id, 'preview names the catch-all/General worker, not null');
+  assert.equal(dryBody.company_id, 'default');
+  assert.ok('reply_route' in dryBody, 'preview carries the reply route (B3)');
+  assert.ok('sop' in dryBody, 'preview carries the SOP field (B3)');
+
+  const res = await ingest({ title: 'please take care of the odd errand z12-a7', idempotency_key: randomUUID() }, '');
+  assert.equal(res.status, 201);
+  const body = (await res.json()) as { task_id?: string; agent_id?: string | null };
+  const row = taskRow(body.task_id!);
+  assert.equal(dryBody.agent_id, row!.assigned_agent_id, 'preview executor == row executor');
+  assert.equal(body.agent_id, row!.assigned_agent_id, '201 executor == row executor');
+});
+
+// ── a7b — a held multi-job message holds EVERY card (QC D2) ────────────────
+test('a7b: a held specialist on a two-job message holds both cards unassigned', async () => {
+  const payload = {
+    message: 'Reorder printer toner for the office and schedule the carpet cleaning for Monday.',
+    target_agent: 'no-such-person-anywhere',
+  };
+  const dry = await ingest({ ...payload }, '?dry=1');
+  assert.equal(dry.status, 200);
+  const dryBody = (await dry.json()) as PreviewBody;
+  assert.equal(dryBody.agent_id ?? null, null, 'preview holds with no agent');
+  assert.ok(dryBody.hold, 'preview reports the hold');
+
+  const res = await ingest({ ...payload, idempotency_key: randomUUID() }, '');
+  const text = await res.clone().text();
+  assert.equal(res.status, 201, text);
+  const body = (await res.json()) as { task_ids?: string[] };
+  assert.ok(body.task_ids && body.task_ids.length >= 2, 'two jobs, two cards');
+  for (const id of body.task_ids!) {
+    const row = taskRow(id);
+    assert.equal(row!.assigned_agent_id ?? null, null, 'held card is unassigned');
+    assert.equal(row!.dispatch_hold, 1, 'held card carries dispatch_hold');
+  }
+});
+
+// ── a8 — a dry change-request writes no activity row (QC D3) ───────────────
+test('a8: a dry change-request preview writes no owner_message activity', async () => {
+  // Seed a card the change request can name.
+  const seed = await ingest({ title: 'Webinar date z12-a8', idempotency_key: randomUUID() }, '');
+  assert.equal(seed.status, 201);
+  const before = db.queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM task_activities')!.n;
+  const dry = await ingest(
+    { message: 'Can you change the webinar date to the 15th? I think that works better.' },
+    '?dry=1',
+  );
+  assert.equal(dry.status, 200);
+  const dryBody = (await dry.json()) as PreviewBody;
+  assert.equal(dryBody.dry_run, true, 'preview-shaped body, not the commit body');
+  const after = db.queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM task_activities')!.n;
+  assert.equal(after, before, 'dry change-request wrote an activity row');
 });

@@ -35,6 +35,7 @@ import { resolveIngestSourceRef } from '@/components/anthology/anthology-card';
 // route's local `===` digest compare, which leaked first-difference timing and
 // returned a 401 only after a length-mismatched compare could not happen.
 import { resolveWorkspaceId } from '@/lib/company-scope';
+import { getBestSOPForTask } from '@/lib/sops';
 import { verifyWebhookSignature } from '@/lib/webhook-signature';
 // A13 (spec 12.2) — raw conversational intake is classified through the
 // EXISTING JEV-010 intake module (classify + the creation gate); this route
@@ -447,6 +448,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
+    // Z12 — parse the preview flag ONCE, before any branch that can write.
+    // A `?dry=1` request must never ride a write path (owner-message note,
+    // deck-mismatch event) just because it returned before the preview block.
+    const dryRun = new URL(request.url).searchParams.get('dry') === '1';
+
     let title = typeof body.title === 'string' ? body.title.trim() : '';
     let presentationIntake: ReturnType<typeof parseOperatorPresentationContract> | null = null;
     if (body.presentation_intake !== undefined) {
@@ -561,24 +567,42 @@ export async function POST(request: NextRequest) {
           // Newest first — same-title double cards are ONE job carded twice
           // (JEV-702): the live card is the one acted on.
           matches.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')));
-          const target = matches[0];
+          const target = matches[0] as (typeof matches)[number] & { assigned_agent_id?: string | null };
           // The SAME record the canonical owner-note path writes
           // (POST /api/tasks/[id]/messages): an owner_message activity with the
           // owner's exact words. No state change beyond that note.
-          run(
-            `INSERT INTO task_activities (id, task_id, activity_type, message, metadata, created_at)
-             VALUES (?, ?, 'owner_message', ?, NULL, ?)`,
-            [uuidv4(), target.id, rawIntake.message, new Date().toISOString()],
-          );
+          // Z12 (B3) — a preview never writes the owner-message note; it
+          // reports the same resolution the commit would make.
+          if (!dryRun) {
+            run(
+              `INSERT INTO task_activities (id, task_id, activity_type, message, metadata, created_at)
+               VALUES (?, ?, 'owner_message', ?, NULL, ?)`,
+              [uuidv4(), target.id, rawIntake.message, new Date().toISOString()],
+            );
+          }
           return NextResponse.json(
-            {
-              ok: true,
-              created: false,
-              updated: true,
-              intent: 'existing_update',
-              task_id: target.id,
-              title: target.title,
-            },
+            dryRun
+              ? {
+                  ok: true, dry_run: true, created: false, updated: true,
+                  intent: 'existing_update', task_id: target.id, title: target.title,
+                  department: null, specialty: null, agent_id: target.assigned_agent_id ?? null,
+                  routed_by: 'existing_update', workspace_id: null, resolved_by: 'existing_update',
+                  specialty_evidence: null, hold: null,
+                  company_id: ingestCompanyId, sop: null,
+                  reply_route: {
+                    requester_channel: typeof body.requester_channel === 'string' ? body.requester_channel : null,
+                    requester_chat_id: typeof body.requester_chat_id === 'string' ? body.requester_chat_id : null,
+                    requester_session_key: normalizeRequesterSessionKey(body.requester_session_key as string | undefined) ?? null,
+                  },
+                }
+              : {
+                  ok: true,
+                  created: false,
+                  updated: true,
+                  intent: 'existing_update',
+                  task_id: target.id,
+                  title: target.title,
+                },
             { status: 200 },
           );
         }
@@ -823,7 +847,9 @@ export async function POST(request: NextRequest) {
           `[INGEST] FIX 57 deck_run_identity_mismatch: ${mismatchDetail} — child card for ` +
             `parent_task_id="${parentTaskId}" HELD at ingest (not created, not patched).`,
         );
-        try {
+        // Z12 (B3) — silent in preview: no event row, but the 409 hold below
+        // is identical, so a dry run sees the same refusal with zero writes.
+        if (!dryRun) try {
           const db = getDb();
           const now = new Date().toISOString();
           const holdMsg =
@@ -1219,45 +1245,101 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // ── Z12 (B3) — ONE routing decision, preview included ────────────────────
-    // `?dry=1` (check D5) answers AFTER every routing resolution on this path
-    // has run (workspace, owner-direct specialist pin, department head,
-    // auto-route/provisioning gate), the same sequence the commit path uses.
-    // It reads the SAME local values the response below returns, so a preview
-    // and a real ingest of identical state cannot disagree: the dry-run bug
-    // (a department request naming the head while the request itself named a
-    // specialist) is fixed by ORDER, not by a second classifier. It writes
-    // nothing — every write on this route lives after this block.
-    const dryRun = new URL(request.url).searchParams.get('dry') === '1';
-    if (dryRun) {
-      // The agent the commit would assign: owner pin first (an explicit
-      // instruction wins), then the department head, then the auto-route
-      // worker. A held pin resolves nothing — the preview shows NO agent and
-      // the hold reason, exactly what the commit then stamps (never a silent
-      // fall-through to the head). Identical state, identical answer — no
-      // separate preview classifier (Z12 B4).
-      const resolvedAgent = (pinnedAgentId || routingHoldReason)
-        ? pinnedAgentId
-        : (departmentHeadId ?? autoRoutedAgentId);
-      const head = resolvedAgent
-        ? queryOne<{ id: string; name: string }>('SELECT id, name FROM agents WHERE id = ?', [resolvedAgent])
+    // ── Z12 (B1/B3/B4) — ONE routing decision, preview AND commit ───────────
+    // Frozen AFTER every resolution on this path has run (workspace, owner
+    // pin, department head, provisioning gate, auto-route), from the SAME
+    // locals the commit stamps. Preview reads this object; commit receives
+    // its agentId/workspace/department below (QC D1 fix, B4): an auto-routed
+    // agent is PASSED to createTaskCore instead of letting it re-route with
+    // different inputs (no agent_hint, cleared department, forced catch-all).
+    // A bare shape with no agent yet is re-resolved here by the exact
+    // routeTaskDecision call createTaskCore runs for the same snapshot shape
+    // (department_teams from the cleared ten-department name,
+    // capture_fallback), so preview and row cannot disagree either.
+    // Nothing above this block writes a task/outbox/provider/notification
+    // row for a typed payload: the only route writes before it are the raw
+    // change-request note and the deck-mismatch event, both guarded by
+    // `dryRun` (Z12 B3). (The SOP-vote/auto-route router may backfill its
+    // own corrections cache while resolving — a routing-cache write, not a
+    // task write; stated honestly in the receipt.)
+    const outerRoutedBy = routedBy as string | null;
+    const outerRoutingHint = typeof body.routing_hint === 'string' ? body.routing_hint.slice(0, 200) : null;
+    const routingDecision = await (async () => {
+      const department = requestedDepartment ?? (departmentSlug || null);
+      const specialty = requestedDepartment ? resolvedSpecialty : resolvedDeptSlug ?? null;
+      const hold = routingHoldReason;
+      let agentId: string | null = hold ? null : (pinnedAgentId ?? departmentHeadId ?? autoRoutedAgentId);
+      let routedBy: string | null = pinnedAgentId ? 'owner-direct' : outerRoutedBy;
+      let workspaceIdOut = workspaceId;
+      let resolvedByOut = resolvedBy;
+      let resolvedDepartmentOut = resolvedDepartment;
+      let captureFallbackOut = captureFallback;
+      let reason: string = hold ?? resolvedBy;
+      if (!hold && !agentId) {
+        try {
+          const { routeTaskDecision } = await import('@/lib/routing/department-router');
+          const routingHint = outerRoutingHint;
+          const cleared = requestedDepartment ? specialtiesOf(requestedDepartment) : undefined;
+          const decision = await routeTaskDecision({
+            title, description: description ?? '', priority: priority ?? 'medium',
+            ...(cleared ? { department_teams: cleared } : { department: resolvedDepartment ?? undefined }),
+            capture_fallback: captureFallback,
+            company_id: ingestCompanyId,
+            workspace_id: workspaceId ?? undefined,
+            agent_hint: routingHint,
+          } as never);
+          if (decision.status === 'assigned') {
+            agentId = decision.routing.agentId;
+            workspaceIdOut = decision.routing.workspaceId ?? workspaceId;
+            if (!cleared) {
+              resolvedDepartmentOut = decision.routing.method === 'general' || decision.routing.method === 'escalation'
+                ? undefined : decision.routing.department;
+            }
+            captureFallbackOut = false;
+            routedBy = decision.routing.method ?? null;
+            reason = decision.routing.reason;
+            resolvedByOut = `auto-route:${decision.routing.department}`;
+          }
+        } catch (err) {
+          console.warn('[INGEST] Z12 preview re-route failed (non-fatal):', (err as Error).message);
+        }
+      }
+      let sop: { id: string; slug: string | null; name: string } | null = null;
+      try {
+        const best = await getBestSOPForTask({
+          title, description: description ?? undefined,
+          department: (resolvedDepartmentOut ?? specialty) ?? undefined,
+          workspace_id: workspaceIdOut ?? undefined,
+        });
+        if (best) sop = { id: best.id, slug: best.slug ?? null, name: best.name };
+      } catch { /* SOP is advisory in the response; commit re-scores identically. */ }
+      const agentRow = agentId
+        ? queryOne<{ id: string; name: string }>('SELECT id, name FROM agents WHERE id = ?', [agentId])
         : null;
-      return NextResponse.json(
-        {
-          ok: true,
-          dry_run: true,
-          department: requestedDepartment ?? (departmentSlug || null),
-          specialty: requestedDepartment ? resolvedSpecialty : resolvedDeptSlug ?? null,
-          agent_id: head?.id ?? null,
-          agent_name: head?.name ?? null,
-          routed_by: pinnedAgentId ? 'owner-direct' : routedBy,
-          workspace_id: workspaceId,
-          resolved_by: resolvedBy,
-          specialty_evidence: specialtyEvidence,
-          hold: routingHoldReason,
+      return {
+        company_id: ingestCompanyId,
+        workspace_id: workspaceIdOut,
+        department, specialty,
+        agent_id: agentRow?.id ?? null, agent_name: agentRow?.name ?? null,
+        sop, reason, hold,
+        routed_by: routedBy,
+        resolved_by: resolvedByOut,
+        specialty_evidence: specialtyEvidence,
+        reply_route: {
+          requester_channel: requesterChannel ?? null,
+          requester_chat_id: requesterChatId ?? null,
+          requester_session_key: requesterSessionKey ?? null,
         },
-        { status: 200 },
-      );
+        _agentId: agentId,
+        _workspaceId: workspaceIdOut,
+        _resolvedDepartment: resolvedDepartmentOut,
+        _captureFallback: captureFallbackOut,
+      };
+    })();
+
+    if (dryRun) {
+      const { _agentId, _workspaceId, _resolvedDepartment, _captureFallback, ...preview } = routingDecision;
+      return NextResponse.json({ ok: true, dry_run: true, ...preview }, { status: 200 });
     }
 
     // Build a provenance-rich description so the source survives even though we
@@ -1316,9 +1398,11 @@ export async function POST(request: NextRequest) {
               description: finalDescription,
               status: 'backlog',
               priority,
-              // Z12 (B2) — a held pin assigns nothing (same rule as the single
-              // card path below).
-              assigned_agent_id: routingHoldReason ? null : (pinnedAgentId ?? departmentHeadId),
+              // Z12 (B2/D2) — a held pin assigns nothing AND carries the hold
+              // reason, exactly like the single-card path, so createTaskCore
+              // stamps dispatch_hold=1 instead of re-routing the held cards.
+              assigned_agent_id: routingHoldReason ? null : routingDecision._agentId,
+              routing_hold_reason: routingHoldReason,
               created_by_agent_id: null,
               workspace_id: workspaceId,
               department: resolvedDepartment ?? null,
@@ -1335,7 +1419,7 @@ export async function POST(request: NextRequest) {
               requester_chat_id: requesterChatId ?? null,
               requester_session_key: requesterSessionKey ?? null,
               humanDoorId: requesterChatId ? 'telegram-ingest' : null,
-              capture_fallback: captureFallback,
+              capture_fallback: routingDecision._captureFallback,
               route_lane: lane,
               effort_steps: effortSteps,
               depts_touched: deptsTouched,
@@ -1356,9 +1440,20 @@ export async function POST(request: NextRequest) {
             task_id: created[0].id,
             task_ids: created.map((c) => c.id),
             jobs: created.map((c) => c.title),
-            workspace_id: workspaceId,
-            resolved_by: resolvedBy,
-            resolved_department: resolvedDepartment ?? undefined,
+            workspace_id: routingDecision._workspaceId,
+            resolved_by: routingDecision.resolved_by,
+            resolved_department: routingDecision._resolvedDepartment ?? undefined,
+            company_id: routingDecision.company_id,
+            department: routingDecision.department,
+            specialty: routingDecision.specialty,
+            agent_id: routingDecision.agent_id,
+            agent_name: routingDecision.agent_name,
+            routed_by: routingDecision.routed_by,
+            specialty_evidence: routingDecision.specialty_evidence,
+            sop: routingDecision.sop,
+            reason: routingDecision.reason,
+            hold: routingDecision.hold,
+            reply_route: routingDecision.reply_route,
             status: 'backlog',
           },
           { status: 201 },
@@ -1377,14 +1472,14 @@ export async function POST(request: NextRequest) {
         // named specialist to a REAL CC agent UUID above, so it is FK-safe to
         // pin here. A non-null assigned_agent_id also makes createTaskCore skip
         // its own in-process routing, preserving the owner's explicit choice.
-        // Z12 (B2) — a HELD pin proves nothing: when the named specialist could
-        // not be resolved/verified the card holds UNASSIGNED. Stamping the
-        // department head beside a routing_hold_reason told the owner "hold"
-        // while the row silently carried the head as the executor.
-        assigned_agent_id: routingHoldReason ? null : (pinnedAgentId ?? departmentHeadId),
+        // Z12 (B2/B4) — the ONE decision above: a held pin assigns nothing;
+        // otherwise the exact agent the preview named is passed through, so
+        // createTaskCore never re-routes to a different worker. Passing an
+        // agent also skips its in-process routing (and its podcast gate).
+        assigned_agent_id: routingDecision._agentId,
         created_by_agent_id: null,
-        workspace_id: workspaceId,
-        department: resolvedDepartment ?? null,
+        workspace_id: routingDecision._workspaceId,
+        department: routingDecision._resolvedDepartment ?? null,
         // WI-15b: pre-validated (existence + company-scope) above; NULL for a
         // parent/flat task, the parent row id for a per-phase child.
         parent_task_id: parentTaskId,
@@ -1395,7 +1490,7 @@ export async function POST(request: NextRequest) {
         idempotency_payload_hash: requestFingerprint,
         idempotency_company_id: ingestCompanyId,
         routing_hold_reason: routingHoldReason,
-        capture_fallback: captureFallback,
+        capture_fallback: routingDecision._captureFallback,
         persona_bundle: producerBundle,
         // INGEST-10: stamp the immutable tasks.source column from this
         // VALIDATED ingest source (line ~435: trimmed string or undefined —
@@ -1588,24 +1683,22 @@ export async function POST(request: NextRequest) {
         task_id: task.id,
         workspace_id: workspaceId,
         resolved_by: resolvedBy,
-        // WS11 — the department route states what it chose, in the same shape
-        // `?dry=1` answers: the department addressed, the specialty it landed
-        // in, the head it was assigned to and why it was routed that way.
-        // Z12 — the SAME values the dry-run block returns, from the SAME
-        // decision: the executor is the agent actually assigned (an owner pin
-        // wins over the department head) and routed_by states which
-        // resolution answered, so the 201 body can never name the head while
-        // the row carries the owner's specialist.
-        ...(requestedDepartment
-          ? {
-              department: requestedDepartment,
-              specialty: resolvedSpecialty,
-              routed_by: pinnedAgentId ? 'owner-direct' : routedBy,
-              agent_id: routingHoldReason ? null : (pinnedAgentId ?? departmentHeadId),
-              specialty_evidence: specialtyEvidence,
-              hold: routingHoldReason,
-            }
-          : {}),
+        // Z12 (B3) — the SAME decision object the preview returns, on every
+        // shape (not only department-addressed): company, workspace, logical
+        // specialty, executor, SOP, reason, hold, reply route. agent_id is
+        // the row's actual executor, so the 201 can never name a different
+        // worker than the row carries.
+        company_id: routingDecision.company_id,
+        department: routingDecision.department,
+        specialty: routingDecision.specialty,
+        agent_id: task.assigned_agent_id ?? routingDecision.agent_id,
+        agent_name: routingDecision.agent_name,
+        routed_by: routingDecision.routed_by,
+        specialty_evidence: routingDecision.specialty_evidence,
+        sop: routingDecision.sop,
+        reason: routingDecision.reason,
+        hold: routingDecision.hold,
+        reply_route: routingDecision.reply_route,
         status: task.status,
       },
       { status: 201 }
