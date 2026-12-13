@@ -1595,6 +1595,17 @@ success "AGENTS.md flag written"
 # ----------------------------------------------------------
 date -u +%Y-%m-%dT%H:%M:%SZ > "$INSTALL_DIR/.last-update-check" 2>/dev/null || true
 
+# G2 ensure-reasoning (update END): restore reasoning + five levels + real
+# contextWindow on every model entry; fail the update if gaps remain.
+if [ -f "$INSTALL_DIR/scripts/ensure-reasoning.ts" ]; then
+  echo "  Ensuring reasoning levels on every model (g-cc-reasoning)..."
+  if ! (cd "$INSTALL_DIR" && npx tsx scripts/ensure-reasoning.ts --from-registry); then
+    echo "  ✗ ensure-reasoning: model entries still missing reasoning fields — reporting FAILED"
+    _cc_write_result FAILED "ensure-reasoning gaps remain after update (see log)"
+    exit 1
+  fi
+fi
+
 step "Update complete"
 echo ""
 echo "  ✓ Command Center updated from ${OLD_VERSION:-unknown} to ${NEW_VERSION:-unknown}"

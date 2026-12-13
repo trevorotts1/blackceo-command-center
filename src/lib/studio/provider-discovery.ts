@@ -49,6 +49,7 @@ import os from 'os';
 import path from 'path';
 
 import { detectPlatform, openclawConfigPath, resolveClientPath } from '@/lib/platform';
+import { ensureReasoningInConfig } from '@/lib/openclaw/ensure-reasoning';
 import { getClientContext, type Client } from '@/lib/clients';
 import { runClientSsh } from '@/lib/operator/client-fs';
 import type { ModelCapability, ModelRegistryUpsertInput } from '@/lib/model-registry-types';
@@ -720,7 +721,10 @@ function mergeKeyIntoOpenclawJson(jsonText: string | null, envVar: string, value
   vars[envVar] = value;
   env.vars = vars;
   root.env = env;
-  return JSON.stringify(root, null, 2) + '\n';
+  // G1 merge guard: this rewrite must never strip reasoning/levels/context.
+  // Existing values win; unknown fields survive (ensureReasoningInConfig).
+  const ensured = ensureReasoningInConfig(root);
+  return JSON.stringify(ensured.config, null, 2) + '\n';
 }
 
 /**

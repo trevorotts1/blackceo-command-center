@@ -385,4 +385,9 @@ fi
 echo "  flag:           $HQ_FLAG_ACTION in $HQ_ENV_FILE"
 
 echo
+# G2 ensure-reasoning (provisioning END)
+if [ -f "$ECOSYSTEM_DIR/scripts/ensure-reasoning.ts" ]; then
+  (cd "$ECOSYSTEM_DIR" && npx tsx scripts/ensure-reasoning.ts --from-registry) || echo "  ensure-reasoning: WARN — gaps remain, see output above"
+fi
+
 echo "Mac Mini bootstrap: OK"

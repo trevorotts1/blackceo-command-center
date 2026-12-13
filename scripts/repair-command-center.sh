@@ -27,7 +27,7 @@
 # SAFETY
 # ------
 #   - Idempotent: safe to run repeatedly; every step is guarded / uses upsert.
-#   - Never modifies openclaw.json or any gateway config.
+#   - Never modifies openclaw.json except the G2 ensure-reasoning merge (reasoning/levels/context only, never drops fields).
 #   - The self-verify probe task is created with title "__REPAIR_PROBE__" and
 #     is hard-deleted at the end regardless of test outcome.
 #   - All exits are explicit; a failed step prints a clear FAIL line and the
@@ -417,6 +417,22 @@ main().catch((err) => { console.error('PROBE_ERROR:' + err.message); process.exi
   if echo "$PROBE_RESULT" | grep -q "PROBE_ERROR:"; then
     fail "Probe error: $(echo "$PROBE_RESULT" | grep 'PROBE_ERROR:' | cut -d: -f2-)"
   fi
+fi
+
+# ── G2 ensure-reasoning (provisioning END) ───────────────────────────────────
+# Merge reasoning ON + five thinking levels + real contextWindow into every
+# model entry in openclaw.json; never drops fields, never invents 128000.
+if [[ -f "$REPO_ROOT/scripts/ensure-reasoning.ts" ]]; then
+  log "Running ensure-reasoning (reasoning-level guard)..."
+  ENSURE_OUT="$(npx tsx "$REPO_ROOT/scripts/ensure-reasoning.ts" --from-registry 2>&1)"; ENSURE_EXIT=$?
+  echo "$ENSURE_OUT" | while IFS= read -r line; do log "  [ensure-reasoning] $line"; done
+  if [[ "$ENSURE_EXIT" -eq 0 ]]; then
+    ok "ensure-reasoning: every model carries reasoning + five levels + context"
+  else
+    fail "ensure-reasoning: model entries still missing reasoning fields — see [ensure-reasoning] GAP lines above"
+  fi
+else
+  warn "ensure-reasoning.ts not found — skipping reasoning guard"
 fi
 
 # ── Summary ──────────────────────────────────────────────────────────────────
