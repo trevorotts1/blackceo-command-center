@@ -1024,7 +1024,7 @@ try:
 except Exception:
     d['cc_port']=None
 d['override_ack_set']=(sys.argv[10]=='true')
-d['reasoning_guard']={'pass':sys.argv[11]=='pass','indeterminate':sys.argv[11]=='indeterminate','detail':sys.argv[12]}
+d['reasoning_guard']={'pass':sys.argv[11]=='pass','indeterminate':sys.argv[11]=='indeterminate','skip':sys.argv[11]=='skip','detail':sys.argv[12]}
 print(json.dumps(d,indent=2))
 " "$FINAL_PASS" "$PM2_JSON" "$ASSET_PASS" "${ASSET_REF:-none}" "$CF_PASS" "$FINAL_INDET" "$CF_DETAIL" "${EMB_JSON:-null}" "$PORT" "$PORT_OVERRIDE_ACK_SET" "$_REASONING_PASS" "$_REASONING_DETAIL" 2>/dev/null || \
   printf '{"pass":%s,"indeterminate":%s,"timestamp":"%s","cc_port":%s,"override_ack_set":%s}\n' "$FINAL_PASS" "$FINAL_INDET" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${PORT:-null}" "$PORT_OVERRIDE_ACK_SET"

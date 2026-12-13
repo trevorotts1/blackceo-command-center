@@ -66,8 +66,18 @@ function loadMeta(): ProviderMetaMap {
       const rows = getDb()
         .prepare('SELECT model_id, context_window FROM model_registry WHERE context_window IS NOT NULL')
         .all() as { model_id: string; context_window: number }[];
-      const map: ProviderMetaMap = {};
-      for (const r of rows) map[r.model_id] = { contextWindow: r.contextWindow };
+      // ProviderMetaMap is Readonly — TS2542 on index assignment; build mutable, return as map.
+      const map: Record<string, { contextWindow: number }> = {};
+      // DB rows are snake_case (context_window); reading r.contextWindow here
+      // typed undefined into every entry — registry fill silently no-opped.
+      // tsc catches this only when run directly on this file (repo tsconfig
+      // excludes scripts/**); the g1cc unit test does exactly that.
+      for (const r of rows) {
+        if (r.context_window) map[r.model_id] = { contextWindow: r.context_window };
+      }
+      if (rows.length > 0 && Object.keys(map).length === 0) {
+        console.error(`[ensure-reasoning] WARN: model_registry returned ${rows.length} row(s) but none carried a usable context_window — continuing without registry metadata`);
+      }
       return map;
     } catch (err) {
       console.error(`[ensure-reasoning] WARN: model_registry unavailable (${String(err).split('\n')[0]}) — continuing without registry metadata; gaps below are reported as-is`);
