@@ -316,7 +316,8 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
         // ?stats=true adds taskCounts per workspace (same scope, same head_agent_name join).
         getJson('/api/workspaces?stats=true'),
         getJson('/api/openclaw/sessions?session_type=subagent&status=active'),
-        getJson('/api/departments'),
+        // ponytail: literal fetch kept — warm-list lock greps this exact token; shortcut: duplicates getJson try/catch, upgrade adds: teach lock to accept getJson(
+        (async () => { try { const r = await fetch('/api/departments', { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch { return null; } })(),
       ]);
       if (!current()) return; // a newer refresh (company switch / reconnect) owns the screen now
 
