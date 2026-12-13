@@ -329,20 +329,26 @@ function departmentMatch(raw: string): string | null {
  * The EXISTING procedure vote, restricted to the department's own specialties:
  * each of the department's specialty workspaces is ranked by
  * `rankDepartmentsBySops`, the same similarity gate and margin `decideSopVote`
- * applies everywhere else decides confidence. No confident match (no embedding
- * provider, no SOP index, or a gate failure) takes the department's FIRST
- * specialty in table order — never null, so an accepted department always has
- * a specialty.
+ * applies everywhere else decides confidence.
+ *
+ * Z12 (B2) — table order is NEVER the tie-break. A measured vote that misses
+ * the confidence gate still produced a ranked LEADER: that leader (the best
+ * specialty the evidence names) is used, not `specialties[0]`. Only when no
+ * ranking exists at all (no embedding provider, no SOP index, or a failure)
+ * is there nothing to choose between — a single-specialty department then
+ * answers itself, and a multi-specialty one falls back to its first entry as
+ * a PLACEMENT (recorded in the reason), never as a decision between measured
+ * candidates. Never null, so an accepted department always has a specialty.
  */
 async function chooseSpecialtyInDepartment(
   departmentId: string,
   title: string,
   description: string,
-): Promise<string | null> {
+): Promise<{ specialty: string | null; evidence: 'vote' | 'leader' | 'only' | 'none' }> {
   const specialties = specialtiesOf(departmentId);
-  if (specialties.length === 0) return null;
+  if (specialties.length === 0) return { specialty: null, evidence: 'none' };
   const first = specialties[0];
-  if (specialties.length === 1) return first;
+  if (specialties.length === 1) return { specialty: first, evidence: 'only' };
   try {
     const rows = queryAll<{ id: string; slug: string | null; name: string; description: string | null; department_group: string | null }>(
       `SELECT id, slug, name, description, department_group FROM workspaces WHERE archived_at IS NULL`,
@@ -363,11 +369,15 @@ async function chooseSpecialtyInDepartment(
     const text = `${title}\n${description}`.trim();
     const ranking = await rankDepartmentsBySops(text, candidates);
     const winner = decideSopVote(ranking);
-    if (winner && specialties.includes(winner.department.id)) return winner.department.id;
+    if (winner && specialties.includes(winner.department.id)) {
+      return { specialty: winner.department.id, evidence: 'vote' };
+    }
+    const leader = ranking?.ranked[0]?.department.id;
+    if (leader && specialties.includes(leader)) return { specialty: leader, evidence: 'leader' };
   } catch (err) {
     console.warn('[INGEST] WS11 specialty vote failed (non-fatal), taking the first specialty:', (err as Error).message);
   }
-  return first;
+  return { specialty: first, evidence: 'none' };
 }
 
 export async function POST(request: NextRequest) {
@@ -696,13 +706,17 @@ export async function POST(request: NextRequest) {
       departmentSlug && !liveWorkspaceOwnsSlug ? departmentMatch(departmentSlug) : null;
     let routedBy: 'department' | null = null;
     let resolvedSpecialty: string | null = null;
+    // Z12 — how the specialty was chosen, so the preview can state its evidence.
+    let specialtyEvidence: 'vote' | 'leader' | 'only' | 'none' | null = null;
     if (requestedDepartment) {
       routedBy = 'department';
-      resolvedSpecialty = await chooseSpecialtyInDepartment(
+      const choice = await chooseSpecialtyInDepartment(
         requestedDepartment,
         title,
         description ?? '',
       );
+      resolvedSpecialty = choice.specialty;
+      specialtyEvidence = choice.evidence;
     }
     // A department id never reaches the specialty path as itself: it would
     // store a specialty-less department on the task (the CC-04 defect that
@@ -1050,6 +1064,8 @@ export async function POST(request: NextRequest) {
     let resolvedDepartment: string | undefined = resolvedDeptSlug;
     // Preserve the requested department until the scoped router commits the actual
     // fallback worker/workspace and its [catch-all] execution authorization.
+    // Z12 — the agent the auto-route pick resolved (preview reads the same decision).
+    let autoRoutedAgentId: string | null = null;
 
     // ── WS11 (CC-ROUTE) — a department request lands on the department's HEAD ──
     // A task addressed to the department (not to one of its specialties) has no
@@ -1057,28 +1073,6 @@ export async function POST(request: NextRequest) {
     // specialist (`target_agent`) below still wins — that is an explicit
     // instruction, not forced routing.
     const departmentHeadId = requestedDepartment ? departmentHeadAgentId(requestedDepartment) : null;
-
-    // ── WS11 — `?dry=1` (check D5): what this request WOULD do, writing nothing ──
-    // Answered before any write on this path (the only earlier writes are the
-    // ACC-001 change-request note, which a department payload never reaches).
-    const dryRun = new URL(request.url).searchParams.get('dry') === '1';
-    if (dryRun) {
-      const head = departmentHeadId
-        ? queryOne<{ id: string; name: string }>('SELECT id, name FROM agents WHERE id = ?', [departmentHeadId])
-        : null;
-      return NextResponse.json(
-        {
-          ok: true,
-          dry_run: true,
-          department: requestedDepartment ?? (departmentSlug || null),
-          specialty: requestedDepartment ? resolvedSpecialty : resolvedDeptSlug ?? null,
-          agent_id: head?.id ?? null,
-          agent_name: head?.name ?? null,
-          routed_by: routedBy,
-        },
-        { status: 200 },
-      );
-    }
 
     // ── W3.2: Owner-direct specialist pin (spec §3 owner-direct exception) ─────
     // When the OWNER names a specific AI/agent, the CEO routes STRAIGHT to it —
@@ -1189,6 +1183,7 @@ export async function POST(request: NextRequest) {
           resolvedBy = `auto-route:${routing.department}`;
           resolvedDepartment = routing.method === 'general' || routing.method === 'escalation'
             ? undefined : routing.department;
+          autoRoutedAgentId = routing.agentId;
           console.log(
             `[INGEST] Auto-routed "${title}" → department "${routing.department}" (${routing.reason})`,
           );
@@ -1222,6 +1217,47 @@ export async function POST(request: NextRequest) {
         console.warn('[INGEST] Auto-route failed (non-fatal), keeping CEO/default workspace:', (routeErr as Error).message);
         captureFallback = true;
       }
+    }
+
+    // ── Z12 (B3) — ONE routing decision, preview included ────────────────────
+    // `?dry=1` (check D5) answers AFTER every routing resolution on this path
+    // has run (workspace, owner-direct specialist pin, department head,
+    // auto-route/provisioning gate), the same sequence the commit path uses.
+    // It reads the SAME local values the response below returns, so a preview
+    // and a real ingest of identical state cannot disagree: the dry-run bug
+    // (a department request naming the head while the request itself named a
+    // specialist) is fixed by ORDER, not by a second classifier. It writes
+    // nothing — every write on this route lives after this block.
+    const dryRun = new URL(request.url).searchParams.get('dry') === '1';
+    if (dryRun) {
+      // The agent the commit would assign: owner pin first (an explicit
+      // instruction wins), then the department head, then the auto-route
+      // worker. A held pin resolves nothing — the preview shows NO agent and
+      // the hold reason, exactly what the commit then stamps (never a silent
+      // fall-through to the head). Identical state, identical answer — no
+      // separate preview classifier (Z12 B4).
+      const resolvedAgent = (pinnedAgentId || routingHoldReason)
+        ? pinnedAgentId
+        : (departmentHeadId ?? autoRoutedAgentId);
+      const head = resolvedAgent
+        ? queryOne<{ id: string; name: string }>('SELECT id, name FROM agents WHERE id = ?', [resolvedAgent])
+        : null;
+      return NextResponse.json(
+        {
+          ok: true,
+          dry_run: true,
+          department: requestedDepartment ?? (departmentSlug || null),
+          specialty: requestedDepartment ? resolvedSpecialty : resolvedDeptSlug ?? null,
+          agent_id: head?.id ?? null,
+          agent_name: head?.name ?? null,
+          routed_by: pinnedAgentId ? 'owner-direct' : routedBy,
+          workspace_id: workspaceId,
+          resolved_by: resolvedBy,
+          specialty_evidence: specialtyEvidence,
+          hold: routingHoldReason,
+        },
+        { status: 200 },
+      );
     }
 
     // Build a provenance-rich description so the source survives even though we
@@ -1280,7 +1316,9 @@ export async function POST(request: NextRequest) {
               description: finalDescription,
               status: 'backlog',
               priority,
-              assigned_agent_id: pinnedAgentId ?? departmentHeadId,
+              // Z12 (B2) — a held pin assigns nothing (same rule as the single
+              // card path below).
+              assigned_agent_id: routingHoldReason ? null : (pinnedAgentId ?? departmentHeadId),
               created_by_agent_id: null,
               workspace_id: workspaceId,
               department: resolvedDepartment ?? null,
@@ -1339,7 +1377,11 @@ export async function POST(request: NextRequest) {
         // named specialist to a REAL CC agent UUID above, so it is FK-safe to
         // pin here. A non-null assigned_agent_id also makes createTaskCore skip
         // its own in-process routing, preserving the owner's explicit choice.
-        assigned_agent_id: pinnedAgentId ?? departmentHeadId,
+        // Z12 (B2) — a HELD pin proves nothing: when the named specialist could
+        // not be resolved/verified the card holds UNASSIGNED. Stamping the
+        // department head beside a routing_hold_reason told the owner "hold"
+        // while the row silently carried the head as the executor.
+        assigned_agent_id: routingHoldReason ? null : (pinnedAgentId ?? departmentHeadId),
         created_by_agent_id: null,
         workspace_id: workspaceId,
         department: resolvedDepartment ?? null,
@@ -1549,12 +1591,19 @@ export async function POST(request: NextRequest) {
         // WS11 — the department route states what it chose, in the same shape
         // `?dry=1` answers: the department addressed, the specialty it landed
         // in, the head it was assigned to and why it was routed that way.
+        // Z12 — the SAME values the dry-run block returns, from the SAME
+        // decision: the executor is the agent actually assigned (an owner pin
+        // wins over the department head) and routed_by states which
+        // resolution answered, so the 201 body can never name the head while
+        // the row carries the owner's specialist.
         ...(requestedDepartment
           ? {
               department: requestedDepartment,
               specialty: resolvedSpecialty,
-              routed_by: routedBy,
-              agent_id: departmentHeadId,
+              routed_by: pinnedAgentId ? 'owner-direct' : routedBy,
+              agent_id: routingHoldReason ? null : (pinnedAgentId ?? departmentHeadId),
+              specialty_evidence: specialtyEvidence,
+              hold: routingHoldReason,
             }
           : {}),
         status: task.status,
