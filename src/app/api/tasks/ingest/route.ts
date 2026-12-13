@@ -1305,6 +1305,9 @@ export async function POST(request: NextRequest) {
               idempotency_key: `${dedupeKey}#job:${hashIntakeMessage(job)}`,
               idempotency_payload_hash: requestFingerprint,
               idempotency_company_id: ingestCompanyId,
+              // Z08 D3: a held head must hold EVERY split card too — without
+              // this, createTaskCore's routing gate auto-assigns them instead.
+              routing_hold_reason: routingHoldReason,
               source: source ?? null,
               requester_channel: requesterChannel ?? null,
               requester_chat_id: requesterChatId ?? null,

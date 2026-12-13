@@ -52,7 +52,7 @@ import { isBlankAsk } from '@/lib/blocked-ask';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
 import { normalizeRequesterSessionKey } from '@/lib/requester-session';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
-import { resolveActiveCompanyId } from '@/lib/company';
+import { installedCompanyIdentity, isPlaceholderCompany } from '@/lib/db/branding-seed';
 import { ensureCampaignCompanyColumn } from '@/lib/campaigns';
 import { personaCompanyContext } from '@/lib/persona-company';
 import * as fs from 'fs';
@@ -105,6 +105,22 @@ export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
  * skipped here; migration 190 backfills on the same tiers.
  */
 /**
+ * Z08 D6 — more than one real company on this box. An empty persona catalog is
+ * only harmless with exactly one real company; with several, an unprovable
+ * sticky row must not answer.
+ */
+function multiCompanyBox(): boolean {
+  try {
+    const rows = queryAll<{ id: string; name: string | null; slug: string | null }>(
+      'SELECT id, name, slug FROM companies',
+    ).filter((c) => !isPlaceholderCompany(c));
+    return rows.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Z08 (B2) — the persona ids THIS company's own catalog/config names.
  *
  * Returns [] when no company-scoped catalog is configured for the box: on a
@@ -152,9 +168,13 @@ function pinAdCardPersona(taskId: string, department: string, companyId: string)
         LIMIT 1`,
       [dept],
     );
+    // Z08 D6 — an EMPTY catalog is unprovable on a multi-company box (the
+    // default state: no MC_PERSONA_COMPANY_CONTEXTS_JSON), so it must not let
+    // another company's sticky row answer. Single-company boxes keep it.
     const stickyId =
       sticky?.persona_id && !SENTINEL_IDS.has(sticky.persona_id) &&
-      (companyPersonas.size === 0 || companyPersonas.has(sticky.persona_id))
+      (companyPersonas.has(sticky.persona_id) ||
+        (companyPersonas.size === 0 && !multiCompanyBox()))
         ? sticky.persona_id
         : null;
     const personaId = stickyId ?? DEFAULT_PERSONA_FALLBACK;
@@ -326,7 +346,7 @@ function resolveWorkspaceRow(workspace: string | undefined): { id: string; compa
 }
 
 /**
- * Z08 (B1) — the company this create is authenticated as, or null (hold).
+ * Z08 (B1/D4) — the company this create is authenticated as, or null (hold).
  *
  * The ad-campaigns door is a service door: the producer holds the bearer token
  * and names the workspace the run files into. That named workspace IS the
@@ -334,10 +354,11 @@ function resolveWorkspaceRow(workspace: string | undefined): { id: string; compa
  * `company_id`. A producer claim (`input.company_id`) must agree with it, and
  * a claim that names no real company is refused rather than stored.
  *
- * When no workspace is named, the box's own active company (the same resolver
- * the board and the department seeder read) answers. On a box that carries
- * several companies and no configured identity that resolver returns one, so
- * this never silently picks a guess for a workspace-bound run.
+ * When no workspace is named, only a PROVABLE company answers, in order: the
+ * installed identity (`MC_COMPANY_ID`), then the sole real company owning live
+ * workspaces. The positional seeder (`resolveActiveCompanyId`) is deliberately
+ * NOT consulted here: with no identity it returns the rowid-first real company,
+ * so on a two-company box an identity-less create would stamp the wrong team.
  */
 function campaignCompany(
   input: CreateAdCampaignInput,
@@ -350,7 +371,27 @@ function campaignCompany(
     if (workspaceRow?.company_id && workspaceRow.company_id !== claimed) return null;
     return claimed;
   }
-  return workspaceRow?.company_id ?? resolveActiveCompanyId() ?? soleLiveCompany();
+  if (workspaceRow?.company_id) return workspaceRow.company_id;
+  const identity = installedCompanyIdentity();
+  if (identity) return identity;
+  return soleLiveCompany();
+}
+
+/**
+ * Z08 D7 — the caller's provable company for a READ, or null when the caller
+ * cannot prove one. Same derivation as the create door minus the claim: a read
+ * for a NAMED workspace takes that workspace's company; an unnamed read takes
+ * the installed identity or the sole real company owning live workspaces. A
+ * positional pick is never proof, so an unprovable caller sees nothing.
+ */
+function readerCompany(workspace: string | undefined): string | null {
+  if (workspace) {
+    const row = resolveWorkspaceRow(workspace);
+    return row?.company_id ?? null;
+  }
+  const identity = installedCompanyIdentity();
+  if (identity) return identity;
+  return soleLiveCompany();
 }
 
 /**
@@ -737,11 +778,30 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
   const jobId = input.job_id;
 
   // Idempotency: campaign row already exists → return it, write nothing.
-  const existing = queryOne<{ id: string; status: string }>(
-    'SELECT id, status FROM campaigns WHERE id = ?',
+  // Z08 D7 — the early return must not disclose a FOREIGN campaign's stage
+  // ids: the caller's company is derived exactly as on the create path
+  // (named workspace, else installed identity / sole live company), and a
+  // stored company_id that disagrees — or nested under a null-company
+  // workspace — is refused like a 404. Legacy rows (company_id NULL) keep
+  // their pre-Z08 answer.
+  ensureCampaignCompanyColumn();
+  const existing = queryOne<{ id: string; status: string; company_id: string | null }>(
+    'SELECT id, status, company_id FROM campaigns WHERE id = ?',
     [jobId],
   );
   if (existing) {
+    const expected = campaignCompany(input, resolveWorkspaceRow(input.workspace));
+    const stored = existing.company_id;
+    const nested = stored
+      ? queryOne<{ id: string }>(
+          `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
+            WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
+          [jobId, stored],
+        )
+      : null;
+    if (nested || (stored && expected !== stored)) {
+      throw new AdCampaignError(404, 'CAMPAIGN_NOT_FOUND', `No ad campaign for job ${jobId} in this company`);
+    }
     const { parentId, stages } = readStageRefs(jobId);
     return { ok: true, created: false, campaign_id: jobId, parent_id: parentId, stages };
   }
@@ -923,6 +983,26 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
   );
   if (!card) {
     throw new AdCampaignError(404, 'CARD_NOT_FOUND', `No card for job ${jobId} stage ${input.stage_slug}`);
+  }
+
+  // Z08 D7 — a move against another company's campaign is a 404, never a
+  // cross-company stage change. Legacy rows (company_id NULL) keep the
+  // pre-Z08 behaviour; a provable caller company must agree with the row.
+  ensureCampaignCompanyColumn();
+  const campaignRow = queryOne<{ company_id: string | null }>(
+    'SELECT company_id FROM campaigns WHERE id = ?',
+    [jobId],
+  );
+  if (campaignRow?.company_id) {
+    const expected = readerCompany(undefined);
+    const nested = queryOne<{ id: string }>(
+      `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
+        WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
+      [jobId, campaignRow.company_id],
+    );
+    if (nested || !expected || expected !== campaignRow.company_id) {
+      throw new AdCampaignError(404, 'CARD_NOT_FOUND', `No card for job ${jobId} stage ${input.stage_slug}`);
+    }
   }
 
   const now = new Date().toISOString();
@@ -1130,7 +1210,43 @@ function recordCompletionRefusal(taskId: string, detail: string): void {
 // getAdCampaign — poll helper
 // ---------------------------------------------------------------------------
 
-export function getAdCampaign(jobId: string): { campaign: unknown | null; cards: Task[] } {
+export interface AdCampaignReadScope {
+  /** Workspace the caller names (its company is the read context). */
+  workspace?: string;
+  /** Company the caller claims outright; must agree with the row. */
+  companyId?: string | null;
+}
+
+/**
+ * Z08 D7 — one read door for every caller. The campaign row is returned only
+ * when the caller's provable company (named workspace, else installed
+ * identity / sole live company) agrees with `campaigns.company_id`; a
+ * mismatch, an unprovable caller, or a campaign nested under a
+ * null-company workspace whose stored company disagrees is a 404 — never
+ * another company's payload. Legacy rows (company_id NULL) keep their
+ * pre-Z08 answer.
+ */
+export function getAdCampaign(
+  jobId: string,
+  scope?: AdCampaignReadScope,
+): { campaign: unknown | null; cards: Task[] } {
+  ensureCampaignCompanyColumn();
+  const row = queryOne<{ company_id: string | null; workspace_id: string | null }>(
+    'SELECT company_id, workspace_id FROM campaigns WHERE id = ?',
+    [jobId],
+  );
+  if (!row) return { campaign: null, cards: [] };
+  const stored = row.company_id;
+  if (stored) {
+    const claimed = (scope?.companyId ?? '').trim() || null;
+    const expected = claimed ?? readerCompany(scope?.workspace);
+    const nested = queryOne<{ id: string }>(
+      `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
+        WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
+      [jobId, stored],
+    );
+    if (nested || !expected || expected !== stored) return { campaign: null, cards: [] };
+  }
   const campaign = queryOne('SELECT * FROM campaigns WHERE id = ?', [jobId]) ?? null;
   const cards = queryAll<Task>(
     'SELECT * FROM tasks WHERE campaign_id = ? ORDER BY stage_slug',

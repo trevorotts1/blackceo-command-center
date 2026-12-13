@@ -28,7 +28,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getDb, run, queryAll, queryOne } from '../../src/lib/db';
 import { resolveDepartmentHead, departmentHeadAgentId } from '../../src/lib/routing/executor-runtime';
-import { createAdCampaign, getAdCampaign, AdCampaignError } from '../../src/lib/ad-campaigns';
+import { createAdCampaign, getAdCampaign, moveAdStage, AdCampaignError } from '../../src/lib/ad-campaigns';
+import { DEFAULT_PERSONA_FALLBACK } from '../../src/lib/persona-selector';
 
 /**
  * Isolate the runtime ROOT before the modules under test are imported. On the
@@ -244,9 +245,13 @@ test('B4: the campaign, its cards and a lookup BY id keep one company', () => {
 
   // A lookup BY campaign id returns the row that carries that same company, so
   // every later read (board, report-back, a card lookup) keeps the binding.
-  const seen = getAdCampaign(jobId);
-  assert.ok(seen.campaign, 'the campaign is readable by its own id');
+  // Z08 D7: the read is scoped to the caller's provable company — the named
+  // workspace (or an outright company claim) must agree with the stored row.
+  const seen = getAdCampaign(jobId, { workspace: ws });
+  assert.ok(seen.campaign, 'the campaign is readable by its own id inside its company');
   assert.equal((seen.campaign as { company_id?: string }).company_id, company);
+  const bare = getAdCampaign(jobId);
+  assert.equal(bare.campaign, null, 'an unscoped read cannot prove a company on a multi-company box');
 });
 
 test('B4: a workspace of another company is refused before any write', () => {
@@ -277,4 +282,142 @@ test('B4: an archived workspace is refused, never bound', () => {
   );
   assert.equal(queryOne<{ id: string }>('SELECT id FROM campaigns WHERE id = ?', [jobId]), undefined);
   assert.ok(alpha.workspace, 'the live company is untouched');
+});
+
+// ── Z08 correction (D4/D5/D6/D7) ─────────────────────────────────────────────
+
+test('D4: no workspace + no identity on a multi-company box refuses the create', () => {
+  // The shared fixture DB already carries several real companies (every test
+  // above adds one), and no MC_COMPANY_ID is pinned — the positional seeder
+  // must not answer for this door.
+  delete process.env.MC_COMPANY_ID;
+  delete process.env.COMPANY_SLUG;
+  delete process.env.COMPANY_NAME;
+  const jobId = `z08-d4-${randomUUID()}`;
+  assert.throws(
+    () => createAdCampaign({ job_id: jobId, show_name: 'Unbound Show' }),
+    (err: unknown) => err instanceof AdCampaignError && err.code === 'COMPANY_UNRESOLVED',
+    'two+ real companies with no provable identity is a hold, never a rowid pick',
+  );
+  assert.equal(queryOne<{ id: string }>('SELECT id FROM campaigns WHERE id = ?', [jobId]), undefined,
+    'nothing was written under any company');
+});
+
+test('D4: the installed identity (MC_COMPANY_ID) binds a workspace-less create', () => {
+  const company = freshCompany('identity');
+  const saved = process.env.MC_COMPANY_ID;
+  process.env.MC_COMPANY_ID = company;
+  try {
+    const jobId = `z08-d4id-${randomUUID()}`;
+    createAdCampaign({ job_id: jobId, show_name: 'Identified Show' });
+    const row = queryOne<{ company_id: string | null }>(
+      'SELECT company_id FROM campaigns WHERE id = ?', [jobId],
+    );
+    assert.equal(row?.company_id, company, 'the installed identity is the bound company');
+  } finally {
+    if (saved === undefined) delete process.env.MC_COMPANY_ID;
+    else process.env.MC_COMPANY_ID = saved;
+  }
+});
+
+test('D5: a provably retired runtime never answers through the head ranks', () => {
+  const company = freshCompany('retired');
+  const ws = randomUUID();
+  const head = randomUUID();
+  run(
+    `INSERT INTO agents(id,name,role,status,workspace_id,openclaw_agent_id)
+     VALUES(?,?,?,?,NULL,?)`,
+    [head, 'Retired Video Head', 'Video Lead', 'standby', 'dept-video'],
+  );
+  run(
+    `INSERT INTO workspaces(id,name,slug,department_group,company_id,head_agent_id)
+     VALUES(?,?,?,?,?,?)`,
+    [ws, 'Video', `video-${company}`, 'video', company, head],
+  );
+  run('UPDATE agents SET workspace_id = ? WHERE id = ?', [ws, head]);
+
+  // Core-roster box whose registry omits the head's runtime: build state marks
+  // the box converted, openclaw.json lists some other runtime only.
+  const savedWsRoot = process.env.OPENCLAW_WORKSPACE_ROOT;
+  process.env.OPENCLAW_WORKSPACE_ROOT = ROOT;
+  fs.writeFileSync(
+    path.join(ROOT, '.workforce-build-state.json'),
+    JSON.stringify({ rosterModel: 'core-v1' }),
+  );
+  fs.writeFileSync(
+    path.join(ROOT, 'openclaw.json'),
+    JSON.stringify({ agents: { entries: { 'some-other-runtime': {} } } }),
+  );
+  try {
+    const resolved = resolveDepartmentHead('video', { companyId: company });
+    assert.equal(resolved.agentId, null, 'a retired runtime is a hold, not an assignment');
+    assert.ok(resolved.holdReason, `expected a hold reason, got ${JSON.stringify(resolved)}`);
+  } finally {
+    if (savedWsRoot === undefined) delete process.env.OPENCLAW_WORKSPACE_ROOT;
+    else process.env.OPENCLAW_WORKSPACE_ROOT = savedWsRoot;
+    try { fs.rmSync(path.join(ROOT, '.workforce-build-state.json')); } catch { /* best effort */ }
+    try { fs.rmSync(path.join(ROOT, 'openclaw.json')); } catch { /* best effort */ }
+  }
+});
+
+test('D6: on a multi-company box an unprovable sticky persona never lends across', () => {
+  delete process.env.MC_PERSONA_COMPANY_CONTEXTS_JSON;
+  const company = freshCompany('persona');
+  const ws = randomUUID();
+  run('INSERT INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)',
+    [ws, 'Marketing', `marketing-${company}`, company]);
+  const dept = `marketing-${company}`;
+  const stickyId = `z08-sticky-${randomUUID()}`;
+  run(
+    `INSERT INTO persona_assignment (department_id, task_category, persona_id, persona_name, persona_mode, last_assigned_at)
+     VALUES (?, 'general', ?, 'Foreign Sticky Lead', 'leadership', ?)`,
+    [dept, stickyId, new Date().toISOString()],
+  );
+  const jobId = `z08-d6-${randomUUID()}`;
+  createAdCampaign({ job_id: jobId, show_name: 'Persona Show', workspace: ws, company_id: company, department: dept });
+  const cards = queryAll<{ persona_id: string | null }>(
+    'SELECT persona_id FROM tasks WHERE campaign_id = ?', [jobId],
+  );
+  assert.ok(cards.length >= 8, 'cards were created');
+  assert.ok(
+    cards.every((c) => c.persona_id === DEFAULT_PERSONA_FALLBACK),
+    `unprovable sticky must fall through to the house voice, got ${JSON.stringify(cards[0])}`,
+  );
+});
+
+test('D7: reads and the idempotent create refuse another company\'s campaign', async () => {
+  const companyA = freshCompany('read-a');
+  const companyB = freshCompany('read-b');
+  const wsA = randomUUID();
+  const wsB = randomUUID();
+  run('INSERT INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)',
+    [wsA, 'Video A', `video-${companyA}`, companyA]);
+  run('INSERT INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)',
+    [wsB, 'Video B', `video-${companyB}`, companyB]);
+
+  const jobId = `z08-d7-${randomUUID()}`;
+  createAdCampaign({ job_id: jobId, show_name: 'Scoped Show', workspace: wsA, company_id: companyA });
+
+  // The owner reads it back inside its own company.
+  assert.ok(getAdCampaign(jobId, { workspace: wsA }).campaign, 'own company reads its campaign');
+  assert.ok(getAdCampaign(jobId, { companyId: companyA }).campaign, 'a company claim matching the row reads');
+
+  // Another company's context gets nothing — 404-shaped, no payload.
+  assert.equal(getAdCampaign(jobId, { workspace: wsB }).campaign, null, 'foreign workspace sees nothing');
+  assert.equal(getAdCampaign(jobId, { companyId: companyB }).campaign, null, 'foreign claim sees nothing');
+  assert.equal(getAdCampaign(jobId, { workspace: wsB }).cards.length, 0, 'foreign read carries no cards');
+
+  // The idempotent create must not disclose foreign stage ids either.
+  assert.throws(
+    () => createAdCampaign({ job_id: jobId, show_name: 'Scoped Show', workspace: wsB, company_id: companyB }),
+    (err: unknown) => err instanceof AdCampaignError && err.code === 'CAMPAIGN_NOT_FOUND',
+    'cross-company idempotent create is refused without payload',
+  );
+
+  // A stage move against the foreign campaign is a 404, never a change.
+  await assert.rejects(
+    () => moveAdStage(jobId, { stage_slug: 's1-overlays', status: 'in_progress' }),
+    (err: unknown) => err instanceof AdCampaignError && err.code === 'CARD_NOT_FOUND',
+    'unprovable-caller move is refused',
+  );
 });

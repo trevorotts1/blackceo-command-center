@@ -151,6 +151,18 @@ function uniqueAgentRow(sql: string, params: unknown[]): { agentId: string | nul
   return { agentId: null, ambiguous: rows.length > 1 };
 }
 
+/**
+ * Z08 D5 — a head rank that also carries the agent's runtime id, so a provably
+ * retired runtime is a skip for that rank (never an answer). Same ambiguity
+ * rule as uniqueAgentRow: one live row answers, two are an explicit hold.
+ */
+function uniqueHeadRow(sql: string, params: unknown[]): { agentId: string | null; ambiguous: boolean } {
+  const rows = queryAll<{ id: string; openclaw_agent_id: string | null }>(sql, params)
+    .filter((r) => !r.openclaw_agent_id || !runtimeProvablyRetired(r.openclaw_agent_id));
+  if (rows.length === 1) return { agentId: rows[0].id, ambiguous: false };
+  return { agentId: null, ambiguous: rows.length > 1 };
+}
+
 export function resolveDepartmentHead(
   departmentId: string | null | undefined,
   scope: DepartmentHeadScope,
@@ -199,19 +211,22 @@ export function resolveDepartmentHead(
       // The department-group row outranks a slug/id row; within one rank two
       // different heads are ambiguous. A protected live custom team in this
       // company keeps its own head because it shares the same scope.
-      const groupRow = uniqueAgentRow(
-        `SELECT a.id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
+      // Why LIMIT 3: a retired head filtered out after the SQL still leaves room
+      // for one live row to answer — LIMIT 2 could window it out entirely.
+      // ponytail: post-SQL filter instead of registry-aware SQL; swap if ranks grow.
+      const groupRow = uniqueHeadRow(
+        `SELECT a.id, a.openclaw_agent_id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
           WHERE w.archived_at IS NULL AND w.company_id = ?
             AND lower(w.department_group) = ? AND a.status != 'offline'
-          ORDER BY a.id LIMIT 2`,
+          ORDER BY a.id LIMIT 3`,
         [companyId, group],
       );
       if (groupRow.agentId || groupRow.ambiguous) return groupRow;
-      return uniqueAgentRow(
-        `SELECT a.id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
+      return uniqueHeadRow(
+        `SELECT a.id, a.openclaw_agent_id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
           WHERE w.archived_at IS NULL AND w.company_id = ?
             AND (lower(w.slug) = ? OR lower(w.id) = ?) AND a.status != 'offline'
-          ORDER BY a.id LIMIT 2`,
+          ORDER BY a.id LIMIT 3`,
         [companyId, group, group],
       );
     };
