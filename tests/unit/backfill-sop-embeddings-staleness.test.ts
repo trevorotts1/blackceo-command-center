@@ -241,3 +241,65 @@ test(
     }
   })
 );
+
+test(
+  'Z28 B1 — a vector on the ACTIVE model but the WRONG WIDTH is its own bucket, and is re-embedded',
+  withFixtureDb(async (dbPath) => {
+    // Right model name, half the width. rankSOPsBySemantic() requires model AND
+    // dims, so this row is invisible to search while a model-only count calls
+    // the procedure covered. It must be reported and re-embedded.
+    const db = new Database(dbPath);
+    const at = '2026-11-13T00:00:00.000Z';
+    try {
+      db.prepare('UPDATE sops SET deleted_at = ?').run(new Date(0).toISOString());
+      db.prepare('DELETE FROM sop_embeddings').run();
+      db.prepare(
+        `INSERT INTO sops (id, name, slug, description, version, department, task_keywords, steps, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, 'test-dept', 'test', '[]', ?, ?)`
+      ).run('narrow', 'SOP narrow', 'slug-narrow', 'a', at, at);
+      db.prepare(
+        `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at, content_sha)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run('narrow', Buffer.alloc((DIMS / 2) * 4), MODEL, DIMS / 2, at, embedTextSha('SOP narrow', 'a', 'test'));
+    } finally {
+      db.close();
+    }
+
+    const before = await runScript(dbPath, ENV, ['--check-stale']);
+    assert.equal(before.status, 1, `a wrong-width vector must fail the check. stdout:\n${before.stdout}`);
+    assert.match(before.stdout, /Vectors on the active model, wrong width: 1/);
+    // The width problem is NOT double-reported as a text problem.
+    assert.match(before.stdout, /Vectors older than the SOP text\s*: 0/);
+
+    let embedCalls = 0;
+    const server = http.createServer((req, res) => {
+      embedCalls++;
+      req.resume();
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ embeddings: [new Array(DIMS).fill(0).map((_, i) => (i === 3 ? 1 : 0))] }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const run1 = await runScript(dbPath, { ...ENV, SOP_EMBEDDING_OLLAMA_URL: url }, ['--batch-delay-ms=0']);
+      assert.equal(run1.status, 0, `stdout:\n${run1.stdout}\nstderr:\n${run1.stderr}`);
+      assert.match(run1.stdout, /SOPs to embed: 1\b/);
+      assert.equal(embedCalls, 1, 'exactly the wrong-width row is embedded');
+
+      const check = new Database(dbPath, { readonly: true });
+      const row = check.prepare("SELECT embedding_dims, length(embedding) AS bytes FROM sop_embeddings WHERE sop_id='narrow'")
+        .get() as { embedding_dims: number; bytes: number };
+      check.close();
+      assert.equal(row.embedding_dims, DIMS, 'the row is re-stored at the active width');
+      assert.equal(row.bytes, DIMS * 4);
+
+      const after = await runScript(dbPath, ENV, ['--check-stale']);
+      assert.equal(after.status, 0, `stdout:\n${after.stdout}`);
+      assert.match(after.stdout, /Vectors on the active model, wrong width: 0/);
+    } finally {
+      server.close();
+    }
+  })
+);
