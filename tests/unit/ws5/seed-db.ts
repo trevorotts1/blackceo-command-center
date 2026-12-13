@@ -2,7 +2,7 @@
  * WS5 step 1 — the seeded test database.
  *
  * Builds a real SQLite file in the lane's TMPDIR from
- * `fixtures/operator-workspaces.json` (63 rows measured read-only from the
+ * `fixtures/operator-workspaces.json` (62 rows measured read-only from the
  * operator Mac's live workspaces table, plus the Mac's 2 custom department
  * rows and the 3 double-case specialty spellings measured in its sops table).
  * The three screen renders read their API payloads from THIS database, never

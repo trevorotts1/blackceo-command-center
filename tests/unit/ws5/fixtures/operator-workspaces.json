@@ -1,5 +1,5 @@
 {
- "note": "Workspaces seed shaped like the operator box. source=measured: read-only rows from the operator box's live mission-control database (path replaced with a placeholder: repo is fleet-wide, no operator paths) workspaces (63 rows, 11 department_group values; 0 custom, 0 case duplicates there). source=shape-custom: the Mac 2 custom department folders (Part 2 row 23). source=shape-case: the three double spellings measured in the sops table (Part 2 row 18). shape-case rows use the capitalised spelling only, the second half of each measured pair; the lower-case half is already a measured row of the same name lower-cased (openclaw-maintenance, presentations, sales).",
+ "note": "Workspaces seed shaped like the operator box. source=measured: read-only rows from the operator box's live mission-control database (path replaced with a placeholder: repo is fleet-wide, no operator paths) workspaces (62 rows, 11 department_group values; 0 custom, 0 case duplicates there). source=shape-custom: the Mac 2 custom department folders (Part 2 row 23). source=shape-case: the three double spellings measured in the sops table (Part 2 row 18). shape-case rows use the capitalised spelling only, the second half of each measured pair; the lower-case half is already a measured row of the same name lower-cased (openclaw-maintenance, presentations, sales).",
  "rows": [
   {
    "slug": "account-management",
@@ -55,14 +55,6 @@
    "department_group": "finance-legal",
    "icon": "💳",
    "active": true,
-   "source": "measured"
-  },
-  {
-   "slug": "black-woman-ink",
-   "name": "Black Woman Ink",
-   "department_group": "marketing-growth",
-   "icon": "💜",
-   "active": false,
    "source": "measured"
   },
   {
