@@ -385,4 +385,11 @@ fi
 echo "  flag:           $HQ_FLAG_ACTION in $HQ_ENV_FILE"
 
 echo
+# G2 ensure-reasoning (provisioning END): hand the child the DB resolved
+# just above (HQ_DB) so --from-registry reads the registry instead of
+# tripping the C8 guard (the script also degrades non-fatally without it).
+if [ -f "$ECOSYSTEM_DIR/scripts/ensure-reasoning.ts" ]; then
+  (cd "$ECOSYSTEM_DIR" && [ -n "$HQ_DB" ] && export DATABASE_PATH="$HQ_DB"; npx tsx scripts/ensure-reasoning.ts --from-registry) || echo "  ensure-reasoning: WARN — gaps remain, see output above"
+fi
+
 echo "Mac Mini bootstrap: OK"
