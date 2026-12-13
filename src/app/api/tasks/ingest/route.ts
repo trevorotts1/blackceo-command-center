@@ -14,7 +14,7 @@ import {
 } from '@/lib/routing/department-groups';
 import type { DepartmentConfig } from '@/lib/routing/departments.config';
 import { decideSopVote, rankDepartmentsBySops } from '@/lib/routing/sop-vote';
-import { departmentHeadAgentId } from '@/lib/routing/executor-runtime';
+import { departmentHeadAgentId, resolveDepartmentHead } from '@/lib/routing/executor-runtime';
 import type { TaskPriority } from '@/lib/types';
 import { notifyOwnerSchemaError } from '@/lib/owner-reports';
 import { isWorkforceProvisioned } from '@/lib/routing/workforce-provisioned';
@@ -1056,7 +1056,20 @@ export async function POST(request: NextRequest) {
     // specialty agent of its own to receive it: assign the head. An owner-named
     // specialist (`target_agent`) below still wins — that is an explicit
     // instruction, not forced routing.
-    const departmentHeadId = requestedDepartment ? departmentHeadAgentId(requestedDepartment) : null;
+    //
+    // Z08 (B1-B3) — the head is resolved INSIDE this request's authenticated
+    // company (`ingestCompanyId`), never by runtime name alone: on a box whose
+    // database carries two companies the same runtime name in the other company
+    // used to answer, and the newer foreign row won. A department whose head
+    // cannot be proven inside the company is a SCOPED HOLD, recorded on the card
+    // through `routing_hold_reason` — never a silently unpinned assignment.
+    const headResolution = requestedDepartment
+      ? resolveDepartmentHead(requestedDepartment, { companyId: ingestCompanyId })
+      : null;
+    const departmentHeadId = headResolution?.agentId ?? null;
+    if (headResolution?.holdReason && !routingHoldReason) {
+      routingHoldReason = `The ${requestedDepartment} department has no verifiable head: ${headResolution.holdReason}.`;
+    }
 
     // ── WS11 — `?dry=1` (check D5): what this request WOULD do, writing nothing ──
     // Answered before any write on this path (the only earlier writes are the
@@ -1292,6 +1305,9 @@ export async function POST(request: NextRequest) {
               idempotency_key: `${dedupeKey}#job:${hashIntakeMessage(job)}`,
               idempotency_payload_hash: requestFingerprint,
               idempotency_company_id: ingestCompanyId,
+              // Z08 D3: a held head must hold EVERY split card too — without
+              // this, createTaskCore's routing gate auto-assigns them instead.
+              routing_hold_reason: routingHoldReason,
               source: source ?? null,
               requester_channel: requesterChannel ?? null,
               requester_chat_id: requesterChatId ?? null,
