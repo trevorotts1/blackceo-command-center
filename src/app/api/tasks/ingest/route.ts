@@ -262,6 +262,17 @@ interface IngestPayload {
   task_persona_ids?: unknown;
   bundle_sha?: unknown;
   /**
+   * Z17 — the producer's persona DECISION record (decision id, state, source,
+   * executor, audience + its source, revision, digest — see
+   * openclaw-onboarding presentation_job/persona_decision.py). Distinct from
+   * the B-U7 block above: that block pins WHICH ids govern; this one states
+   * the decision the artifact was written under, so a card's persona can be
+   * told apart from its routing label. Decoration only: a malformed value is
+   * dropped (never a 400), it can never pin, widen or replace a persona, and
+   * its absence leaves the payload byte-identical.
+   */
+  persona_decision?: unknown;
+  /**
    * FIX 52 (MASTER Part 8 / [R5A §H5]) — presentation deck-run slide count.
    * The producer (cc_board.py / presentation_job.py) knows the deck size when
    * it ingests each per-phase child card, so it sends the number here and the
@@ -1016,6 +1027,38 @@ export async function POST(request: NextRequest) {
         : undefined;
     const voicePersonaId = voicePersonaIdRaw || undefined;
 
+    // Z17 — the producer's persona DECISION, parsed defensively. STRINGS ONLY
+    // on the fixed key set (never spread caller objects onto the card), so a
+    // hostile or malformed payload cannot inject `voice_persona_id`, a
+    // directive or an approval claim. Any other shape -> undefined, and the
+    // payload stays exactly what it was before this field existed.
+    const Z17_DECISION_KEYS = [
+      'decision_id', 'state', 'source', 'executor', 'voice', 'audience',
+      'audience_source', 'topic', 'override', 'revision', 'digest',
+    ] as const;
+    const rawDecision =
+      body.persona_decision && typeof body.persona_decision === 'object' &&
+      !Array.isArray(body.persona_decision)
+        ? (body.persona_decision as Record<string, unknown>)
+        : null;
+    const personaDecision: Record<string, string> = {};
+    if (rawDecision) {
+      for (const k of Z17_DECISION_KEYS) {
+        const v = rawDecision[k];
+        if (typeof v === 'string') {
+          const trimmed = v.trim();
+          if (trimmed.length > 0 && trimmed.length <= 512) personaDecision[k] = trimmed;
+        }
+      }
+    }
+    const personaDecisionLine =
+      Object.keys(personaDecision).length > 0
+        ? 'Persona decision: ' +
+          Z17_DECISION_KEYS.filter((k) => personaDecision[k])
+            .map((k) => `${k}=${personaDecision[k]}`)
+            .join(' ')
+        : '';
+
     // New occurrences must remain distinct. Producers preserve operation IDs across retries.
     const headerKey = request.headers.get('idempotency-key')?.trim();
     if (headerKey && idempotencyKey && headerKey !== idempotencyKey) {
@@ -1236,6 +1279,10 @@ export async function POST(request: NextRequest) {
     if (requestedDepartment) provenanceLines.push(`Requested department group: ${requestedDepartment}`);
     if (routedBy) provenanceLines.push(`Routed by: ${routedBy}`);
     if (persona) provenanceLines.push(`From persona: ${persona}`);
+    // Z17 — "From persona" above is the ROUTING label. This line is the
+    // decision: which voice actually governs the words, under which revision
+    // and digest, and whether it is approved or a visible fallback.
+    if (personaDecisionLine) provenanceLines.push(personaDecisionLine);
     if (externalSessionId) provenanceLines.push(`Session: ${externalSessionId}`);
     // FIX 56 (W4.1) — fold the caller's context_refs into the description as a
     // "Context refs:" provenance line. The dispatch-time ContextPack
