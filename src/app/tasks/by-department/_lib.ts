@@ -69,7 +69,17 @@ export function groupWorkspacesByHeading(workspaces: Workspace[]): {
       home = 'custom';
       emptyGroupIds.push(workspace.id);
     } else if (group) {
-      home = headingIds.has(group) ? group : 'custom';
+      // Z26/B4 — same rule as AgentsSidebar.groupItemsByHeading: a DEPARTMENT
+      // id wins outright; a SPECIALTY kept as the group value (`video`,
+      // `presentations`, `podcast`) resolves through the one shared map to its
+      // logical home instead of falling to Your custom teams. Department ids are
+      // matched first because the resolver's table is keyed by specialty.
+      if (headingIds.has(group)) {
+        home = group;
+      } else {
+        const resolved = departmentOf(group);
+        home = headingIds.has(resolved) ? resolved : 'custom';
+      }
     } else {
       // Older payloads carry no department_group column at all: slug resolver.
       const identity = workspaceIdentity(workspace);
