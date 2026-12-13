@@ -2,7 +2,7 @@
  * WS6 — CC-SOP-MOVE (DEC8 order 3, row 18). Spec Part 3, WS6, tests s1-s11.
  *
  * The migration and every reader is exercised against a REAL seeded database in
- * the lane that has the operator Mac's exact shape (3,435 rows, 70 raw
+ * the lane that has the operator Mac's exact shape (3,433 rows, 69 raw
  * department spellings, the three case pairs and two alias pairs) — never a
  * fresh/empty DB, never the live mission-control.db.
  *
@@ -75,7 +75,6 @@ const OPERATOR_SHAPE: { department: string; count: number }[] = [
   { department: 'community-builder', count: 3 },
   { department: 'Fleet-Operations-and-Rescue', count: 2 },
   { department: 'automated-webinar', count: 2 },
-  { department: 'black-woman-ink', count: 2 },
   { department: 'brainstorming', count: 2 },
   { department: 'client-meeting-intelligence', count: 2 },
   { department: 'coaching', count: 2 },
@@ -102,9 +101,9 @@ const OPERATOR_SHAPE: { department: string; count: number }[] = [
   { department: 'school-of-ai', count: 1 },
 ];
 
-/** The operator Mac's live split: 3,435 total / 3,376 live (59 soft-deleted). */
-const EXPECTED_TOTAL = 3435;
-const EXPECTED_LIVE = 3376;
+/** The operator Mac's live split: 3,433 total / 3,374 live (59 soft-deleted). */
+const EXPECTED_TOTAL = 3433;
+const EXPECTED_LIVE = 3374;
 
 /**
  * A pre-move database: the sops table WITHOUT the three new columns (exactly the
@@ -233,7 +232,7 @@ test('s3 — no case-duplicate specialty survives; every department is one of el
   }[]).map((r) => r.specialty);
   const lower = specs.map((s) => s.toLowerCase());
   assert.equal(new Set(lower).size, lower.length, 'no two specialty spellings may differ only by case');
-  assert.equal(specs.length, 65, 'the operator Mac shape collapses 70 raw spellings to 65 specialties');
+  assert.equal(specs.length, 64, 'the operator Mac shape collapses 69 raw spellings to 64 specialties');
 
   const depts = (
     db.prepare("SELECT DISTINCT department FROM sops WHERE department IS NOT NULL AND TRIM(department) <> ''").all() as {

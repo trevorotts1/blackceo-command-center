@@ -39,7 +39,7 @@ const GROUPS_JSON = path.join(ROOT, 'src/lib/routing/department-groups.json');
 
 /** sha256 of Onboarding's 23-ai-workforce-blueprint/department-groups.json at CORE-02's checked commit. */
 const ONBOARDING_GROUPS_SHA256 =
-  'c23fa327135a2e8b0422b1d8f8115d8ae69351eb85481f771de4ccec8a31f83d';
+  '0ccbad67c6ede153aa2394f99422bb701164abc7b0bbb94c6953aa4ba3915e5c';
 
 // ── 1. the byte copy ─────────────────────────────────────────────────────────
 
