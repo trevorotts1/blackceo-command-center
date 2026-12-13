@@ -1597,9 +1597,13 @@ date -u +%Y-%m-%dT%H:%M:%SZ > "$INSTALL_DIR/.last-update-check" 2>/dev/null || t
 
 # G2 ensure-reasoning (update END): restore reasoning + five levels + real
 # contextWindow on every model entry; fail the update if gaps remain.
+# DATABASE_PATH: hand the child the served DB cc_resolve_live_db already
+# names, so --from-registry reads the registry instead of tripping the C8
+# guard (the script also degrades non-fatally without it — QC defect 1).
 if [ -f "$INSTALL_DIR/scripts/ensure-reasoning.ts" ]; then
   echo "  Ensuring reasoning levels on every model (g-cc-reasoning)..."
-  if ! (cd "$INSTALL_DIR" && npx tsx scripts/ensure-reasoning.ts --from-registry); then
+  ENSURE_DB="$(cc_resolve_live_db)"
+  if ! (cd "$INSTALL_DIR" && [ -n "$ENSURE_DB" ] && export DATABASE_PATH="$ENSURE_DB"; npx tsx scripts/ensure-reasoning.ts --from-registry); then
     echo "  ✗ ensure-reasoning: model entries still missing reasoning fields — reporting FAILED"
     _cc_write_result FAILED "ensure-reasoning gaps remain after update (see log)"
     exit 1

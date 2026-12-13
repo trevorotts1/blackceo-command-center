@@ -1,9 +1,13 @@
 /**
  * ensure-reasoning — reasoning-level guard for OpenClaw model config (G1/G2).
  *
- * Standing rule (Trevor, 2026-12-13): EVERY non-embedding model entry carries
- * reasoning ON, all five thinking levels (low, medium, high, xhigh, max) and
- * its REAL context window. Nothing may strip them again.
+ * Standing rule (Trevor, 2026-12-13): EVERY model entry carries reasoning ON,
+ * all five thinking levels (low, medium, high, xhigh, max), its REAL context
+ * window and maxTokens. Nothing may strip them again. The only exemption is
+ * per-model: known embedding models (id contains "embedding", or an
+ * embeddings API endpoint) — chat models of ANY provider, openai/google
+ * included, are never exempt (G1CC QC 2026-12-13: provider-level skip of
+ * openai/google reported green over stripped gpt-5.6 chat entries).
  *
  * This module is the CC-local half of the shared guard. It only MERGES:
  *   - existing reasoning / compat / contextWindow / maxTokens values win and
@@ -22,8 +26,22 @@
 
 export const REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-/** Providers whose models own a different profile (embeddings / Codex runtime). */
-export const REASONING_SKIP_PROVIDERS = new Set(['google', 'openai']);
+/** Chat models of every provider must carry reasoning (QC fix: no provider skip). */
+export const REASONING_SKIP_PROVIDERS = new Set<string>();
+
+/**
+ * Per-model exemption: ONLY known embedding entries skip the reasoning guard.
+ * Cohort: id contains "embedding" (gemini-embedding-*, text-embedding-3-*,
+ * embedding-001), a name containing "embedding", or an embeddings endpoint.
+ */
+export function isEmbeddingEntry(model: OpenClawModelEntry, provider?: unknown): boolean {
+  const id = (model.id ?? '').toLowerCase();
+  const name = typeof model.name === 'string' ? model.name.toLowerCase() : '';
+  if (id.includes('embedding') || name.includes('embedding')) return true;
+  const hinted = [model.api, model.endpoint, model.type,
+    isRecord(provider) ? (provider as Record<string, unknown>).api : undefined];
+  return hinted.some((v) => typeof v === 'string' && /embeddings?\b/i.test(v));
+}
 
 /** A model entry as stored under models.providers.<p>.models[]. */
 export interface OpenClawModelEntry {
@@ -106,6 +124,7 @@ export function ensureReasoningInConfig(
     for (const rawModel of rawProvider.models as unknown[]) {
       if (!isRecord(rawModel) || typeof rawModel.id !== 'string') continue;
       const model = rawModel as OpenClawModelEntry;
+      if (isEmbeddingEntry(model, rawProvider)) continue;
       const restored: string[] = [];
 
       if (model.reasoning !== true) {
@@ -146,7 +165,9 @@ export function ensureReasoningInConfig(
       if (model.reasoning !== true) missing.push('reasoning');
       const after = (model.compat?.supportedReasoningEfforts ?? []) as string[];
       if (!REASONING_LEVELS.every((l) => after.includes(l))) missing.push('supportedReasoningEfforts');
+      if (!model.compat?.supportsReasoningEffort) missing.push('supportsReasoningEffort');
       if (!model.contextWindow) missing.push('contextWindow');
+      if (!model.maxTokens) missing.push('maxTokens');
       if (missing.length > 0) gaps.push({ provider: providerName, modelId: model.id, missing });
     }
   }
@@ -155,11 +176,41 @@ export function ensureReasoningInConfig(
 }
 
 /**
- * Read-only check: list every model entry missing reasoning, any of the five
- * levels, or a context window. Mirrors the ensure pass without mutating.
+ * Pre-merge gaps of `config` AS STORED (never a post-merge re-read): every
+ * field the ensure pass would have to restore or cannot fill. Identical to
+ * checkReasoningGaps today because the ensure pass restores reasoning/levels
+ * unconditionally — anything it cannot restore (contextWindow/maxTokens with
+ * no metadata) or would change is what the stored file lacks. Verify mode
+ * FAILS on this list: a stored entry missing any of it fails even though the
+ * in-memory merge could paper over reasoning/levels (G1CC QC defect 3).
+ */
+export function preMergeGaps(
+  config: Record<string, unknown>,
+  merge?: EnsureReasoningResult,
+): ReasoningGap[] {
+  const probe = merge ?? ensureReasoningInConfig(config);
+  const byKey = new Map(probe.fixes.map((f) => [`${f.provider}/${f.modelId}`, f.restored]));
+  const gaps = probe.gaps.map((g) => ({
+    ...g,
+    missing: [...new Set([...(byKey.get(`${g.provider}/${g.modelId}`) ?? []), ...g.missing])],
+  }));
+  for (const f of probe.fixes) {
+    const key = `${f.provider}/${f.modelId}`;
+    if (!gaps.some((g) => `${g.provider}/${g.modelId}` === key)) {
+      gaps.push({ provider: f.provider, modelId: f.modelId, missing: [...f.restored] });
+    }
+  }
+  return gaps;
+}
+
+/**
+ * Read-only check of the config AS STORED: entries missing reasoning, any of
+ * the five levels, contextWindow or maxTokens (pre-merge view — see
+ * preMergeGaps). A stripped stored config FAILS here even though the ensure
+ * pass could restore reasoning/levels in memory.
  */
 export function checkReasoningGaps(config: Record<string, unknown>): ReasoningGap[] {
-  return ensureReasoningInConfig(config).gaps;
+  return preMergeGaps(config);
 }
 
 /** Stable one-line-per-fix log lines for provisioning/update output. */

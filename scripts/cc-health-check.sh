@@ -954,8 +954,40 @@ else
   log "WARN: embedding_health.py not found at $EMB_SCRIPT — dual-store health not reported"
 fi
 
+# ── (e) reasoning-level guard verify (G1CC/G3) ───────────────────────────────
+# READ-ONLY verify of the STORED openclaw.json: every chat model entry must
+# carry reasoning ON, all five thinking levels, contextWindow and maxTokens.
+# Absent file = skip (nothing to guard); unparseable = UNKNOWN, never green.
+# A stripped stored config FAILS (exit 1) even when nothing else is wrong —
+# never report a box green with stripped reasoning (ORDER-REASONING-GUARD G3).
+_HC_DIR="${CANONICAL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+_REASONING_PASS="skip"; _REASONING_DETAIL="no openclaw.json found"
+for _cand in "${OPENCLAW_ROOT:+$OPENCLAW_ROOT/openclaw.json}" "$HOME/.openclaw/openclaw.json" "/data/.openclaw/openclaw.json"; do
+  [[ -n "$_cand" && -f "$_cand" ]] || continue
+  if [[ -f "$_HC_DIR/scripts/ensure-reasoning.ts" ]] && command -v npx >/dev/null 2>&1; then
+    _ROUT="$(cd "$_HC_DIR" 2>/dev/null && npx tsx scripts/ensure-reasoning.ts --verify --config "$_cand" 2>&1)"; _RC=$?
+    if [[ "$_RC" -eq 0 ]]; then
+      _REASONING_PASS="pass"; _REASONING_DETAIL="every model carries reasoning + five levels + context + maxTokens"
+    elif [[ "$_RC" -eq 1 ]]; then
+      _REASONING_PASS="fail"; _REASONING_DETAIL="$(printf '%s' "$_ROUT" | grep 'VERIFY GAP' | head -c 400)"
+    else
+      _REASONING_PASS="indeterminate"; _REASONING_DETAIL="ensure-reasoning --verify failed to run (rc=${_RC})"
+    fi
+  else
+    _REASONING_PASS="indeterminate"; _REASONING_DETAIL="ensure-reasoning.ts/npx unavailable"
+  fi
+  break
+done
+case "$_REASONING_PASS" in
+  pass) log "reasoning guard: PASS — ${_REASONING_DETAIL}" ;;
+  fail) log "FAIL: reasoning guard — stored openclaw.json has stripped reasoning (: ${_REASONING_DETAIL})" ;;
+  indeterminate) log "UNKNOWN: reasoning guard could not verify (${_REASONING_DETAIL})" ;;
+  *) log "reasoning guard: skip — ${_REASONING_DETAIL}" ;;
+esac
+
 # ── verdict ───────────────────────────────────────────────────────────────────
 FINAL_PASS=true; EXIT_CODE=0; FINAL_INDET=false
+[[ "$_REASONING_PASS" == "fail" ]] && FINAL_PASS=false && EXIT_CODE=1
 [[ "$PM2_PASS"   == "fail" ]]  && FINAL_PASS=false && EXIT_CODE=1
 [[ "$ASSET_PASS" == "fail" ]]  && FINAL_PASS=false && EXIT_CODE=1
 if [[ "$DEPLOY_GATE" -eq 1 ]]; then
@@ -974,6 +1006,7 @@ fi
 # emitted JSON always carries pm2_topology/outside_in_asset/cf_probe so a
 # ledger consumer never sees a payload that stopped before those stages ran.
 [[ "$DEEP_INDET"  == "true" ]] && FINAL_INDET=true
+[[ "$_REASONING_PASS" == "indeterminate" ]] && FINAL_INDET=true
 [[ "$FINAL_INDET" == "true" && "$EXIT_CODE" -eq 0 ]] && FINAL_PASS=false && EXIT_CODE=3
 printf '%s\n' "$DEEP_BODY" | python3 -s -c "
 import sys,json
@@ -991,8 +1024,9 @@ try:
 except Exception:
     d['cc_port']=None
 d['override_ack_set']=(sys.argv[10]=='true')
+d['reasoning_guard']={'pass':sys.argv[11]=='pass','indeterminate':sys.argv[11]=='indeterminate','detail':sys.argv[12]}
 print(json.dumps(d,indent=2))
-" "$FINAL_PASS" "$PM2_JSON" "$ASSET_PASS" "${ASSET_REF:-none}" "$CF_PASS" "$FINAL_INDET" "$CF_DETAIL" "${EMB_JSON:-null}" "$PORT" "$PORT_OVERRIDE_ACK_SET" 2>/dev/null || \
+" "$FINAL_PASS" "$PM2_JSON" "$ASSET_PASS" "${ASSET_REF:-none}" "$CF_PASS" "$FINAL_INDET" "$CF_DETAIL" "${EMB_JSON:-null}" "$PORT" "$PORT_OVERRIDE_ACK_SET" "$_REASONING_PASS" "$_REASONING_DETAIL" 2>/dev/null || \
   printf '{"pass":%s,"indeterminate":%s,"timestamp":"%s","cc_port":%s,"override_ack_set":%s}\n' "$FINAL_PASS" "$FINAL_INDET" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${PORT:-null}" "$PORT_OVERRIDE_ACK_SET"
 
 exit "$EXIT_CODE"

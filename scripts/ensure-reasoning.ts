@@ -10,16 +10,22 @@
  * --from-registry is given, and otherwise REPORTED as a gap.
  *
  * Runs at the END of CC provisioning (install bootstraps, repair-command-center.sh,
- * update.sh). Exit 0 = every entry carries reasoning + five levels + context;
- * exit 1 = gaps remain (G3 gate: never report green with stripped reasoning).
+ * update.sh). Exit 0 = every entry carries reasoning + five levels + context
+ * + maxTokens; exit 1 = gaps remain (G3 gate: never report green with
+ * stripped reasoning).
+ *
+ * Registry metadata is advisory only (QC fix 1): --from-registry failures
+ * (C8 DATABASE_PATH guard, missing table/bindings) degrade to an empty map
+ * with a WARN and never fail the step — gaps are reported honestly instead.
  *
  * Usage:
- *   npx tsx scripts/ensure-reasoning.ts [--config <path>] [--meta <path>] [--from-registry] [--check]
+ *   npx tsx scripts/ensure-reasoning.ts [--config <path>] [--meta <path>] [--from-registry] [--check|--verify]
  *     --config        openclaw.json to fix in place (default: OPENCLAW_ROOT/openclaw.json,
  *                     else ~/.openclaw/openclaw.json, else /data/.openclaw/openclaw.json)
  *     --meta          JSON map "provider/modelId" -> {contextWindow, maxTokens}
- *     --from-registry fill contextWindow/maxTokens from the CC model_registry DB
- *     --check         read-only: report gaps, write nothing, exit 1 on any gap
+ *     --from-registry fill contextWindow/maxTokens from the CC model_registry DB (non-fatal)
+ *     --check|--verify read-only: report PRE-MERGE gaps of the stored file,
+ *                     write nothing, exit 1 on any gap (G3 gate)
  */
 import fs from 'fs';
 import os from 'os';
@@ -27,6 +33,7 @@ import path from 'path';
 import {
   ensureReasoningInConfig,
   formatReasoningFixes,
+  preMergeGaps,
   type ProviderMetaMap,
 } from '../src/lib/openclaw/ensure-reasoning';
 
@@ -35,7 +42,7 @@ const opt = (name: string): string | undefined => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] ? args[i + 1] : undefined;
 };
-const CHECK = args.includes('--check');
+const CHECK = args.includes('--check') || args.includes('--verify');
 
 function defaultConfigPath(): string {
   if (process.env.OPENCLAW_ROOT) return path.join(process.env.OPENCLAW_ROOT, 'openclaw.json');
@@ -50,14 +57,22 @@ function loadMeta(): ProviderMetaMap {
     return JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ProviderMetaMap;
   }
   if (args.includes('--from-registry')) {
-    // ponytail: lazy require so --check on a bare box never needs better-sqlite3.
-    const { getDb } = require('../src/lib/db') as typeof import('../src/lib/db');
-    const rows = getDb()
-      .prepare('SELECT model_id, context_window FROM model_registry WHERE context_window IS NOT NULL')
-      .all() as { model_id: string; context_window: number }[];
-    const map: ProviderMetaMap = {};
-    for (const r of rows) map[r.model_id] = { contextWindow: r.context_window };
-    return map;
+    // Metadata only fills holes — NEVER fatal (QC defect 1: the C8
+    // DATABASE_PATH guard threw here and RED-ed every update.sh/repair run
+    // that did not export DATABASE_PATH, perfect config or not).
+    try {
+      // ponytail: lazy require so --check on a bare box never needs better-sqlite3.
+      const { getDb } = require('../src/lib/db') as typeof import('../src/lib/db');
+      const rows = getDb()
+        .prepare('SELECT model_id, context_window FROM model_registry WHERE context_window IS NOT NULL')
+        .all() as { model_id: string; context_window: number }[];
+      const map: ProviderMetaMap = {};
+      for (const r of rows) map[r.model_id] = { contextWindow: r.contextWindow };
+      return map;
+    } catch (err) {
+      console.error(`[ensure-reasoning] WARN: model_registry unavailable (${String(err).split('\n')[0]}) — continuing without registry metadata; gaps below are reported as-is`);
+      return {};
+    }
   }
   return {};
 }
@@ -91,8 +106,16 @@ function main(): void {
     console.log(`[ensure-reasoning] wrote ${configPath}`);
   }
 
-  // Re-check the written (or, with --check, the would-be) config from scratch.
-  const finalGaps = CHECK ? result.gaps : ensureReasoningInConfig(result.config).gaps;
+  // Verify/check FAIL on the gaps of the file AS STORED (pre-merge): a
+  // stripped stored config fails even though the in-memory merge above could
+  // restore reasoning/levels (QC defect 3). A fixing run re-checks the
+  // written config from scratch, so a still-stripped result fails too.
+  const finalGaps = CHECK ? preMergeGaps(parsed, result) : ensureReasoningInConfig(result.config).gaps;
+  if (CHECK && finalGaps.length > 0) {
+    for (const g of finalGaps) {
+      console.error(`[ensure-reasoning] VERIFY GAP ${g.provider}/${g.modelId}: stored entry missing ${g.missing.join(', ')}`);
+    }
+  }
   process.exit(finalGaps.length > 0 ? 1 : 0);
 }
 

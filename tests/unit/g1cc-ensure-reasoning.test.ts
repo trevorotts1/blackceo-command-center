@@ -4,12 +4,19 @@
  *  - full fixture keeps byte-identical fields (no churn)
  *  - unknown fields survive; existing contextWindow/maxTokens never overwritten
  *  - no invented 128000: missing context with no metadata stays a reported gap
+ *  - QC fixes: openai/google CHAT models are guarded (only per-model embedding
+ *    ids skip); gaps include maxTokens; checkReasoningGaps is PRE-MERGE, so a
+ *    stripped stored config fails verify even though the merge could restore it
  *
  * Run: node --import tsx --test tests/unit/g1cc-ensure-reasoning.test.ts
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureReasoningInConfig, checkReasoningGaps, REASONING_LEVELS } from '../../src/lib/openclaw/ensure-reasoning';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ensureReasoningInConfig, checkReasoningGaps, preMergeGaps, REASONING_LEVELS } from '../../src/lib/openclaw/ensure-reasoning';
 
 const LEVELS = [...REASONING_LEVELS];
 
@@ -62,6 +69,55 @@ test('restores a stripped entry: reasoning on, five levels, real context from me
   assert.deepEqual(gaps, []);
 });
 
+test('QC: openai/google CHAT models are guarded; only embedding ids skip', () => {
+  const cfg = {
+    models: {
+      providers: {
+        openai: { models: [{ id: 'gpt-5.6-sol' }, { id: 'text-embedding-3-small' }] },
+        google: { models: [{ id: 'gemini-2.5-flash' }, { id: 'gemini-embedding-001' }] },
+      },
+    },
+  };
+  const { config, fixes, gaps } = ensureReasoningInConfig(cfg, {
+    'openai/gpt-5.6-sol': { contextWindow: 400000, maxTokens: 128000 },
+    'google/gemini-2.5-flash': { contextWindow: 1048576, maxTokens: 65536 },
+  });
+  const providers = providersOf(config);
+  for (const [p, id] of [['openai', 'gpt-5.6-sol'], ['google', 'gemini-2.5-flash']] as const) {
+    const m = providers[p].models.find((x: any) => x.id === id);
+    assert.equal(m.reasoning, true, `${p}/${id} reasoning`);
+    assert.deepEqual(m.compat.supportedReasoningEfforts, LEVELS);
+    assert.equal(m.compat.supportsReasoningEffort, true);
+  }
+  assert.deepEqual(gaps.filter((g) => g.provider === 'openai' || g.provider === 'google'), []);
+  // embedding entries untouched: no reasoning written, no fix, no gap
+  assert.equal(providers.openai.models[1].reasoning, undefined);
+  assert.equal(providers.google.models[1].reasoning, undefined);
+  assert.equal(fixes.some((f) => f.modelId.includes('embedding')), false);
+  // stripped openai chat WITHOUT metadata is reported, never silently green
+  const bare = ensureReasoningInConfig({ models: { providers: { openai: { models: [{ id: 'gpt-5.6-sol' }] } } } });
+  assert.ok(bare.gaps.some((g) => g.provider === 'openai' && g.missing.includes('contextWindow') && g.missing.includes('maxTokens')));
+});
+
+test('QC: gaps include maxTokens (order G1 names it)', () => {
+  const cfg = fullConfig();
+  delete (cfg.models as any).providers.deepseek.models[0].maxTokens;
+  const { config, gaps } = ensureReasoningInConfig(cfg);
+  assert.equal(providersOf(config).deepseek.models[0].maxTokens, undefined);
+  assert.ok(gaps.some((g) => g.missing.includes('maxTokens')));
+});
+
+test('QC: checkReasoningGaps is PRE-MERGE — stripped stored config fails, full config passes', () => {
+  const stripped = checkReasoningGaps(strippedConfig());
+  const ds = stripped.find((g) => g.provider === 'deepseek');
+  assert.ok(ds && ds.missing.includes('reasoning') && ds.missing.includes('supportedReasoningEfforts')
+    && ds.missing.includes('contextWindow') && ds.missing.includes('maxTokens'), JSON.stringify(stripped));
+  assert.deepEqual(checkReasoningGaps(fullConfig()), []);
+  // same list the CLI --verify reports on the stored file
+  assert.deepEqual(preMergeGaps(strippedConfig()).map((g) => `${g.provider}/${g.modelId}`).sort(),
+    stripped.map((g) => `${g.provider}/${g.modelId}`).sort());
+});
+
 test('leaves a full fixture byte-identical in its fields (changed=false)', () => {
   const full = fullConfig();
   const before = JSON.stringify(full);
@@ -100,6 +156,37 @@ test('does not mutate its input and checkReasoningGaps matches', () => {
   assert.ok(checkReasoningGaps(input).length > 0);
   ensureReasoningInConfig(input, { 'deepseek/deepseek-flash': { contextWindow: 1048576 } });
   assert.equal(JSON.stringify(input), snapshot);
+});
+
+test('CLI: --from-registry without DATABASE_PATH never throws (perfect config exits 0)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g1cc-cli-'));
+  const cfgPath = path.join(dir, 'openclaw.json');
+  fs.writeFileSync(cfgPath, JSON.stringify(fullConfig()));
+  const env = { ...process.env };
+  delete env.DATABASE_PATH;
+  const r = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/ensure-reasoning.ts', '--from-registry', '--config', cfgPath],
+    { cwd: path.resolve(__dirname, '../..'), env, encoding: 'utf8' });
+  assert.equal(r.status, 0, `stdout=${r.stdout}\nstderr=${r.stderr}`);
+  assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).models.providers.deepseek.models[0].reasoning, true);
+});
+
+test('CLI: --verify/--check exit 1 on a stripped fixture, 0 on a full one (file untouched)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g1cc-cli-'));
+  const strippedPath = path.join(dir, 'stripped.json');
+  const fullPath = path.join(dir, 'full.json');
+  fs.writeFileSync(strippedPath, JSON.stringify(strippedConfig()));
+  fs.writeFileSync(fullPath, JSON.stringify(fullConfig()));
+  const cwd = path.resolve(__dirname, '../..');
+  for (const flag of ['--verify', '--check']) {
+    const bad = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/ensure-reasoning.ts', flag, '--config', strippedPath],
+      { cwd, encoding: 'utf8' });
+    assert.equal(bad.status, 1, `${flag} stripped: stdout=${bad.stdout}\nstderr=${bad.stderr}`);
+    assert.match(bad.stderr, /VERIFY GAP deepseek\/deepseek-flash/);
+    const good = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/ensure-reasoning.ts', flag, '--config', fullPath],
+      { cwd, encoding: 'utf8' });
+    assert.equal(good.status, 0, `${flag} full: stdout=${good.stdout}\nstderr=${good.stderr}`);
+  }
+  assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(strippedPath, 'utf8'))), JSON.stringify(strippedConfig()));
 });
 
 test('preserves extra levels while completing the five', () => {

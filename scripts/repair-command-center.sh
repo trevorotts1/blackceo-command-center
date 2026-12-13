@@ -422,9 +422,17 @@ fi
 # ── G2 ensure-reasoning (provisioning END) ───────────────────────────────────
 # Merge reasoning ON + five thinking levels + real contextWindow into every
 # model entry in openclaw.json; never drops fields, never invents 128000.
+# --config: the SAME openclaw.json resolved above (VPS /data/.openclaw first),
+# never the script default ~/.openclaw — on a VPS box the default would check
+# the wrong file and could green a stripped /data config. DATABASE_PATH: pass
+# the CC repo's own db file when unset so --from-registry reads the registry
+# instead of tripping the C8 guard (which is also non-fatal inside the script).
 if [[ -f "$REPO_ROOT/scripts/ensure-reasoning.ts" ]]; then
   log "Running ensure-reasoning (reasoning-level guard)..."
-  ENSURE_OUT="$(npx tsx "$REPO_ROOT/scripts/ensure-reasoning.ts" --from-registry 2>&1)"; ENSURE_EXIT=$?
+  ENSURE_ARGS=(--from-registry)
+  [[ -n "$OPENCLAW_JSON" ]] && ENSURE_ARGS+=(--config "$OPENCLAW_JSON")
+  [[ -z "${DATABASE_PATH:-}" && -f "$REPO_ROOT/mission-control.db" ]] && export DATABASE_PATH="$REPO_ROOT/mission-control.db"
+  ENSURE_OUT="$(npx tsx "$REPO_ROOT/scripts/ensure-reasoning.ts" "${ENSURE_ARGS[@]}" 2>&1)"; ENSURE_EXIT=$?
   echo "$ENSURE_OUT" | while IFS= read -r line; do log "  [ensure-reasoning] $line"; done
   if [[ "$ENSURE_EXIT" -eq 0 ]]; then
     ok "ensure-reasoning: every model carries reasoning + five levels + context"
