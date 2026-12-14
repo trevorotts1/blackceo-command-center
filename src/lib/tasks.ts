@@ -421,6 +421,32 @@ export function deriveDepartmentDefaultPersona(
  * match" path (department-default fallback, producer-pin) so the
  * persona_fallback-column-presence branch is expressed exactly once.
  */
+/**
+ * Z17 (B4) — would a FALLBACK pin overwrite a chosen voice?
+ *
+ * A restart or an exhausted selector re-pin is a FALLBACK. If the card already
+ * carries a NON-fallback pin — an owner override (applyPersonaOperatorLock), a
+ * producer-verified bundle (pinProducerPersonaBundle), or an earlier selector
+ * match — that pin IS the decision, and a sticky department/house voice must
+ * not silently replace it. Returns true when the fallback must be refused.
+ *
+ * Checked BEFORE any mirror write so a refused fallback writes no pin, no
+ * `persona_fallback` event and no `persona_fallback=1` flag: a visible
+ * "fallback pinned" record that did not happen would be worse than silence.
+ * A non-fallback write (fresh selection / producer pin) is never gated.
+ */
+function fallbackWouldOverwriteChosenVoice(taskId: string): boolean {
+  try {
+    const current = queryOne<{ persona_id: string | null; persona_fallback: number | null }>(
+      'SELECT persona_id, persona_fallback FROM tasks WHERE id = ?',
+      [taskId],
+    );
+    return !!current?.persona_id && !current.persona_fallback;
+  } catch {
+    return false; // pre-migration / unknown: preserve the old behaviour
+  }
+}
+
 function writeLegacyPersonaMirror(
   taskId: string,
   persona: { persona_id: string; persona_name: string; persona_mode: string },
@@ -428,6 +454,7 @@ function writeLegacyPersonaMirror(
 ): void {
   const now = new Date().toISOString();
   if (tasksHasPersonaFallbackColumn()) {
+    if (fallback && fallbackWouldOverwriteChosenVoice(taskId)) return;
     run(
       `UPDATE tasks
           SET persona_id = ?, persona_name = ?, persona_mode = ?,
@@ -455,6 +482,18 @@ function writeLegacyPersonaMirror(
  */
 function pinDepartmentDefaultPersona(taskId: string, fb: DepartmentDefaultPersona): void {
   const now = new Date().toISOString();
+
+  // Z17 (B4) — a fallback must never overwrite a chosen voice (owner override,
+  // producer-verified bundle, earlier selector match). Refuse BEFORE the audit
+  // event so no record claims a pin that did not happen. Callers treat the
+  // returned id as informational; the task keeps its existing, better pin.
+  if (fallbackWouldOverwriteChosenVoice(taskId)) {
+    console.warn(
+      `[pinDepartmentDefaultPersona] task ${taskId} already carries a chosen persona — ` +
+      `fallback "${fb.persona_id}" refused (a sticky house voice never overwrites an owner override).`,
+    );
+    return;
+  }
 
   writeLegacyPersonaMirror(taskId, fb, { fallback: true });
 
@@ -746,6 +785,11 @@ function pinCompanyUnresolvedFallback(
   };
   try {
     return commitPersonaMutation(snapshot, () => {
+      // Z17: a refused fallback must report the KEPT chosen voice, never the fallback id.
+      if (fallbackWouldOverwriteChosenVoice(taskId)) {
+        pinDepartmentDefaultPersona(taskId, fb);
+        return queryOne<{ persona_id: string | null }>('SELECT persona_id FROM tasks WHERE id = ?', [taskId])?.persona_id ?? null;
+      }
       pinDepartmentDefaultPersona(taskId, fb);
       return fb.persona_id;
     });
@@ -929,6 +973,20 @@ export async function resolvePersonaAndPin(
   try {
     return commitPersonaMutation(snapshot, () => {
     const fallback = deriveDepartmentDefaultPersona(departmentForSelector, taskId);
+    // Z17 (B4) — a task that already carries a chosen voice keeps it: the
+    // fallback is refused (see pinDepartmentDefaultPersona) and the CHOSEN id
+    // is what this call reports, so no caller reads "fallback" for a card that
+    // was left on its owner override.
+    if (fallbackWouldOverwriteChosenVoice(taskId)) {
+      const kept = queryOne<{ persona_id: string | null }>(
+        'SELECT persona_id FROM tasks WHERE id = ?', [taskId],
+      );
+      console.warn(
+        `[resolvePersonaAndPin] exhausted ${PERSONA_PIN_MAX_ATTEMPTS} attempts for task ${taskId} — ` +
+        `existing chosen persona "${kept?.persona_id ?? ''}" preserved (fallback refused).`,
+      );
+      return kept?.persona_id ?? null;
+    }
     pinDepartmentDefaultPersona(taskId, fallback);
     console.warn(
       `[resolvePersonaAndPin] exhausted ${PERSONA_PIN_MAX_ATTEMPTS} attempts for task ${taskId} — ` +
@@ -1662,6 +1720,13 @@ export function ensurePersonaForDispatch(
   // Naked at dispatch — heal deterministically (no stall). pinDepartmentDefaultPersona
   // writes the persona_fallback audit event + re-broadcasts the row.
   const fb = deriveDepartmentDefaultPersona(departmentForSelector, taskId);
+  // Z17: the re-check above already returned any pinned persona, so a refusal
+  // here is only a race; still report the kept row, never the fallback.
+  if (fallbackWouldOverwriteChosenVoice(taskId)) {
+    const kept = queryOne<{ persona_id: string; persona_name: string | null; persona_mode: string | null }>(
+      'SELECT persona_id, persona_name, persona_mode FROM tasks WHERE id = ?', [taskId])!;
+    return { persona_id: kept.persona_id, persona_name: kept.persona_name || humanizeSlug(kept.persona_id), persona_mode: kept.persona_mode || 'leadership', healed: false };
+  }
   try {
     pinDepartmentDefaultPersona(taskId, fb);
     console.warn(
@@ -1833,6 +1898,11 @@ export function checkPersonaDispatchReady(taskId: string): { ready: boolean; rea
     const bundle=JSON.parse(row.bundle_json) as PersonaBundle & {decision_context?:{input_revision?:number}};
     if(task.persona_contract_version && bundle.decision_context?.input_revision!==(task as Task & {persona_input_revision?:number}).persona_input_revision) return {ready:false,reason:'persona_input_changed'};
     if((bundle.rationale as {refresh_pending?:boolean}|undefined)?.refresh_pending) return {ready:false,reason:'persona_refresh_pending'};
+    // Z17 (B4) — a changed audience makes the DEPENDENT wording stale until
+    // the voice is rebuilt. The re-score clears refresh_pending but the stale
+    // marker is what names WHY the old copy cannot complete; a stale decision
+    // can never mark final completion.
+    if((bundle.rationale as {audience_stale_reason?:string}|undefined)?.audience_stale_reason==='audience_changed') return {ready:false,reason:'persona_audience_changed'};
     for(const scope of queryAll<{bundle_json:string}>('SELECT bundle_json FROM task_persona_bundle_scope WHERE task_id=?',[taskId])) {
       const context=JSON.parse(scope.bundle_json).decision_context;
       if(context?.input_revision!==(task as Task & {persona_input_revision?:number}).persona_input_revision || context?.root_bundle_sha!==personaBundleHash(bundle))return {ready:false,reason:'persona_scope_revision_changed'};
@@ -2392,14 +2462,50 @@ export function confirmTaskAudience(
     const row=queryOne<{bundle_json:string}>('SELECT bundle_json FROM task_persona_bundle WHERE task_id=?',[taskId]);
     if(!row) throw new Error('persona_bundle_missing');
     const bundle=JSON.parse(row.bundle_json) as PersonaBundle;
+    // Z17 (B4) — capture the PRIOR audience BEFORE the mutation below
+    // overwrites it; `audience_changed_from` must name what the client's copy
+    // was actually written for, not the value that replaced it.
+    const priorAudienceLabel=bundle.resolved_audience?.label ?? null;
     const label=opts.audienceLabel ?? bundle.resolved_audience?.label ?? null;
     bundle.resolved_audience={...(bundle.resolved_audience ?? {confidence:1,candidates:[]}),id:opts.audienceId ?? bundle.resolved_audience?.id ?? null,
       label,source,candidates:label?[label]:[]};
     // Confirmation is preserved, but writing waits until the new voice decision
     // is rebuilt. Never release an old audience's blend during the async await.
-    const pending={...bundle,confirm_required:true,rationale:{...(bundle.rationale ?? {}),refresh_pending:true}};
+    // Z17 (B4) — an audience CHANGE invalidates the DEPENDENT client wording
+    // and its approvals, and nothing else. The stale markers ride in the SAME
+    // rationale object that is about to be persisted (one write, one bundle —
+    // no second persist that could drop refresh_pending/confirm_state):
+    //   * dependent wording: `audience_stale_reason` makes every downstream
+    //     gate (checkPersonaDispatchReady / conformance / scope refresh) fail
+    //     closed on the OLD wording until the re-score lands. Nothing is
+    //     deleted and no delivered byte is rewritten — the client's copy stays
+    //     recoverable, it just stops being treated as approved.
+    //   * the executor (assigned_agent_id, route lane) is PRESERVED: a
+    //     different reader does not mean a different worker. Only a separate
+    //     reassignment may change it.
+    const stale = opts.changed
+      ? {
+          audience_changed_at: new Date().toISOString(),
+          audience_changed_from: priorAudienceLabel,
+          audience_stale_reason: 'audience_changed',
+        }
+      : {};
+    const pending={...bundle,confirm_required:true,rationale:{...(bundle.rationale ?? {}),refresh_pending:true,...stale}};
     persistPersonaBundle(taskId,pending);
     run("UPDATE task_persona_bundle SET confirm_state='pending',created_at=? WHERE task_id=?",[new Date().toISOString(),taskId]);
+    if (opts.changed) {
+      try {
+        run(
+          `INSERT INTO events (id, type, task_id, message, created_at) VALUES (?,?,?,?,?)`,
+          [uuidv4(), 'persona_audience_changed', taskId,
+           `[PERSONA-AUDIENCE-CHANGE] audience -> "${label ?? 'unresolved'}" (${source}); ` +
+           'dependent client wording and its approvals are stale and must be re-confirmed; ' +
+           'executor preserved.', new Date().toISOString()],
+        );
+      } catch (err) {
+        console.warn(`[audience] changed event non-fatal for task ${taskId}:`, (err as Error).message);
+      }
+    }
     run("UPDATE tasks SET audience_source=?,audience_label=COALESCE(?,audience_label) WHERE id=?",[source,label,taskId]);
     run('INSERT INTO events(id,type,task_id,message,created_at) VALUES(?,?,?,?,?)',
       [uuidv4(),'audience_confirmed',taskId,'Audience confirmed; refreshing the persona decision before dispatch.',new Date().toISOString()]);
@@ -2481,7 +2587,17 @@ export async function rescoreAudienceBlend(
     }
     const refreshedBundle=persona.bundle;
     return commitPersonaMutation(snapshot,()=>{
-    refreshedBundle.rationale={...(refreshedBundle.rationale ?? {}),refresh_pending:false};
+    // Z17 (B4) — the rebuild is what CLEARS the audience-change stale markers
+    // (the new bundle was resolved for the confirmed audience, so the old
+    // wording's staleness no longer applies). Explicit undefined values are
+    // dropped by JSON.stringify, so the leftover keys do not survive.
+    refreshedBundle.rationale={
+      ...(refreshedBundle.rationale ?? {}),
+      refresh_pending:false,
+      audience_stale_reason: undefined,
+      audience_changed_at: undefined,
+      audience_changed_from: undefined,
+    };
     persistPersonaBundle(taskId, refreshedBundle);
     // persistPersonaBundle derives confirm_state from THIS bundle's own
     // `confirm_required` (correct for a fresh/creation-time bundle land) — and

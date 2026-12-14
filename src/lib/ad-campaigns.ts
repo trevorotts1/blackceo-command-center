@@ -103,6 +103,13 @@ export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
  * persona_fallback=1 for audit. The company-config tier needs a task-row
  * company context this direct-insert path has no row for yet, so it is
  * skipped here; migration 190 backfills on the same tiers.
+ *
+ * Z17 (B4) — the pin now also STATES ITSELF on the card as a provenance line:
+ * `state=fallback` (or `state=approved` when the run carried a producer
+ * decision), with the source, executor and digest. `persona_id` alone reads
+ * like a chosen voice; the owner could not tell a sticky department default
+ * from an approved one. The line is additive — the persona columns and every
+ * existing reader are unchanged.
  */
 /**
  * Z08 D6 — more than one real company on this box. An empty persona catalog is
@@ -151,7 +158,12 @@ function companyPersonaIds(companyId: string): string[] {
   return ids;
 }
 
-function pinAdCardPersona(taskId: string, department: string, companyId: string): void {
+function pinAdCardPersona(
+  taskId: string,
+  department: string,
+  companyId: string,
+  decision?: { decision_id?: string; source?: string; executor?: string; digest?: string; voice?: string } | null,
+): void {
   try {
     const dept = canonicalDeptSlug(department || '') || 'general-task';
     // Z08 (B2) — `persona_assignment` has no company column, so the persona of
@@ -197,6 +209,19 @@ function pinAdCardPersona(taskId: string, department: string, companyId: string)
         taskId,
       ],
     );
+    // Z17 (B4) — state the decision ON the card. A producer decision that
+    // reached this run is named (approved/degraded per the bundle); with none,
+    // the card says so explicitly instead of letting the persona columns imply
+    // an approved voice.
+    const state = decision?.voice && decision?.digest ? 'approved' : 'degraded';
+    const line =
+      `Persona decision: ${decision?.decision_id || 'unrecorded'} state=${state} ` +
+      `source=${decision?.source || 'fallback'} voice=${decision?.voice || personaId} ` +
+      `executor=${decision?.executor || 'unrecorded'} digest=${(decision?.digest || 'none').slice(0, 16)}`;
+    run(
+      `UPDATE tasks SET description = COALESCE(description, '') || ? WHERE id = ?`,
+      [`\n\n${line}`, taskId],
+    );
   } catch (err) {
     // Never fail card creation on the persona pin: the card is the work.
     console.warn('[ad-campaigns] persona pin skipped for card', taskId, (err as Error).message);
@@ -241,6 +266,19 @@ export interface CreateAdCampaignInput {
    * is refused, never silently overridden.
    */
   company_id?: string | null;
+  /**
+   * Z17 — the run's persona DECISION (decision id, source, executor, voice,
+   * digest) when the producer resolved one. Additive/optional: absent keeps
+   * the exact pre-Z17 card text apart from the explicit `state=fallback` line
+   * that now states the department-default pin.
+   */
+  persona_decision?: {
+    decision_id?: string;
+    source?: string;
+    executor?: string;
+    voice?: string;
+    digest?: string;
+  } | null;
 }
 
 export interface MoveAdStageInput {
@@ -954,7 +992,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
 
       // DEC8 D7: the pin runs inside the same transaction, BEFORE the row is
       // read for broadcast, so the SSE payload already carries the persona.
-      pinAdCardPersona(card.id, department, companyId);
+      pinAdCardPersona(card.id, department, companyId, input.persona_decision ?? null);
       const taskRow = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [card.id]);
       if (taskRow) insertedTasks.push(taskRow);
     }
