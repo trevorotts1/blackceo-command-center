@@ -20,6 +20,10 @@
  *   a7  (QC D1/D2) a bare General request previews the catch-all worker the
  *       row carries, and a held multi-job message holds every card;
  *   a8  (QC D3) a dry change-request writes no owner_message activity.
+ *   a7c (QC D1b) a bare General card carries the [catch-all] routing_reason the
+ *       dispatcher requires to authorize its executor.
+ *   a7d (QC D2b) a two-job bare message lands both rows in the preview workspace.
+ *   a8b (QC D3b) a dry change-request against an assigned card reports its executor.
  */
 import './_isolated-db';
 import test from 'node:test';
@@ -281,6 +285,36 @@ test('a7b: a held specialist on a two-job message holds both cards unassigned', 
   }
 });
 
+// ── a7c — the bare-General row carries its [catch-all] reason (QC D1b) ─────
+test('a7c: a bare General card is stamped with the catch-all routing_reason', async () => {
+  const res = await ingest({ title: 'please take care of the odd errand z12-a7c', idempotency_key: randomUUID() }, '');
+  assert.equal(res.status, 201);
+  const body = (await res.json()) as { task_id?: string };
+  const row = taskRow(body.task_id!);
+  assert.match(row!.routing_reason ?? '', /^\[catch-all\]/, 'card must carry the reason GUARD 2 reads to authorize a master executor');
+});
+
+// ── a7d — split rows land in the preview workspace (QC D2b) ────────────────
+test('a7d: a two-job bare message lands both rows in the preview workspace', async () => {
+  const payload = { message: 'Reorder printer toner for the office and schedule the carpet cleaning for Monday.' };
+  const dry = await ingest({ ...payload }, '?dry=1');
+  assert.equal(dry.status, 200);
+  const dryBody = (await dry.json()) as PreviewBody;
+  assert.ok(dryBody.agent_id, 'preview names the catch-all worker');
+
+  const res = await ingest({ ...payload, idempotency_key: randomUUID() }, '');
+  assert.equal(res.status, 201);
+  const body = (await res.json()) as { task_ids?: string[]; workspace_id?: string };
+  assert.ok(body.task_ids && body.task_ids.length >= 2, 'two jobs, two cards');
+  assert.equal(body.workspace_id, dryBody.workspace_id, '201 workspace == preview workspace');
+  for (const id of body.task_ids!) {
+    const row = taskRow(id);
+    assert.equal(row!.workspace_id, dryBody.workspace_id, 'row workspace == preview workspace');
+    assert.equal(row!.assigned_agent_id, dryBody.agent_id, 'row executor == preview executor');
+    assert.match(row!.routing_reason ?? '', /^\[catch-all\]/, 'split row carries the catch-all reason too');
+  }
+});
+
 // ── a8 — a dry change-request writes no activity row (QC D3) ───────────────
 test('a8: a dry change-request preview writes no owner_message activity', async () => {
   // Seed a card the change request can name.
@@ -296,4 +330,22 @@ test('a8: a dry change-request preview writes no owner_message activity', async 
   assert.equal(dryBody.dry_run, true, 'preview-shaped body, not the commit body');
   const after = db.queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM task_activities')!.n;
   assert.equal(after, before, 'dry change-request wrote an activity row');
+});
+
+// ── a8b — the change-request preview reports the card's executor (QC D3b) ───
+test('a8b: a dry change-request against an assigned card reports its executor', async () => {
+  const seeded = await ingest({ title: 'Webinar date z12-a8b', department_slug: 'sales-partnerships', idempotency_key: randomUUID() }, '');
+  assert.equal(seeded.status, 201);
+  const seededBody = (await seeded.json()) as { task_id?: string };
+  const seededRow = taskRow(seededBody.task_id!);
+  assert.ok(seededRow!.assigned_agent_id, 'seeded card is assigned');
+
+  const dry = await ingest(
+    { message: 'Can you change the webinar date z12-a8b to the 15th? I think that works better.' },
+    '?dry=1',
+  );
+  assert.equal(dry.status, 200);
+  const dryBody = (await dry.json()) as PreviewBody;
+  assert.equal(dryBody.task_id ?? (dryBody as { task_id?: string }).task_id, seededBody.task_id, 'preview names the seeded card');
+  assert.equal(dryBody.agent_id, seededRow!.assigned_agent_id, 'preview reports the card real executor, not null');
 });

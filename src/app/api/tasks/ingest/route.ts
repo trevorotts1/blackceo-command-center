@@ -547,8 +547,8 @@ export async function POST(request: NextRequest) {
         const wanted = new Set(
           ref.split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)),
         );
-        const candidates = queryAll<{ id: string; title: string; updated_at: string | null }>(
-          `SELECT t.id, t.title, t.updated_at
+        const candidates = queryAll<{ id: string; title: string; updated_at: string | null; assigned_agent_id: string | null }>(
+          `SELECT t.id, t.title, t.updated_at, t.assigned_agent_id
              FROM tasks t
              WHERE t.archived_at IS NULL
                AND (EXISTS (SELECT 1 FROM workspaces w WHERE w.id = t.workspace_id AND w.company_id = ?)
@@ -567,7 +567,7 @@ export async function POST(request: NextRequest) {
           // Newest first — same-title double cards are ONE job carded twice
           // (JEV-702): the live card is the one acted on.
           matches.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')));
-          const target = matches[0] as (typeof matches)[number] & { assigned_agent_id?: string | null };
+          const target = matches[0];
           // The SAME record the canonical owner-note path writes
           // (POST /api/tasks/[id]/messages): an owner_message activity with the
           // owner's exact words. No state change beyond that note.
@@ -1092,6 +1092,8 @@ export async function POST(request: NextRequest) {
     // fallback worker/workspace and its [catch-all] execution authorization.
     // Z12 — the agent the auto-route pick resolved (preview reads the same decision).
     let autoRoutedAgentId: string | null = null;
+    // Z12 (D1b) — the router reason for an auto-routed agent, stamped on the row so pre-assigning the agent here does not skip createTaskCore's routing_reason write.
+    let autoRoutedReason: string | null = null;
 
     // ── WS11 (CC-ROUTE) — a department request lands on the department's HEAD ──
     // A task addressed to the department (not to one of its specialties) has no
@@ -1210,6 +1212,7 @@ export async function POST(request: NextRequest) {
           resolvedDepartment = routing.method === 'general' || routing.method === 'escalation'
             ? undefined : routing.department;
           autoRoutedAgentId = routing.agentId;
+          autoRoutedReason = routing.reason;
           console.log(
             `[INGEST] Auto-routed "${title}" → department "${routing.department}" (${routing.reason})`,
           );
@@ -1275,6 +1278,8 @@ export async function POST(request: NextRequest) {
       let resolvedDepartmentOut = resolvedDepartment;
       let captureFallbackOut = captureFallback;
       let reason: string = hold ?? resolvedBy;
+      // Z12 (D1b) — only a router-produced reason may be stamped on the row; `resolvedBy` tokens (department_slug:…, auto-route:…) are not routing reasons and left routing_reason null on the base path too.
+      let stampReason: string | null = autoRoutedReason;
       if (!hold && !agentId) {
         try {
           const { routeTaskDecision } = await import('@/lib/routing/department-router');
@@ -1298,6 +1303,7 @@ export async function POST(request: NextRequest) {
             captureFallbackOut = false;
             routedBy = decision.routing.method ?? null;
             reason = decision.routing.reason;
+            stampReason = decision.routing.reason;
             resolvedByOut = `auto-route:${decision.routing.department}`;
           }
         } catch (err) {
@@ -1331,6 +1337,7 @@ export async function POST(request: NextRequest) {
           requester_session_key: requesterSessionKey ?? null,
         },
         _agentId: agentId,
+        _routingReason: stampReason,
         _workspaceId: workspaceIdOut,
         _resolvedDepartment: resolvedDepartmentOut,
         _captureFallback: captureFallbackOut,
@@ -1338,7 +1345,7 @@ export async function POST(request: NextRequest) {
     })();
 
     if (dryRun) {
-      const { _agentId, _workspaceId, _resolvedDepartment, _captureFallback, ...preview } = routingDecision;
+      const { _agentId, _routingReason, _workspaceId, _resolvedDepartment, _captureFallback, ...preview } = routingDecision;
       return NextResponse.json({ ok: true, dry_run: true, ...preview }, { status: 200 });
     }
 
@@ -1403,9 +1410,10 @@ export async function POST(request: NextRequest) {
               // stamps dispatch_hold=1 instead of re-routing the held cards.
               assigned_agent_id: routingHoldReason ? null : routingDecision._agentId,
               routing_hold_reason: routingHoldReason,
+              routing_reason: routingHoldReason ? null : routingDecision._routingReason,
               created_by_agent_id: null,
-              workspace_id: workspaceId,
-              department: resolvedDepartment ?? null,
+              workspace_id: routingDecision._workspaceId,
+              department: routingDecision._resolvedDepartment ?? null,
               parent_task_id: parentTaskId,
               eventMessage: `Task captured via ${source || 'ingest'}: ${job}`,
               // Distinct operation per job: the parent key names the message,
@@ -1477,6 +1485,7 @@ export async function POST(request: NextRequest) {
         // createTaskCore never re-routes to a different worker. Passing an
         // agent also skips its in-process routing (and its podcast gate).
         assigned_agent_id: routingDecision._agentId,
+        routing_reason: routingHoldReason ? null : routingDecision._routingReason,
         created_by_agent_id: null,
         workspace_id: routingDecision._workspaceId,
         department: routingDecision._resolvedDepartment ?? null,
