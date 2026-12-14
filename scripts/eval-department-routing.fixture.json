@@ -49,7 +49,7 @@
     {"m": "Update the pipeline and tell me which deals are likely to close this month", "d": "sales", "alt": ["crm"]},
     {"m": "We need a better way to follow up after discovery calls", "d": "sales", "alt": ["crm"]},
 
-    {"m": "Send Maria her invoice for September", "d": "billing-finance", "alt": []},
+    {"m": "Send Dana her invoice for September", "d": "billing-finance", "alt": []},
     {"m": "Pay the electric bill", "d": "billing-finance", "alt": ["personal-assistant"]},
     {"m": "Refund the customer who was double charged", "d": "billing-finance", "alt": ["customer-support"]},
     {"m": "Chase the three clients who are late on payment", "d": "billing-finance", "alt": []},
