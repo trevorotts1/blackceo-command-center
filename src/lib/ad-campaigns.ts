@@ -52,7 +52,7 @@ import { isBlankAsk } from '@/lib/blocked-ask';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
 import { normalizeRequesterSessionKey } from '@/lib/requester-session';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
-import { installedCompanyIdentity, isPlaceholderCompany } from '@/lib/db/branding-seed';
+import { installedCompanyIdentity, isPlaceholderCompany, isSentinelCompanyId } from '@/lib/db/branding-seed';
 import { ensureCampaignCompanyColumn } from '@/lib/campaigns';
 import { personaCompanyContext } from '@/lib/persona-company';
 import * as fs from 'fs';
@@ -792,14 +792,15 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
   if (existing) {
     const expected = campaignCompany(input, resolveWorkspaceRow(input.workspace));
     const stored = existing.company_id;
-    const nested = stored
+    const sentinelStored = isSentinelCompanyId(stored);
+    const nested = stored && !sentinelStored
       ? queryOne<{ id: string }>(
           `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
             WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
           [jobId, stored],
         )
       : null;
-    if (nested || (stored && expected !== stored)) {
+    if (nested || (stored && !sentinelStored && expected !== stored)) {
       throw new AdCampaignError(404, 'CAMPAIGN_NOT_FOUND', `No ad campaign for job ${jobId} in this company`);
     }
     const { parentId, stages } = readStageRefs(jobId);
@@ -993,7 +994,7 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
     'SELECT company_id FROM campaigns WHERE id = ?',
     [jobId],
   );
-  if (campaignRow?.company_id) {
+  if (campaignRow?.company_id && !isSentinelCompanyId(campaignRow.company_id)) {
     const expected = readerCompany(undefined);
     const nested = queryOne<{ id: string }>(
       `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
@@ -1237,7 +1238,7 @@ export function getAdCampaign(
   );
   if (!row) return { campaign: null, cards: [] };
   const stored = row.company_id;
-  if (stored) {
+  if (stored && !isSentinelCompanyId(stored)) {
     const claimed = (scope?.companyId ?? '').trim() || null;
     const expected = claimed ?? readerCompany(scope?.workspace);
     const nested = queryOne<{ id: string }>(

@@ -385,6 +385,40 @@ test('D6: on a multi-company box an unprovable sticky persona never lends across
   );
 });
 
+test('D9: legacy sentinel-stamped campaign is readable, movable, idempotent by owning workspace', async () => {
+  const companyA = freshCompany('legacy-a');
+  const companyB = freshCompany('legacy-b');
+  const wsA = randomUUID();
+  run('INSERT INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)',
+    [wsA, 'Video Legacy', `video-${companyA}`, companyA]);
+
+  const jobId = `z08-d9-${randomUUID()}`;
+  createAdCampaign({ job_id: jobId, show_name: 'Legacy Show', workspace: wsA, company_id: companyA });
+  // Simulate the lazy ALTER back-fill: pre-Z08 rows carry 'default', never NULL.
+  run("UPDATE campaigns SET company_id = 'default' WHERE id = ?", [jobId]);
+
+  assert.ok(getAdCampaign(jobId, { workspace: wsA }).campaign, 'owning workspace reads legacy row');
+  assert.ok(getAdCampaign(jobId, { companyId: companyA }).campaign, 'owning company claim reads legacy row');
+  assert.equal(getAdCampaign(jobId, { workspace: wsA }).cards.length > 0, true, 'legacy cards visible');
+
+  const idem = createAdCampaign({ job_id: jobId, show_name: 'Legacy Show', workspace: wsA, company_id: companyA });
+  assert.equal(idem.ok, true);
+  assert.equal(idem.created, false, 'idempotent retry returns existing, not 404');
+
+  const card = queryOne<{ stage_slug: string; status: string }>(
+    'SELECT stage_slug, status FROM tasks WHERE campaign_id = ? ORDER BY stage_slug LIMIT 1', [jobId],
+  );
+  assert.ok(card, 'legacy card exists');
+  const moved = await moveAdStage(jobId, { stage_slug: card.stage_slug, status: 'in_progress' });
+  assert.equal(moved.status, 'in_progress', 'legacy card movable');
+
+  // Foreign non-sentinel row still 404s.
+  const jobIdB = `z08-d9-foreign-${randomUUID()}`;
+  createAdCampaign({ job_id: jobIdB, show_name: 'Foreign Show', workspace: wsA, company_id: companyA });
+  assert.equal(getAdCampaign(jobIdB, { companyId: companyB }).campaign, null, 'foreign company still refused on real row');
+  assert.equal(getAdCampaign(jobIdB, { workspace: wsA }).campaign !== null, true, 'owner still reads real row');
+});
+
 test('D7: reads and the idempotent create refuse another company\'s campaign', async () => {
   const companyA = freshCompany('read-a');
   const companyB = freshCompany('read-b');
