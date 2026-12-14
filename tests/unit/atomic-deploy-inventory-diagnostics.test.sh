@@ -2,7 +2,7 @@
 #
 # atomic-deploy-inventory-diagnostics.test.sh
 #
-# Regression for the Monique Tucker rebuild failure (2026-12-06): atomic-deploy
+# Regression for a client box rebuild failure (2026-12-06): atomic-deploy
 # stopped with "Failed to compute the candidate source inventory" and nothing
 # said WHICH path/command failed, because _ccbi_inventory_digest sent every
 # error to /dev/null. Then the EXIT cleanup printed a second, confusing

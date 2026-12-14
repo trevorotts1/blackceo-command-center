@@ -1533,7 +1533,7 @@ export async function autoDispatchTask(
       // PERSONA-RACE: a brand-new card is created first and its persona is pinned
       // moments later by resolvePersonaAndPin (selector call). The gate used to
       // fire 9 ms after creation and park the card "Missing: persona" for ~1 min
-      // (Sheila Reynolds, rescue-rangers card 6a8aca3b, 2026-10-04). While the
+      // (rescue-rangers card 6a8aca3b, 2026-10-04). While the
       // card is younger than the grace window, re-read the pin and, if it is
       // still absent, DEFER quietly (no hold event, no attempt counted) so the
       // next sweep re-checks. Past the window the normal hold + accounting apply.
