@@ -1,3 +1,7 @@
+## [v8.0.36] - 2026-12-14 - Auto-tagged: shipped changes merged since v8.0.35
+
+- Merge pull request #1035 from trevorotts1/zhc-20261213/C/integration-d011-go3
+
 ## [v8.0.35] - 2026-12-14 - Auto-tagged: shipped changes merged since v8.0.34
 
 - Merge pull request #1034 from trevorotts1/zhc-20261213/C/integration-d011-z28
