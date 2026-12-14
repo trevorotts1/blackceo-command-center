@@ -34,6 +34,9 @@ delete process.env.CC_OPERATOR_CHAT_ID;
 import './_isolated-db'; // MUST be the first DB-reaching import (C8 guard).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getDb, run, queryOne, queryAll } from '../../src/lib/db';
 import { createAdCampaign, AD_CAMPAIGN_SOURCE } from '../../src/lib/ad-campaigns';
@@ -118,20 +121,42 @@ test('[d1] every ad-run card is created WITH a persona (epic + every stage)', ()
 
 test('[d2] the pin prefers the department sticky lead, else the house voice', () => {
   const f = fixture();
-  run(
-    `INSERT INTO persona_assignment (department_id, task_category, persona_id, persona_name, persona_mode, last_assigned_at)
-     VALUES ('marketing', 'general', 'd7-sticky-lead', 'D7 Sticky Lead', 'leadership', ?)`,
-    [new Date().toISOString()],
-  );
-  const withSticky = cards(campaign(f));
-  for (const row of withSticky) {
-    assert.equal(row.persona_id, 'd7-sticky-lead', 'sticky lead wins when the department has one');
-  }
+  // Z08 D6: this suite's shared DB accumulates several real companies (one per
+  // fixture above), and with no persona catalog an unprovable sticky must NOT
+  // answer — so the sticky here is pinned through the company's own catalog
+  // context, the provable path. The single-company behaviour (empty catalog
+  // accepts the sticky) stays covered by the d1 house-voice cards above when
+  // this file runs alone; D6 in z08-company-bound-selection.test.ts pins the
+  // multi-company fall-through.
+  const savedCtx = process.env.MC_PERSONA_COMPANY_CONTEXTS_JSON;
+  const ctxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'd7-persona-ctx-'));
+  try {
+    const configPath = path.join(ctxRoot, 'company.json');
+    fs.writeFileSync(configPath, JSON.stringify({ company_id: f.company, company_slug: f.company }));
+    const catalogPath = path.join(ctxRoot, 'persona-categories.json');
+    fs.writeFileSync(catalogPath, JSON.stringify({ personas: { 'd7-sticky-lead': {} } }));
+    process.env.MC_PERSONA_COMPANY_CONTEXTS_JSON = JSON.stringify({
+      [f.company]: { companyRoot: ctxRoot, companyConfig: configPath, companySlug: f.company, personaCatalog: catalogPath },
+    });
+    run(
+      `INSERT INTO persona_assignment (department_id, task_category, persona_id, persona_name, persona_mode, last_assigned_at)
+       VALUES ('marketing', 'general', 'd7-sticky-lead', 'D7 Sticky Lead', 'leadership', ?)`,
+      [new Date().toISOString()],
+    );
+    const withSticky = cards(campaign(f));
+    for (const row of withSticky) {
+      assert.equal(row.persona_id, 'd7-sticky-lead', 'sticky lead wins when its company catalog names it');
+    }
 
-  // A different department with no history falls to the house-voice constant.
-  const other = cards(campaign(f, 'no-history-dept'));
-  for (const row of other) {
-    assert.equal(row.persona_id, DEFAULT_PERSONA_FALLBACK, 'house voice when the department has no history');
+    // A different department with no history falls to the house-voice constant.
+    const other = cards(campaign(f, 'no-history-dept'));
+    for (const row of other) {
+      assert.equal(row.persona_id, DEFAULT_PERSONA_FALLBACK, 'house voice when the department has no history');
+    }
+  } finally {
+    if (savedCtx === undefined) delete process.env.MC_PERSONA_COMPANY_CONTEXTS_JSON;
+    else process.env.MC_PERSONA_COMPANY_CONTEXTS_JSON = savedCtx;
+    try { fs.rmSync(ctxRoot, { recursive: true, force: true }); } catch { /* best effort */ }
   }
 });
 
