@@ -28,7 +28,9 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { queryOne } from '@/lib/db';
-import { listOwnerMessageIds } from '@/lib/owner-message-ids';
+import { listOwnerMessageIds, getOwnerMessageEnvelope } from '@/lib/owner-message-ids';
+import { resolveActiveCompanyId } from '@/lib/company';
+import { tenantTaskWhere } from '@/lib/presentation-tenant-scope';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -38,13 +40,42 @@ interface RouteParams {
 }
 
 // GET /api/tasks/[id]/messages/owner-ids — real owner-authored message ids
-export async function GET(_request: NextRequest, { params }: RouteParams) {
+//
+// Z13 (B2): `?message_id=<id>` opts in to the single-message envelope — the
+// authoritative owner identity, company, original thread, phase, revision,
+// time and the owner's actual wording for ONE message. The default response
+// (no query parameter) stays the bare sorted array of id strings every
+// existing client already reads, byte for byte.
+//
+// The single-message lookup is scoped, not enumerable: it answers for one id
+// on one task, and any id that is not an owner message on THIS task is the
+// same 404 as an unknown id. It is also tenant-scoped (same ownership
+// predicate the owner-messages read uses), so a foreign task is 404.
+export async function GET(request: NextRequest, { params }: RouteParams) {
   try {
     const { id } = await params;
 
     const task = queryOne<{ id: string }>('SELECT id FROM tasks WHERE id = ?', [id]);
     if (!task) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+
+    const messageId = request.nextUrl.searchParams.get('message_id')?.trim();
+    if (messageId) {
+      // Tenant scope: a foreign task answers exactly like an unknown one.
+      const own = tenantTaskWhere(resolveActiveCompanyId());
+      const owned = queryOne<{ id: string }>(
+        `SELECT t.id FROM tasks t WHERE t.id = ? AND ${own.sql}`,
+        [id, ...own.params],
+      );
+      if (!owned) {
+        return NextResponse.json({ error: 'Message not found' }, { status: 404 });
+      }
+      const envelope = getOwnerMessageEnvelope(id, messageId);
+      if (!envelope) {
+        return NextResponse.json({ error: 'Message not found' }, { status: 404 });
+      }
+      return NextResponse.json(envelope);
     }
 
     const ids = listOwnerMessageIds(id);
