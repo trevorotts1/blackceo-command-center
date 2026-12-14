@@ -686,6 +686,16 @@ export const CreateAdCampaignSchema = z.object({
   requester_channel: z.string().min(1).max(64).optional().nullable(),
   requester_chat_id: z.string().min(1).max(128).optional().nullable(),
   requester_session_key: z.string().min(1).max(256).optional().nullable(),
+  // Z17/D4 — the producer's persona decision (strings only, matching
+  // ad-campaigns.ts CreateAdCampaignInput). Declared so zod does not strip
+  // it and the approved branch in pinAdCardPersona is reachable.
+  persona_decision: z.object({
+    decision_id: z.string().max(512).optional(),
+    source: z.string().max(512).optional(),
+    executor: z.string().max(512).optional(),
+    voice: z.string().max(512).optional(),
+    digest: z.string().max(512).optional(),
+  }).optional().nullable(),
   stages: z
     .array(z.object({ slug: AdStageSlug, title: z.string().max(500).optional() }))
     .max(50)

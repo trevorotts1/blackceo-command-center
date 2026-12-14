@@ -1051,6 +1051,9 @@ export async function POST(request: NextRequest) {
         }
       }
     }
+    // Z17/D4 — ONE carrier: this structured echo renders the only line.
+    // Strip any producer-embedded copy from the description text so an
+    // old producer that ALSO appends the line cannot land it twice.
     const personaDecisionLine =
       Object.keys(personaDecision).length > 0
         ? 'Persona decision: ' +
@@ -1058,6 +1061,9 @@ export async function POST(request: NextRequest) {
             .map((k) => `${k}=${personaDecision[k]}`)
             .join(' ')
         : '';
+    const cleanDescription = personaDecisionLine && description
+      ? description.split('\n').filter((l) => !l.trim().startsWith('Persona decision:')).join('\n').trim() || undefined
+      : description;
 
     // New occurrences must remain distinct. Producers preserve operation IDs across retries.
     const headerKey = request.headers.get('idempotency-key')?.trim();
@@ -1301,7 +1307,7 @@ export async function POST(request: NextRequest) {
     const provenanceBlock = provenanceLines.length
       ? `\n\n${INGEST_PROVENANCE_HEADER}\n${provenanceLines.join('\n')}`
       : '';
-    const finalDescription = `${description ?? ''}${provenanceBlock}`.trim() || undefined;
+    const finalDescription = `${cleanDescription ?? ''}${provenanceBlock}`.trim() || undefined;
 
     // Event message carries the human-readable provenance + the dedupe marker.
     const eventMessageParts = [`Task captured via ${source || 'ingest'}: ${title}`];

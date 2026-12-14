@@ -152,6 +152,13 @@ export function requirePersonaConformanceForCompletion(taskId:string,db:Database
   // authority. It never receives a CC-dispatched execution. This is not a generic
   // legacy escape hatch and cannot be selected through task PATCH.
   const source=String(task.source??'').trim().toLowerCase();
+  // Z17/D3 — a stale audience decision must not mark final completion on
+  // ANY source. Checked before every early return below (incl.
+  // build_deck_phase); rescoreAudienceBlend clears the marker.
+  if(task.persona_contract_version){
+   const staleRow=db.prepare('SELECT bundle_json FROM task_persona_bundle WHERE task_id=?').get(taskId) as {bundle_json:string}|undefined;
+   if(staleRow){try{if((JSON.parse(staleRow.bundle_json).rationale as {audience_stale_reason?:string}|undefined)?.audience_stale_reason==='audience_changed')return {pass:false,reason:'persona_audience_changed'};}catch{/* malformed bundle falls through to existing checks */}}
+  }
   if(source==='build_deck_phase')return {pass:true,reason:'external_engine_phase_authority'};
   if(source==='build_deck'){
    const qc=db.prepare('SELECT passed,score FROM task_qc_results WHERE task_id=? ORDER BY scored_at DESC,rowid DESC LIMIT 1').get(taskId) as {passed:number;score:number}|undefined;
