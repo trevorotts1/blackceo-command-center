@@ -50,7 +50,8 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
-import { run, queryOne, queryAll, transaction } from '@/lib/db';
+import type Database from 'better-sqlite3';
+import { getDb, run, queryOne, queryAll, transaction } from '@/lib/db';
 import { broadcast } from '@/lib/events';
 import type { Task } from '@/lib/types';
 
@@ -58,6 +59,15 @@ import type { Task } from '@/lib/types';
 export const PHANTOM_HEALED_EVENT_TYPE = 'phantom_agent_healed';
 /** The exact `metadata.reason` every phantom-assignment heal writes. */
 export const PHANTOM_HEALED_REASON = 'assigned_agent_missing';
+/**
+ * Z26/B3 — the reason written when the assigned agent ROW still exists but the
+ * roster reconciled it away (`agents.is_active = 0`, migration 189). Same
+ * primitive, same CAS, same event type; only the reason distinguishes "no row
+ * at all" from "retired row kept for history". Historic attribution (the agent
+ * row, every comment/attachment/question/delivery row) is untouched — only
+ * `assigned_agent_id` is cleared so the card re-routes to a live successor.
+ */
+export const PHANTOM_RETIRED_REASON = 'assigned_agent_retired';
 
 /**
  * Heal ONE task's phantom assignment.
@@ -106,6 +116,7 @@ export function healPhantomAgentAssignment(
   deadAgentId: string,
   healedBy: string,
   expectedUpdatedAt?: string,
+  reason: string = PHANTOM_HEALED_REASON,
 ): boolean {
   const now = new Date().toISOString();
   return transaction(() => {
@@ -127,6 +138,7 @@ export function healPhantomAgentAssignment(
       // event, no duplicate alert.
       return false;
     }
+    const retired = reason === PHANTOM_RETIRED_REASON;
     run(
       `INSERT INTO events (id, type, agent_id, task_id, message, metadata, created_at)
        VALUES (?, ?, NULL, ?, ?, ?, ?)`,
@@ -134,11 +146,16 @@ export function healPhantomAgentAssignment(
         uuidv4(),
         PHANTOM_HEALED_EVENT_TYPE,
         taskId,
-        `[phantom-agent-healed] Task ${taskId} referenced agent id "${deadAgentId}" ` +
-          `which has no agents row on this box. Cleared the phantom assignment (by ` +
-          `${healedBy}) so intake-advance re-routes it to a real agent.`,
+        retired
+          ? `[phantom-agent-healed] Task ${taskId} was assigned to agent "${deadAgentId}" ` +
+            `which the roster reconciled away (is_active = 0). Cleared the assignment (by ` +
+            `${healedBy}) so intake-advance re-routes it to a live successor; the retired ` +
+            `row and this task's history are kept.`
+          : `[phantom-agent-healed] Task ${taskId} referenced agent id "${deadAgentId}" ` +
+            `which has no agents row on this box. Cleared the phantom assignment (by ` +
+            `${healedBy}) so intake-advance re-routes it to a real agent.`,
         JSON.stringify({
-          reason: PHANTOM_HEALED_REASON,
+          reason,
           dead_agent_id: deadAgentId,
           healed_by: healedBy,
         }),
@@ -155,8 +172,40 @@ export interface PhantomHealBatchResult {
 }
 
 /**
+ * The "this assignment points at an agent that can no longer run" predicate.
+ *
+ * Z26/B3: two shapes mean the same thing to an in-flight card.
+ *   1. NO row at all — the original phantom (a deleted/never-synced id).
+ *   2. A row the roster reconciled away — `agents.is_active = 0` (migration
+ *      189). `reconcileAgentRoster` keeps those rows on purpose so history,
+ *      comments and the name the client saw survive; but they are not runnable,
+ *      and nothing else ever moves the OPEN work off them. Without this the
+ *      card sits `assigned` forever: dispatch skips it (no runtime) and the
+ *      sweep's `!agentId` branch never fires because the id is still set.
+ * A pre-189 database has no `is_active` column; the predicate then means
+ * "no row" exactly as before.
+ */
+function unassignableAgentPredicate(db: Database.Database): string {
+  const hasIsActive = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[])
+    .some((c) => c.name === 'is_active');
+  return hasIsActive
+    ? `assigned_agent_id NOT IN (SELECT id FROM agents WHERE is_active = 1)`
+    : `assigned_agent_id NOT IN (SELECT id FROM agents)`;
+}
+
+/** Why this task's assignment is unassignable: a retired row, or no row at all. */
+function unassignableReason(db: Database.Database, agentId: string): string {
+  try {
+    const row = db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(agentId);
+    return row ? PHANTOM_RETIRED_REASON : PHANTOM_HEALED_REASON;
+  } catch {
+    return PHANTOM_HEALED_REASON;
+  }
+}
+
+/**
  * Batch-heal every task whose `assigned_agent_id` references a nonexistent
- * `agents` row.
+ * or RETIRED `agents` row.
  *
  * Scope:
  *   - `statuses` provided (intake-advance-sweep's per-tick tail): only tasks
@@ -169,9 +218,12 @@ export interface PhantomHealBatchResult {
  *     status NOT IN ('done')`, done here as a SELECT-then-heal so each row
  *     gets its own durable event instead of one anonymous bulk UPDATE).
  *
- * Idempotent: a second call over the same DB heals 0 rows (the scan condition
- * `assigned_agent_id NOT IN (SELECT id FROM agents)` is false once the id has
- * been cleared).
+ * A task that already reached `done` is never touched: its record of who
+ * finished it is history, and the batch is not allowed to replay a completed
+ * task onto a successor.
+ *
+ * Idempotent: a second call over the same DB heals 0 rows (once the id has
+ * been cleared it is NULL and fails the scan's first predicate).
  *
  * Never throws: a scan or per-row failure is logged and treated as 0 healed
  * for that row — this runs inside a sweep tick and must never abort it.
@@ -183,13 +235,15 @@ export function healPhantomAssignmentsBatch(opts: {
   const { healedBy, statuses } = opts;
 
   let rows: Array<{ id: string; assigned_agent_id: string; updated_at: string }>;
+  let unassignable = '';
   try {
+    unassignable = unassignableAgentPredicate(getDb());
     if (statuses && statuses.length > 0) {
       const placeholders = statuses.map(() => '?').join(',');
       rows = queryAll(
         `SELECT id, assigned_agent_id, updated_at FROM tasks
           WHERE assigned_agent_id IS NOT NULL
-            AND assigned_agent_id NOT IN (SELECT id FROM agents)
+            AND ${unassignable}
             AND status IN (${placeholders})
             AND archived_at IS NULL`,
         statuses,
@@ -198,7 +252,7 @@ export function healPhantomAssignmentsBatch(opts: {
       rows = queryAll(
         `SELECT id, assigned_agent_id, updated_at FROM tasks
           WHERE assigned_agent_id IS NOT NULL
-            AND assigned_agent_id NOT IN (SELECT id FROM agents)
+            AND ${unassignable}
             AND status NOT IN ('done')
             AND archived_at IS NULL`,
         [],
@@ -216,7 +270,8 @@ export function healPhantomAssignmentsBatch(opts: {
   const healedIds: string[] = [];
   for (const row of rows) {
     try {
-      if (healPhantomAgentAssignment(row.id, row.assigned_agent_id, healedBy, row.updated_at)) {
+      const reason = unassignableReason(getDb(), row.assigned_agent_id);
+      if (healPhantomAgentAssignment(row.id, row.assigned_agent_id, healedBy, row.updated_at, reason)) {
         healedIds.push(row.id);
         try {
           const updated = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [row.id]);
