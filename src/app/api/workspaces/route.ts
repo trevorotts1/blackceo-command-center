@@ -82,11 +82,15 @@ export async function GET(request: NextRequest) {
       assertBoardNotSilentlyEmpty(db, activeCompanyId, workspaces.length, { includeArchived });
 
       const stats: WorkspaceStats[] = workspaces.map(workspace => {
-        // Get task counts by status
+        // Get task counts by status. Z26/B1: soft-archived tasks are excluded —
+        // the SAME registry `/api/tasks` reads by default (`archived_at IS NULL`,
+        // "Board default: HIDE soft-archived tasks"). Counting them here made the
+        // sidebar's open-task badge disagree with the board it links to, which is
+        // the stale-count class this unit owns.
         const taskCounts = db.prepare(`
           SELECT status, COUNT(*) as count
           FROM tasks
-          WHERE workspace_id = ?
+          WHERE workspace_id = ? AND archived_at IS NULL
           GROUP BY status
         `).all(workspace.id) as { status: TaskStatus; count: number }[];
 

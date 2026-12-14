@@ -52,6 +52,10 @@ import { isBlankAsk } from '@/lib/blocked-ask';
 import { collectCompletionEvidence } from '@/lib/completion-evidence';
 import { normalizeRequesterSessionKey } from '@/lib/requester-session';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import { installedCompanyIdentity, isPlaceholderCompany, isSentinelCompanyId } from '@/lib/db/branding-seed';
+import { ensureCampaignCompanyColumn } from '@/lib/campaigns';
+import { personaCompanyContext } from '@/lib/persona-company';
+import * as fs from 'fs';
 import { DEFAULT_PERSONA_FALLBACK } from '@/lib/persona-selector';
 import { SENTINEL_IDS } from '@/lib/tasks';
 import {
@@ -100,9 +104,62 @@ export const AD_CAMPAIGN_SOURCE = 'ad-campaign';
  * company context this direct-insert path has no row for yet, so it is
  * skipped here; migration 190 backfills on the same tiers.
  */
-function pinAdCardPersona(taskId: string, department: string): void {
+/**
+ * Z08 D6 — more than one real company on this box. An empty persona catalog is
+ * only harmless with exactly one real company; with several, an unprovable
+ * sticky row must not answer.
+ */
+function multiCompanyBox(): boolean {
+  try {
+    const rows = queryAll<{ id: string; name: string | null; slug: string | null }>(
+      'SELECT id, name, slug FROM companies',
+    ).filter((c) => !isPlaceholderCompany(c));
+    return rows.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Z08 (B2) — the persona ids THIS company's own catalog/config names.
+ *
+ * Returns [] when no company-scoped catalog is configured for the box: on a
+ * single-company install every sticky row is that company's anyway, so an empty
+ * list must not reject a legitimate persona. When a catalog IS configured, only
+ * an id it names may answer — that is what stops a same-named department in
+ * another company from lending its persona to this company's card. Never
+ * throws: an unreadable catalog degrades to the empty list.
+ */
+function companyPersonaIds(companyId: string): string[] {
+  const ids: string[] = [];
+  try {
+    const context = personaCompanyContext(companyId);
+    const catalog = JSON.parse(fs.readFileSync(context.personaCatalog, 'utf8')) as {
+      personas?: Record<string, unknown>;
+    };
+    if (catalog?.personas && typeof catalog.personas === 'object') ids.push(...Object.keys(catalog.personas));
+    const config = JSON.parse(fs.readFileSync(context.companyConfig, 'utf8')) as {
+      default_persona_id?: unknown;
+      governance_persona_id?: unknown;
+    };
+    for (const v of [config.default_persona_id, config.governance_persona_id]) {
+      if (typeof v === 'string' && v.trim()) ids.push(v.trim());
+    }
+  } catch {
+    /* no company-scoped catalog on this box — every id is this company's */
+  }
+  return ids;
+}
+
+function pinAdCardPersona(taskId: string, department: string, companyId: string): void {
   try {
     const dept = canonicalDeptSlug(department || '') || 'general-task';
+    // Z08 (B2) — `persona_assignment` has no company column, so the persona of
+    // a same-named department in ANOTHER company must not answer. The sticky
+    // read is now constrained to a persona the scoped company's own persona
+    // catalog/config names; nothing provable leaves the house-voice constant,
+    // which is company-neutral by construction.
+    const companyPersonas = new Set(companyPersonaIds(companyId));
     const sticky = queryOne<{ persona_id: string; persona_name: string | null; persona_mode: string | null }>(
       `SELECT persona_id, persona_name, persona_mode
          FROM persona_assignment
@@ -111,12 +168,18 @@ function pinAdCardPersona(taskId: string, department: string): void {
         LIMIT 1`,
       [dept],
     );
-    const personaId =
-      sticky?.persona_id && !SENTINEL_IDS.has(sticky.persona_id)
+    // Z08 D6 — an EMPTY catalog is unprovable on a multi-company box (the
+    // default state: no MC_PERSONA_COMPANY_CONTEXTS_JSON), so it must not let
+    // another company's sticky row answer. Single-company boxes keep it.
+    const stickyId =
+      sticky?.persona_id && !SENTINEL_IDS.has(sticky.persona_id) &&
+      (companyPersonas.has(sticky.persona_id) ||
+        (companyPersonas.size === 0 && !multiCompanyBox()))
         ? sticky.persona_id
-        : DEFAULT_PERSONA_FALLBACK;
-    const personaName = sticky?.persona_name || 'Blackceo House Voice';
-    const personaMode = sticky?.persona_mode || 'leadership';
+        : null;
+    const personaId = stickyId ?? DEFAULT_PERSONA_FALLBACK;
+    const personaName = (stickyId ? sticky?.persona_name : null) || 'Blackceo House Voice';
+    const personaMode = (stickyId ? sticky?.persona_mode : null) || 'leadership';
     const now = new Date().toISOString();
     run(
       `UPDATE tasks
@@ -172,6 +235,12 @@ export interface CreateAdCampaignInput {
   requester_channel?: string | null;
   requester_chat_id?: string | null;
   requester_session_key?: string | null;
+  /**
+   * Z08 (B1) — the company the producer claims. Checked against this service
+   * call's authenticated tenant context at the boundary; a claim that disagrees
+   * is refused, never silently overridden.
+   */
+  company_id?: string | null;
 }
 
 export interface MoveAdStageInput {
@@ -250,15 +319,96 @@ const VALID_BLOCKED_REASONS = new Set(['decision', 'approval', 'credential', 'pa
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Resolve a workspace slug/id/name → workspaces.id, or NULL (FK-safe). */
-function resolveWorkspaceId(workspace?: string): string | null {
+/**
+ * Resolve a workspace slug/id/name → one LIVE workspace row, or null.
+ *
+ * Z08 (B1/B2) — the lookup used to be company-blind with `LIMIT 1`, so a slug
+ * that exists in two companies (two `video` teams, or an archived one and a
+ * live one) could bind the campaign to the other company's workspace. Now:
+ *   - archived rows are excluded (an archived Video record is never the target);
+ *   - when `companyId` is given, only that company's rows are considered;
+ *   - two live rows are AMBIGUOUS → null, never a first-row pick.
+ * The row carries its `company_id`, which is what the caller derives the
+ * campaign's company FROM — the named workspace is this door's authenticated
+ * scope, so it can never be attributed to a company it does not belong to.
+ */
+function resolveWorkspaceRow(workspace: string | undefined): { id: string; company_id: string | null } | null {
   if (!workspace) return null;
   const w = workspace.toLowerCase();
-  const row = queryOne<{ id: string }>(
-    'SELECT id FROM workspaces WHERE lower(slug) = ? OR lower(id) = ? OR lower(name) = ? LIMIT 1',
+  const rows = queryAll<{ id: string; company_id: string | null }>(
+    `SELECT id, company_id FROM workspaces
+      WHERE archived_at IS NULL
+        AND (lower(slug) = ? OR lower(id) = ? OR lower(name) = ?)
+      ORDER BY id LIMIT 2`,
     [w, w, w],
   );
-  return row?.id ?? null;
+  return rows.length === 1 ? rows[0] : null;
+}
+
+/**
+ * Z08 (B1/D4) — the company this create is authenticated as, or null (hold).
+ *
+ * The ad-campaigns door is a service door: the producer holds the bearer token
+ * and names the workspace the run files into. That named workspace IS the
+ * authenticated context, so the company is derived from IT — the row's own
+ * `company_id`. A producer claim (`input.company_id`) must agree with it, and
+ * a claim that names no real company is refused rather than stored.
+ *
+ * When no workspace is named, only a PROVABLE company answers, in order: the
+ * installed identity (`MC_COMPANY_ID`), then the sole real company owning live
+ * workspaces. The positional seeder (`resolveActiveCompanyId`) is deliberately
+ * NOT consulted here: with no identity it returns the rowid-first real company,
+ * so on a two-company box an identity-less create would stamp the wrong team.
+ */
+function campaignCompany(
+  input: CreateAdCampaignInput,
+  workspaceRow: { id: string; company_id: string | null } | null,
+): string | null {
+  const claimed = (input.company_id ?? '').trim() || null;
+  if (claimed) {
+    if (!queryOne<{ id: string }>('SELECT id FROM companies WHERE id = ?', [claimed])) return null;
+    // The workspace's own company is authoritative when one was named.
+    if (workspaceRow?.company_id && workspaceRow.company_id !== claimed) return null;
+    return claimed;
+  }
+  if (workspaceRow?.company_id) return workspaceRow.company_id;
+  const identity = installedCompanyIdentity();
+  if (identity) return identity;
+  return soleLiveCompany();
+}
+
+/**
+ * Z08 D7 — the caller's provable company for a READ, or null when the caller
+ * cannot prove one. Same derivation as the create door minus the claim: a read
+ * for a NAMED workspace takes that workspace's company; an unnamed read takes
+ * the installed identity or the sole real company owning live workspaces. A
+ * positional pick is never proof, so an unprovable caller sees nothing.
+ */
+function readerCompany(workspace: string | undefined): string | null {
+  if (workspace) {
+    const row = resolveWorkspaceRow(workspace);
+    return row?.company_id ?? null;
+  }
+  const identity = installedCompanyIdentity();
+  if (identity) return identity;
+  return soleLiveCompany();
+}
+
+/**
+ * Z08 (B1) — the company owning every live workspace, when exactly one company
+ * owns live workspaces on this box. A single-company install (including a bare
+ * test/fixture database) therefore resolves deterministically, and a box with
+ * two real companies still returns null and holds rather than guessing.
+ */
+function soleLiveCompany(): string | null {
+  try {
+    const rows = queryAll<{ company_id: string | null }>(
+      'SELECT DISTINCT company_id FROM workspaces WHERE archived_at IS NULL',
+    ).filter((r) => !!r.company_id);
+    return rows.length === 1 ? rows[0].company_id : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Build a provenance description string from create input (never holds secrets). */
@@ -628,16 +778,64 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
   const jobId = input.job_id;
 
   // Idempotency: campaign row already exists → return it, write nothing.
-  const existing = queryOne<{ id: string; status: string }>(
-    'SELECT id, status FROM campaigns WHERE id = ?',
+  // Z08 D7 — the early return must not disclose a FOREIGN campaign's stage
+  // ids: the caller's company is derived exactly as on the create path
+  // (named workspace, else installed identity / sole live company), and a
+  // stored company_id that disagrees — or nested under a null-company
+  // workspace — is refused like a 404. Legacy rows (company_id NULL) keep
+  // their pre-Z08 answer.
+  ensureCampaignCompanyColumn();
+  const existing = queryOne<{ id: string; status: string; company_id: string | null }>(
+    'SELECT id, status, company_id FROM campaigns WHERE id = ?',
     [jobId],
   );
   if (existing) {
+    const expected = campaignCompany(input, resolveWorkspaceRow(input.workspace));
+    const stored = existing.company_id;
+    const sentinelStored = isSentinelCompanyId(stored);
+    const nested = stored && !sentinelStored
+      ? queryOne<{ id: string }>(
+          `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
+            WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
+          [jobId, stored],
+        )
+      : null;
+    if (nested || (stored && !sentinelStored && expected !== stored)) {
+      throw new AdCampaignError(404, 'CAMPAIGN_NOT_FOUND', `No ad campaign for job ${jobId} in this company`);
+    }
     const { parentId, stages } = readStageRefs(jobId);
     return { ok: true, created: false, campaign_id: jobId, parent_id: parentId, stages };
   }
 
-  const workspaceId = resolveWorkspaceId(input.workspace);
+  // Z08 (B1/B2) — every write below is bound to ONE company, derived from this
+  // service call's authenticated context: the named workspace's own company
+  // (or, for a run that names none, the box's active company). A campaign that
+  // cannot be bound is REFUSED HERE, before the campaign row, the cards, the
+  // events or the broadcast exist — a wrong-team campaign is not repairable
+  // afterwards.
+  // A supplied workspace must be LIVE and unambiguous; when it resolves, its
+  // company is the run's company. An archived row and a two-row tie are both
+  // holds, never a first-row pick.
+  const workspaceRow = resolveWorkspaceRow(input.workspace);
+  if (input.workspace && !workspaceRow) {
+    throw new AdCampaignError(
+      400,
+      'WORKSPACE_NOT_RESOLVABLE',
+      `workspace '${input.workspace}' is not a single live workspace on this box ` +
+        '(archived, ambiguous, or absent)',
+    );
+  }
+  const companyId = campaignCompany(input, workspaceRow);
+  if (!companyId) {
+    throw new AdCampaignError(
+      400,
+      'COMPANY_UNRESOLVED',
+      'ad campaign needs a provable company: the request names no company and this box has no unique active company',
+    );
+  }
+  // The resolved row IS the bound workspace: it was required live and unique
+  // above, so there is no second lookup to disagree with it.
+  const workspaceId = workspaceRow?.id ?? null;
   const department = input.department || 'marketing';
   const now = new Date().toISOString();
 
@@ -696,10 +894,15 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
   const insertedTasks: Task[] = [];
 
   transaction(() => {
+    // Z08 (B4) — the campaign row carries the same company the cards do, so a
+    // later read by campaign id (getAdCampaign, attention, report-back) keeps
+    // the binding the create decided. The column is lazy (added by
+    // ensureCampaignCompanyColumn, the same helper the board feed uses).
+    ensureCampaignCompanyColumn();
     // 1. Parent campaign row (FK target for tasks.campaign_id) — must exist first.
     run(
-      `INSERT INTO campaigns (id, name, description, status, department_ids, start_date, target_date, workspace_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO campaigns (id, name, description, status, department_ids, start_date, target_date, workspace_id, company_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         jobId,
         epicTitle,
@@ -709,6 +912,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
         null,
         input.show_date || null,
         workspaceId,
+        companyId,
         now,
         now,
       ],
@@ -750,7 +954,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
 
       // DEC8 D7: the pin runs inside the same transaction, BEFORE the row is
       // read for broadcast, so the SSE payload already carries the persona.
-      pinAdCardPersona(card.id, department);
+      pinAdCardPersona(card.id, department, companyId);
       const taskRow = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [card.id]);
       if (taskRow) insertedTasks.push(taskRow);
     }
@@ -780,6 +984,26 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
   );
   if (!card) {
     throw new AdCampaignError(404, 'CARD_NOT_FOUND', `No card for job ${jobId} stage ${input.stage_slug}`);
+  }
+
+  // Z08 D7 — a move against another company's campaign is a 404, never a
+  // cross-company stage change. Legacy rows (company_id NULL) keep the
+  // pre-Z08 behaviour; a provable caller company must agree with the row.
+  ensureCampaignCompanyColumn();
+  const campaignRow = queryOne<{ company_id: string | null }>(
+    'SELECT company_id FROM campaigns WHERE id = ?',
+    [jobId],
+  );
+  if (campaignRow?.company_id && !isSentinelCompanyId(campaignRow.company_id)) {
+    const expected = readerCompany(undefined);
+    const nested = queryOne<{ id: string }>(
+      `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
+        WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
+      [jobId, campaignRow.company_id],
+    );
+    if (nested || !expected || expected !== campaignRow.company_id) {
+      throw new AdCampaignError(404, 'CARD_NOT_FOUND', `No card for job ${jobId} stage ${input.stage_slug}`);
+    }
   }
 
   const now = new Date().toISOString();
@@ -987,7 +1211,43 @@ function recordCompletionRefusal(taskId: string, detail: string): void {
 // getAdCampaign — poll helper
 // ---------------------------------------------------------------------------
 
-export function getAdCampaign(jobId: string): { campaign: unknown | null; cards: Task[] } {
+export interface AdCampaignReadScope {
+  /** Workspace the caller names (its company is the read context). */
+  workspace?: string;
+  /** Company the caller claims outright; must agree with the row. */
+  companyId?: string | null;
+}
+
+/**
+ * Z08 D7 — one read door for every caller. The campaign row is returned only
+ * when the caller's provable company (named workspace, else installed
+ * identity / sole live company) agrees with `campaigns.company_id`; a
+ * mismatch, an unprovable caller, or a campaign nested under a
+ * null-company workspace whose stored company disagrees is a 404 — never
+ * another company's payload. Legacy rows (company_id NULL) keep their
+ * pre-Z08 answer.
+ */
+export function getAdCampaign(
+  jobId: string,
+  scope?: AdCampaignReadScope,
+): { campaign: unknown | null; cards: Task[] } {
+  ensureCampaignCompanyColumn();
+  const row = queryOne<{ company_id: string | null; workspace_id: string | null }>(
+    'SELECT company_id, workspace_id FROM campaigns WHERE id = ?',
+    [jobId],
+  );
+  if (!row) return { campaign: null, cards: [] };
+  const stored = row.company_id;
+  if (stored && !isSentinelCompanyId(stored)) {
+    const claimed = (scope?.companyId ?? '').trim() || null;
+    const expected = claimed ?? readerCompany(scope?.workspace);
+    const nested = queryOne<{ id: string }>(
+      `SELECT c.id FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id
+        WHERE c.id = ? AND w.company_id IS NOT NULL AND w.company_id <> ?`,
+      [jobId, stored],
+    );
+    if (nested || !expected || expected !== stored) return { campaign: null, cards: [] };
+  }
   const campaign = queryOne('SELECT * FROM campaigns WHERE id = ?', [jobId]) ?? null;
   const cards = queryAll<Task>(
     'SELECT * FROM tasks WHERE campaign_id = ? ORDER BY stage_slug',
