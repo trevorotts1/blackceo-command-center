@@ -57,14 +57,19 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// GET /api/ad-campaigns?job_id=<id> — poll a run (campaign + cards).
+// GET /api/ad-campaigns?job_id=<id>&workspace=<slug|id>&company_id=<id> — poll a run (campaign + cards).
+// Z08 D7 — the read goes through the same company gate as every other door:
+// a foreign company's job_id is a 404, never its payload.
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const jobId = searchParams.get('job_id');
   if (!jobId) {
     return NextResponse.json({ error: 'job_id query param is required' }, { status: 400 });
   }
-  const { campaign, cards } = getAdCampaign(jobId);
+  const { campaign, cards } = getAdCampaign(jobId, {
+    workspace: searchParams.get('workspace') ?? undefined,
+    companyId: searchParams.get('company_id'),
+  });
   if (!campaign) {
     return NextResponse.json({ error: 'ad campaign not found' }, { status: 404 });
   }

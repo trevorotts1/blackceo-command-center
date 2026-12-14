@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Plus, ChevronRight, ChevronLeft, Zap, ZapOff, Loader2, ArrowLeft } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { unwrapAgents } from '@/lib/api-envelope';
+import { acquireEventStream } from '@/hooks/useSSE';
 import {
   DEPARTMENTS,
   GENERAL_DEPARTMENT,
@@ -186,7 +187,20 @@ export function groupItemsByHeading<T extends { id: string; department_group?: s
       home = 'custom';
       emptyGroupIds.push(item.id);
     } else if (group) {
-      home = departmentIds.has(group) ? group : 'custom';
+      // Z26/B4 — a group naming a DEPARTMENT wins outright (it is the column's
+      // canonical answer). Only when it names something else do we ask the one
+      // shared resolver, so a SPECIALTY kept as a group value (`video`,
+      // `presentations`, `podcast`) keeps its logical home inside Creative &
+      // Media instead of falling to Your custom teams. An identity the resolver
+      // cannot place stays custom, exactly as before. (Order matters: the
+      // resolver's table is keyed by specialty, so a department id must be
+      // matched first or it would resolve to `custom`.)
+      if (departmentIds.has(group)) {
+        home = group;
+      } else {
+        const resolved = departmentOf(group);
+        home = departmentIds.has(resolved) ? resolved : 'custom';
+      }
     } else {
       // Older payloads carry no department_group column at all: the slug
       // resolver keeps today's behaviour.
@@ -269,166 +283,228 @@ export function AgentsSidebar({ workspaceId, isOpen = false, onClose, navigateOn
     [navigateOnSelect, router, onClose, setSelectedDepartment],
   );
 
-  // Load departments dynamically from the workspaces database. For each
-  // workspace we also pull its agents so we can aggregate the worst agent
-  // status (PRD 3.13) into the department's dot color.
-  useEffect(() => {
-    let cancelled = false;
-    const loadDepartments = async () => {
-      try {
-        // ?stats=true adds taskCounts per workspace (same scope, same head_agent_name join).
-        const res = await fetch('/api/workspaces?stats=true');
-        if (!res.ok) return;
-        const workspaces = await res.json();
-        if (!Array.isArray(workspaces)) return;
-
-        const enriched = await Promise.all(
-          workspaces.map(
-            async (ws: { id: string; name: string; icon?: string; slug: string; department_group?: string | null; head_agent_name?: string | null; taskCounts?: { total?: number; done?: number } }) => {
-              let agentStatus: AgentStatus = 'standby';
-              try {
-                const ar = await fetch(
-                  `/api/agents?workspace_id=${encodeURIComponent(ws.id)}`,
-                  { cache: 'no-store' }
-                );
-                if (ar.ok) {
-                  const agents = unwrapAgents<{ status?: string }>(await ar.json());
-                  if (agents.length > 0) {
-                    const statuses = agents
-                      .map((a) => normalizeAgentStatus(a.status))
-                      .filter((s): s is AgentStatus => !!s);
-                    if (statuses.length > 0) {
-                      agentStatus = worstAgentStatus(statuses);
-                    }
-                  }
-                }
-              } catch {
-                // Non-fatal: leave at standby.
-              }
-              const deptStatus: DepartmentStatus =
-                agentStatus === 'working' || agentStatus === 'busy' || agentStatus === 'degraded'
-                  ? 'active'
-                  : 'idle';
-              return {
-                id: ws.slug || ws.id,
-                workspaceId: ws.id,
-                emoji: ws.icon || '📁',
-                name: ws.name,
-                // Use the department's assigned head agent name. The /api/workspaces
-                // response already includes head_agent_name via a LEFT JOIN on
-                // workspaces.head_agent_id → agents.name (migration 028). Store null
-                // if unset — the render layer shows "—" rather than repeating the
-                // department name.
-                headName: ws.head_agent_name || null,
-                departmentGroup: ws.department_group ?? null,
-                status: deptStatus,
-                agentStatus,
-                openTaskCount: Math.max(0, (ws.taskCounts?.total ?? 0) - (ws.taskCounts?.done ?? 0)),
-              } as Department;
-            }
-          )
-        );
-        // Hard UI guarantee: hoist the CEO / master-orchestrator department to
-        // the FRONT of the rail so it always renders first, regardless of
-        // stored sort_order or drag-reorder history.  The canonical CEO slug is
-        // `master-orchestrator`; legacy slugs `ceo` / `dept-ceo` and name
-        // variants `ceo` / `master orchestrator` are also matched (fleet-wide
-        // fix — previous code only matched `ceo` / `dept-ceo`, so every
-        // canonical `master-orchestrator` workspace never hoisted).
-        //
-        // Additionally, PIN `general-task` ("General Tasks") to the BOTTOM so
-        // the board always reads: CEO first … operational depts … General Tasks.
-        //
-        // Implementation:
-        //   1. Extract the CEO item (may be absent on fresh/unseeded installs).
-        //   2. Extract the General Tasks item (may be absent).
-        //   3. Sandwich remaining depts between them.
-        const isCeoItem = (d: Department): boolean => {
-          const slug = (d.id || '').toLowerCase();
-          const name = (d.name || '').toLowerCase();
-          return (
-            slug === 'master-orchestrator' ||
-            slug === 'ceo' ||
-            slug === 'dept-ceo' ||
-            name === 'master orchestrator' ||
-            name === 'ceo'
-          );
-        };
-        const isGeneralTaskItem = (d: Department): boolean => {
-          const slug = (d.id || '').toLowerCase();
-          const name = (d.name || '').toLowerCase();
-          return slug === 'general-task' || name === 'general tasks' || name === 'general task';
-        };
-
-        const ceoItem = enriched.find(isCeoItem);
-        const generalTaskItem = enriched.find(isGeneralTaskItem);
-        const middle = enriched.filter((d) => !isCeoItem(d) && !isGeneralTaskItem(d));
-
-        const ordered = [
-          ...(ceoItem ? [ceoItem] : []),
-          ...middle,
-          ...(generalTaskItem ? [generalTaskItem] : []),
-        ];
-
-        if (!cancelled) setDepartments(ordered);
-      } catch {
-        // Fall back silently to empty list.
-      }
-    };
-
-    loadDepartments();
-    // Refresh agent status every 30s to keep the sidebar in sync.
-    const id = setInterval(loadDepartments, 30000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
-
-  // Load active sub-agent count
-  useEffect(() => {
-    const loadSubAgentCount = async () => {
-      try {
-        const res = await fetch('/api/openclaw/sessions?session_type=subagent&status=active');
-        if (res.ok) {
-          const sessions = await res.json();
-          setActiveSubAgents(sessions.length);
-        }
-      } catch (error) {
-        console.error('Failed to load sub-agent count:', error);
-      }
-    };
-
-    loadSubAgentCount();
-
-    // Poll every 30 seconds
-    const interval = setInterval(loadSubAgentCount, 30000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // CORE-20 / WS5: the head each department's tasks resolve to, from
-  // /api/departments (roster name, else "Head Of <label>"), and the roster's
-  // own agent count for the header badge.
+  // Z26/B2 — ONE coalesced refresh for the whole rail. Every displayed count
+  // (per-department open tasks, roster badge, head lines, sub-agent count) is
+  // derived from the same pass, so a mounted page can never show one number
+  // updated and another stale. Triggers reuse the channels this app already
+  // has: the shared SSE stream (task/agent deltas and the HQ invalidation
+  // event), tab focus/visibility, and a visible-tab backstop interval. Nothing
+  // polls in a hidden tab.
+  //
+  // Stale responses are discarded by generation: a fetch that lands after a
+  // newer one started (rapid company switch, reconnect storm) writes nothing.
   const [headRows, setHeadRows] = useState<{ department?: string | null; headTitle?: string | null }[]>([]);
   const [rosterCount, setRosterCount] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  const refreshSeq = useRef(0);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const loadDepartments = useCallback(async () => {
+    const seq = ++refreshSeq.current;
+    const current = () => seq === refreshSeq.current;
+    // Each endpoint is isolated: a failing one leaves its own count on the last
+    // good value instead of blanking the whole rail (the fail-EMPTY class).
+    const getJson = async (url: string): Promise<unknown> => {
       try {
-        const res = await fetch('/api/departments', { cache: 'no-store' });
-        if (!res.ok) return;
-        const body = await res.json();
-        if (cancelled) return;
-        if (Array.isArray(body?.departments)) setHeadRows(body.departments);
-        setRosterCount(rosterAgentCount(body));
+        const res = await fetch(url, { cache: 'no-store' });
+        return res.ok ? await res.json() : null;
       } catch {
-        // Non-fatal: the header falls back to "Head Of <label>" and shows no count.
+        return null;
       }
-    })();
-    return () => {
-      cancelled = true;
     };
+    try {
+      const [wsBody, sessionBody, deptBody] = await Promise.all([
+        // ?stats=true adds taskCounts per workspace (same scope, same head_agent_name join).
+        getJson('/api/workspaces?stats=true'),
+        getJson('/api/openclaw/sessions?session_type=subagent&status=active'),
+        // ponytail: literal fetch kept — warm-list lock greps this exact token; shortcut: duplicates getJson try/catch, upgrade adds: teach lock to accept getJson(
+        (async () => { try { const r = await fetch('/api/departments', { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch { return null; } })(),
+      ]);
+      if (!current()) return; // a newer refresh (company switch / reconnect) owns the screen now
+
+      if (Array.isArray(sessionBody)) setActiveSubAgents(sessionBody.length);
+
+      if (deptBody) {
+        const body = deptBody as { departments?: unknown };
+        if (Array.isArray(body.departments)) {
+          setHeadRows(body.departments as { department?: string | null; headTitle?: string | null }[]);
+        }
+        setRosterCount(rosterAgentCount(deptBody));
+      }
+
+      const workspaces = wsBody;
+      if (!Array.isArray(workspaces)) return;
+
+      const enriched = await Promise.all(
+        workspaces.map(
+          async (ws: { id: string; name: string; icon?: string; slug: string; department_group?: string | null; head_agent_name?: string | null; taskCounts?: { total?: number; done?: number } }) => {
+            let agentStatus: AgentStatus = 'standby';
+            try {
+              const ar = await fetch(
+                `/api/agents?workspace_id=${encodeURIComponent(ws.id)}`,
+                { cache: 'no-store' }
+              );
+              if (ar.ok) {
+                const agents = unwrapAgents<{ status?: string }>(await ar.json());
+                if (agents.length > 0) {
+                  const statuses = agents
+                    .map((a) => normalizeAgentStatus(a.status))
+                    .filter((s): s is AgentStatus => !!s);
+                  if (statuses.length > 0) {
+                    agentStatus = worstAgentStatus(statuses);
+                  }
+                }
+              }
+            } catch {
+              // Non-fatal: leave at standby.
+            }
+            const deptStatus: DepartmentStatus =
+              agentStatus === 'working' || agentStatus === 'busy' || agentStatus === 'degraded'
+                ? 'active'
+                : 'idle';
+            return {
+              id: ws.slug || ws.id,
+              workspaceId: ws.id,
+              emoji: ws.icon || '📁',
+              name: ws.name,
+              // Use the department's assigned head agent name. The /api/workspaces
+              // response already includes head_agent_name via a LEFT JOIN on
+              // workspaces.head_agent_id → agents.name (migration 028). Store null
+              // if unset — the render layer shows "—" rather than repeating the
+              // department name.
+              headName: ws.head_agent_name || null,
+              departmentGroup: ws.department_group ?? null,
+              status: deptStatus,
+              agentStatus,
+              openTaskCount: Math.max(0, (ws.taskCounts?.total ?? 0) - (ws.taskCounts?.done ?? 0)),
+            } as Department;
+          }
+        )
+      );
+      if (!current()) return;
+      // Hard UI guarantee: hoist the CEO / master-orchestrator department to
+      // the FRONT of the rail so it always renders first, regardless of
+      // stored sort_order or drag-reorder history.  The canonical CEO slug is
+      // `master-orchestrator`; legacy slugs `ceo` / `dept-ceo` and name
+      // variants `ceo` / `master orchestrator` are also matched (fleet-wide
+      // fix — previous code only matched `ceo` / `dept-ceo`, so every
+      // canonical `master-orchestrator` workspace never hoisted).
+      //
+      // Additionally, PIN `general-task` ("General Tasks") to the BOTTOM so
+      // the board always reads: CEO first … operational depts … General Tasks.
+      //
+      // Implementation:
+      //   1. Extract the CEO item (may be absent on fresh/unseeded installs).
+      //   2. Extract the General Tasks item (may be absent).
+      //   3. Sandwich remaining depts between them.
+      const isCeoItem = (d: Department): boolean => {
+        const slug = (d.id || '').toLowerCase();
+        const name = (d.name || '').toLowerCase();
+        return (
+          slug === 'master-orchestrator' ||
+          slug === 'ceo' ||
+          slug === 'dept-ceo' ||
+          name === 'master orchestrator' ||
+          name === 'ceo'
+        );
+      };
+      const isGeneralTaskItem = (d: Department): boolean => {
+        const slug = (d.id || '').toLowerCase();
+        const name = (d.name || '').toLowerCase();
+        return slug === 'general-task' || name === 'general tasks' || name === 'general task';
+      };
+
+      const ceoItem = enriched.find(isCeoItem);
+      const generalTaskItem = enriched.find(isGeneralTaskItem);
+      const middle = enriched.filter((d) => !isCeoItem(d) && !isGeneralTaskItem(d));
+
+      const ordered = [
+        ...(ceoItem ? [ceoItem] : []),
+        ...middle,
+        ...(generalTaskItem ? [generalTaskItem] : []),
+      ];
+
+      setDepartments(ordered);
+    } catch {
+      // Fall back silently to the last good list.
+    }
   }, []);
+
+  /** Coalesce every trigger into at most one refresh per ~250 ms window. */
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimer.current) return;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadDepartments();
+    }, 250);
+  }, [loadDepartments]);
+
+  useEffect(() => {
+    // Captured once: the effect's cleanup must invalidate the generation this
+    // mount owns, not whatever the ref happens to hold at teardown.
+    const generation = refreshSeq;
+    // Microtask, not a synchronous effect-body call: the first load lands as
+    // soon as the component commits without cascading a render inside the effect.
+    queueMicrotask(() => void loadDepartments());
+
+    // The app's existing invalidation channel: the shared, ref-counted SSE
+    // stream. Board/agent deltas move the counts this rail prints; hq_changed
+    // is the content-free company-scoped invalidation (migration completion,
+    // roster conversion) — both simply ask for one refresh.
+    const release = acquireEventStream(
+      '/api/events/stream',
+      (event) => {
+        switch (event.type) {
+          case 'task_created':
+          case 'task_updated':
+          case 'task_deleted':
+          case 'agent_spawned':
+          case 'agent_completed':
+          case 'hq_changed':
+            scheduleRefresh();
+            break;
+          default:
+            break;
+        }
+      },
+      {
+        // A genuine RE-open means deltas fired while the stream was down, so the
+        // counts on screen may already be wrong: refresh once on reconnect.
+        onOpen: ({ reopened }) => {
+          if (reopened) scheduleRefresh();
+        },
+      },
+    );
+
+    // A tab that comes back into view (or regains focus) may have missed
+    // events while it was away: refresh once on return, never on a timer.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') scheduleRefresh();
+    };
+    const onFocus = () => scheduleRefresh();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+
+    // Backstop only: one refresh per interval, and only while the tab is
+    // visible (see scheduleRefresh's own hidden-tab guard).
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadDepartments();
+    }, 30000);
+
+    return () => {
+      // Bump the generation so any in-flight response is discarded, then
+      // detach every listener and timer this effect installed.
+      generation.current++;
+      release();
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+      clearInterval(interval);
+      if (refreshTimer.current) {
+        clearTimeout(refreshTimer.current);
+        refreshTimer.current = null;
+      }
+    };
+  }, [loadDepartments, scheduleRefresh]);
 
   const filteredDepartments = departments.filter((dept) => {
     if (filter === 'all') return true;
