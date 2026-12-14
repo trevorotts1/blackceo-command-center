@@ -1,3 +1,7 @@
+## [v8.0.34] - 2026-12-14 - Auto-tagged: shipped changes merged since v8.0.33
+
+- Merge pull request #1033 from trevorotts1/zhc-20261213/C/integration-d011-go2
+
 ## [v8.0.33] - 2026-12-13 - Remove client-branded department from shared routing catalog
 
 - Removed the client-branded slug from src/lib/routing/department-groups.json (now byte-identical to the onboarding generated table) and from WS5/WS6 test fixtures that listed it as an operator shape. Fixture totals adjusted (WS6 3435 -> 3433 rows, WS5 measured 63 -> 62 rows).
