@@ -1,10 +1,11 @@
 import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
 import * as fs from 'fs';
 import * as path from 'path';
-import { queryOne } from '@/lib/db';
+import { queryOne, queryAll } from '@/lib/db';
 import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { buildStatePath } from '@/lib/interview/paths';
 import { canonicalDeptSlug, expandDeptSlugAliases } from '@/lib/routing/canonical-slug';
+import { departmentOf } from '@/lib/routing/department-groups';
 import type { Agent } from '@/lib/types';
 
 /**
@@ -88,30 +89,188 @@ function departmentHeadRuntimeId(workspaceId: string | undefined): string | null
  * on the department-group row, the department's own slug row, or its id row.
  * Returns null on a box that has neither — the caller then leaves the task
  * unpinned and lets today's routing answer, exactly as before.
+ *
+ * Z08 (B1-B3) — COMPANY SCOPE. Both lookups used to be company-blind, so on a
+ * box whose database carries two companies the same runtime name in the OTHER
+ * company answered, and `updated_at DESC LIMIT 1` let the newer foreign row
+ * win. The scope is now the authenticated task/service context, and nothing is
+ * returned unless it can be proven inside that company:
+ *   - every join is constrained by `w.company_id` and `w.archived_at IS NULL`;
+ *   - two same-rank rows are AMBIGUOUS and return null (a scoped hold), never
+ *     a first-row or newest-row pick;
+ *   - the runtime binding must also be on this installation's registry, but
+ *     only on a core-roster box — the same gate `resolveSpecialistSessionKey`
+ *     uses, so an unreadable registry never turns into a false negative here;
+ *   - a folded specialty (Video lives inside Creative & Media) resolves its
+ *     live home head while the caller keeps the specialty label it recorded.
  */
-export function departmentHeadAgentId(departmentId: string | null | undefined): string | null {
+export interface DepartmentHeadScope {
+  /** The company derived from the authenticated task/service context. */
+  companyId: string | null | undefined;
+}
+
+export interface DepartmentHeadResolution {
+  /** The head agent row id inside the scoped company, or null (scoped hold). */
+  agentId: string | null;
+  companyId: string | null;
+  /** The identity addressed (bare department or specialty slug). */
+  departmentId: string;
+  /** The department whose head answered when `departmentId` is a folded specialty. */
+  foldedHome: string | null;
+  /** Why no agent answered; null when `agentId` is set. */
+  holdReason: string | null;
+}
+
+/** The runtime id a department group's head agent carries (CORE-01's rule). */
+function headRuntimeIdFor(departmentGroup: string): string {
+  return departmentGroup === 'general' || departmentGroup === 'general-task'
+    ? 'dept-general-task'
+    : `dept-${departmentGroup}`;
+}
+
+/**
+ * True when this installation's registry PROVABLY lacks `runtimeId` (the agent
+ * was retired). An unreadable registry is not proof of absence: a head is a DB
+ * assignment, not a dispatch, so the pre-Z08 behaviour (trust the row) stands
+ * when the registry cannot be read. Off a core box there is no roster gate.
+ */
+function runtimeProvablyRetired(runtimeId: string): boolean {
+  if (!coreRosterModel()) return false;
+  const registry = registeredRuntimeIds();
+  return registry !== null && !registry.has(runtimeId);
+}
+
+/**
+ * One agent row from a company- and workspace-scoped query, or null when the
+ * company holds two equally-ranked rows (ambiguous is a hold, never a pick).
+ * `agentId` is selected first in the SQL, so one projection serves both ranks.
+ */
+function uniqueAgentRow(sql: string, params: unknown[]): { agentId: string | null; ambiguous: boolean } {
+  const rows = queryAll<{ id: string }>(sql, params);
+  if (rows.length === 1) return { agentId: rows[0].id, ambiguous: false };
+  return { agentId: null, ambiguous: rows.length > 1 };
+}
+
+/**
+ * Z08 D5 — a head rank that also carries the agent's runtime id, so a provably
+ * retired runtime is a skip for that rank (never an answer). Same ambiguity
+ * rule as uniqueAgentRow: one live row answers, two are an explicit hold.
+ */
+function uniqueHeadRow(sql: string, params: unknown[]): { agentId: string | null; ambiguous: boolean } {
+  const rows = queryAll<{ id: string; openclaw_agent_id: string | null }>(sql, params)
+    .filter((r) => !r.openclaw_agent_id || !runtimeProvablyRetired(r.openclaw_agent_id));
+  if (rows.length === 1) return { agentId: rows[0].id, ambiguous: false };
+  return { agentId: null, ambiguous: rows.length > 1 };
+}
+
+export function resolveDepartmentHead(
+  departmentId: string | null | undefined,
+  scope: DepartmentHeadScope,
+): DepartmentHeadResolution {
   const dept = (departmentId ?? '').trim().toLowerCase();
-  if (!dept) return null;
-  const runtimeId = dept === 'general' || dept === 'general-task' ? 'dept-general-task' : `dept-${dept}`;
+  const companyId = (scope?.companyId ?? '').trim() || null;
+  const base: DepartmentHeadResolution = {
+    agentId: null,
+    companyId,
+    departmentId: dept,
+    foldedHome: null,
+    holdReason: null,
+  };
+  if (!dept) return { ...base, holdReason: 'no_department_addressed' };
+  // No company in the authenticated context → nothing can be proven. Never
+  // fall back to "the only company in the table": that is the wrong-team pick.
+  if (!companyId) return { ...base, holdReason: 'company_context_missing' };
+
+  // A folded specialty (Video, Graphics, …) answers from its live home when the
+  // specialty itself has no live team in this company.
+  const home = departmentOf(dept);
+  const foldedHome = home !== 'custom' && home !== dept ? home : null;
+
   try {
-    const byBinding = queryOne<{ id: string }>(
-      `SELECT id FROM agents WHERE lower(openclaw_agent_id) = ?
-        ORDER BY CASE WHEN status = 'offline' THEN 1 ELSE 0 END, updated_at DESC LIMIT 1`,
-      [runtimeId],
-    );
-    if (byBinding) return byBinding.id;
-    const byHead = queryOne<{ id: string }>(
-      `SELECT a.id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
-        WHERE w.archived_at IS NULL
-          AND (lower(w.department_group) = ? OR lower(w.slug) = ? OR lower(w.id) = ?)
-        ORDER BY CASE WHEN lower(w.department_group) = ? THEN 0 ELSE 1 END, w.sort_order ASC
-        LIMIT 1`,
-      [dept, dept, dept, dept],
-    );
-    return byHead?.id ?? null;
+    const binding = (group: string) => {
+      const runtimeId = headRuntimeIdFor(group);
+      if (runtimeProvablyRetired(runtimeId)) return { agentId: null, ambiguous: false };
+      // Live first. `LIMIT 2` on each rank makes a duplicate an explicit hold;
+      // the old `updated_at DESC LIMIT 1` is what let a newer foreign row win.
+      const live = uniqueAgentRow(
+        `SELECT a.id FROM agents a JOIN workspaces w ON w.id = a.workspace_id
+          WHERE lower(a.openclaw_agent_id) = ? AND a.status != 'offline'
+            AND w.company_id = ? AND w.archived_at IS NULL
+          ORDER BY a.id LIMIT 2`,
+        [runtimeId, companyId],
+      );
+      if (live.agentId || live.ambiguous) return live;
+      // Z08 (B2/B3) — a disabled runtime is never the head, at either rank. The
+      // pre-Z08 query demoted an offline row but still answered with it as a
+      // last resort, which dispatches work to an agent that will not run it.
+      // A hold is visible on the card; a silent dispatch is not.
+      return { agentId: null, ambiguous: false };
+    };
+
+    const byHeadRanked = (group: string) => {
+      // The department-group row outranks a slug/id row; within one rank two
+      // different heads are ambiguous. A protected live custom team in this
+      // company keeps its own head because it shares the same scope.
+      // Why LIMIT 3: a retired head filtered out after the SQL still leaves room
+      // for one live row to answer — LIMIT 2 could window it out entirely.
+      // ponytail: post-SQL filter instead of registry-aware SQL; swap if ranks grow.
+      const groupRow = uniqueHeadRow(
+        `SELECT a.id, a.openclaw_agent_id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
+          WHERE w.archived_at IS NULL AND w.company_id = ?
+            AND lower(w.department_group) = ? AND a.status != 'offline'
+          ORDER BY a.id LIMIT 3`,
+        [companyId, group],
+      );
+      if (groupRow.agentId || groupRow.ambiguous) return groupRow;
+      return uniqueHeadRow(
+        `SELECT a.id, a.openclaw_agent_id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
+          WHERE w.archived_at IS NULL AND w.company_id = ?
+            AND (lower(w.slug) = ? OR lower(w.id) = ?) AND a.status != 'offline'
+          ORDER BY a.id LIMIT 3`,
+        [companyId, group, group],
+      );
+    };
+
+    // B3 order: the addressed identity's own live team first, then its home.
+    const addressed = [dept, ...(foldedHome ? [foldedHome] : [])];
+    for (const group of addressed) {
+      const bound = binding(group);
+      if (bound.agentId) return { ...base, foldedHome, agentId: bound.agentId };
+      const headed = byHeadRanked(group);
+      if (headed.agentId) return { ...base, foldedHome, agentId: headed.agentId };
+      if (bound.ambiguous || headed.ambiguous) {
+        return {
+          ...base,
+          foldedHome,
+          holdReason:
+            `more than one live head answers '${group}' inside company '${companyId}'; ` +
+            'held for an explicit owner assignment rather than picking one',
+        };
+      }
+    }
+    // A fold that has no live home either remains a hold — never an unpinned card.
+    return {
+      ...base,
+      foldedHome,
+      holdReason: foldedHome
+        ? `no live head for '${dept}' or its home '${foldedHome}' inside company '${companyId}'`
+        : `no live head for '${dept}' inside company '${companyId}'`,
+    };
   } catch {
-    return null;
+    return { ...base, foldedHome, holdReason: `head lookup failed inside company '${companyId}'` };
   }
+}
+
+/**
+ * WS11 — the head's agent id, scoped. Kept as the narrow accessor so existing
+ * callers read one string; `resolveDepartmentHead` is the object contract that
+ * Z12 (preview) and Z22 (runtime source) consume.
+ */
+export function departmentHeadAgentId(
+  departmentId: string | null | undefined,
+  scope: DepartmentHeadScope,
+): string | null {
+  return resolveDepartmentHead(departmentId, scope).agentId;
 }
 
 /**

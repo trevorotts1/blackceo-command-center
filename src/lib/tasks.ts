@@ -2822,6 +2822,8 @@ export interface CreateTaskCoreInput {
   idempotency_company_id?: string | null;
   idempotency_payload_hash?: string;
   routing_hold_reason?: string | null;
+  /** Z12 (D1b) — the routing decision's reason, stamped when the caller pre-assigns the agent (skipping the in-process routing block that would otherwise write it). */
+  routing_reason?: string | null;
   /** Planning Mode: stamp the planning hold at INSERT time so routing/dispatch skip the task. */
   planning_mode?: boolean;
   persona_bundle?: PersonaBundle | null;
@@ -3289,6 +3291,7 @@ export async function createTaskCore(
     }
     if (input.planning_mode) run('UPDATE tasks SET planning_session_key=? WHERE id=?', [PLANNING_PENDING_KEY, id]);
     if (input.routing_hold_reason) run('UPDATE tasks SET dispatch_hold=1, routing_reason=?, routing_wait_owner=? WHERE id=?', [input.routing_hold_reason, 'SYSTEM', id]);
+    else if (input.routing_reason) run('UPDATE tasks SET routing_reason=? WHERE id=?', [input.routing_reason, id]);
     // INTAKE LANE (migration 153) — written after the insert, the same shape
     // routing_hold_reason uses, so the canonical INSERT column list stays as it
     // was and a pre-153 box simply ignores the write. Only touched when the
@@ -3331,7 +3334,7 @@ export async function createTaskCore(
   // a task only stays on the CEO when it genuinely scores to a master agent.
   let resolvedAgentId: string | null = input.assigned_agent_id || null;
   let routedDepartment: string | null = taskDepartment || null;
-  let routedReason: string | null = null;
+  let routedReason: string | null = input.routing_reason ?? null;
   if (!resolvedAgentId && !input.routing_hold_reason) {
     // Unit 3.4 — CAPABILITY MANIFEST gate BEFORE assigning: a podcast task must
     // NEVER be routed to (or stamped with) a podcast agent id on a box whose

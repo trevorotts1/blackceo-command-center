@@ -700,6 +700,10 @@ export const CreateAdCampaignSchema = z.object({
     .array(z.object({ slug: AdStageSlug, title: z.string().max(500).optional() }))
     .max(50)
     .optional(),
+  // Z08 (B1) — the company the producer claims. Checked at the boundary against
+  // the service call's authenticated tenant context (ad-campaigns.campaignCompany);
+  // a disagreeing claim is refused, never silently overridden.
+  company_id: z.string().min(1).max(128).optional().nullable(),
 });
 
 // LOCKSTEP: ad-campaign stage cards have their OWN narrower status set
