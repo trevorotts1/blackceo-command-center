@@ -237,7 +237,10 @@ async function main(): Promise<void> {
    * Only embed-text inputs are hashed (name, description, keywords, first 8 step
    * names), so a pure department move (migration 188) is never stale.
    */
-  type StoredRow = { sop_id: string; embedded_at: string; content_sha: string | null; embedding_model: string };
+  type StoredRow = {
+    sop_id: string; embedded_at: string; content_sha: string | null;
+    embedding_model: string; embedding_dims: number | null;
+  };
 
   const asUtcMs = (value: string | null | undefined): number => {
     const s = (value ?? '').trim();
@@ -273,15 +276,21 @@ async function main(): Promise<void> {
     try {
       const liveSOPsForText = queryAll<SOP>('SELECT * FROM sops WHERE deleted_at IS NULL', []);
       const storedRowsForText = queryAll<StoredRow>(
-        'SELECT sop_id, embedded_at, content_sha, embedding_model FROM sop_embeddings',
+        'SELECT sop_id, embedded_at, content_sha, embedding_model, embedding_dims FROM sop_embeddings',
         []
       );
       const storedByIdForText = new Map(storedRowsForText.map((r) => [r.sop_id, r]));
-      const activeModelForText = resolveEmbeddingProvider().model || null;
+      const activeProviderForText = resolveEmbeddingProvider();
+      const activeModelForText = activeProviderForText.model || null;
+      const activeDimsForText = activeProviderForText.dims || 0;
       for (const sop of liveSOPsForText) {
         const row = storedByIdForText.get(sopEmbeddingRowKey(sop));
         if (!row) continue;
         if (activeModelForText && row.embedding_model !== activeModelForText) continue;
+        // Z28 B1: a wrong-width row is already reported in its own bucket by
+        // checkSOPEmbeddingStaleness — counting it here too would double-report
+        // one row as both a width and a text problem.
+        if (activeDimsForText > 0 && row.embedding_dims != null && row.embedding_dims !== activeDimsForText) continue;
         const reason = contentStaleReason(sop, row);
         if (reason === 'changed') contentChanged++;
         else if (reason === 'unrecorded') contentUnrecorded++;
@@ -296,6 +305,8 @@ async function main(): Promise<void> {
     console.log(`  Active model                        : ${s.activeModel || '(none configured)'}`);
     console.log(`  Live procedures with NO vector      : ${s.missing}`);
     console.log(`  Vectors on a different model        : ${s.wrongModel}`);
+    // Z28 B1: incompatible WIDTH is its own bucket, never folded into absent/stale.
+    console.log(`  Vectors on the active model, wrong width: ${s.wrongDims}`);
     console.log(`  Vectors older than the SOP text     : ${s.contentChanged}`);
     console.log(`  Unstamped, SOP edited since vector  : ${s.unverifiedDirty}`);
     console.log(`  Unstamped, provably unchanged       : ${s.unverifiedSafe} (stampable, no re-embed)`);
@@ -316,7 +327,10 @@ async function main(): Promise<void> {
       if (cov.offActiveModel > 0) {
         console.log(`  ⚠️  ACTION REQUIRED: ${cov.offActiveModel} live vector(s) are on a model other than ${s.activeModel || '(active)'}.`);
       }
-      console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale, cov.missingVector, cov.offActiveModel)} row(s) must be re-embedded.`);
+      if (s.wrongDims > 0) {
+        console.log(`  ⚠️  ACTION REQUIRED: ${s.wrongDims} live vector(s) are on ${s.activeModel} but a width other than the active one — invisible to semantic search.`);
+      }
+      console.log(`  ACTION REQUIRED: ${Math.max(s.needsEmbed, staleGoogle.stale, cov.missingVector, cov.offActiveModel, s.wrongDims)} row(s) must be re-embedded.`);
       console.log('  Run: tsx scripts/backfill-sop-embeddings.ts   (a normal run re-embeds exactly these rows)');
       process.exit(1); // non-zero so CI / health checks can detect this state
     }
@@ -577,9 +591,20 @@ async function main(): Promise<void> {
 
   console.log('');
   const uniqueSkipped = [...new Set(skippedIds)];
+  // Z28 B3: `embedded` is the only count that reflects work actually persisted.
+  // `Total` is what this run ATTEMPTED, so it must never be presented as
+  // completion when the run stopped early — the true backlog is total minus
+  // embedded. A quota-hit row is counted in `failed` and every unattempted row
+  // in `skippedIds`, so neither of those is a completion signal either.
+  const remaining = Math.max(toEmbed.length - embedded, 0);
+  const complete = remaining === 0 && !quotaHit;
   console.log(
-    `[backfill-sop-embeddings] Done. Embedded: ${embedded}, Failed: ${failed}, Skipped: ${uniqueSkipped.length}, ` +
+    `[backfill-sop-embeddings] ${complete ? 'Complete' : 'Partial'}. ` +
+    `Embedded: ${embedded}, Failed: ${failed}, Skipped: ${uniqueSkipped.length}, ` +
     `Total: ${toEmbed.length}${quotaHit ? ' (stopped early — quota limit)' : ''}`
+  );
+  console.log(
+    `[backfill-sop-embeddings] True backlog (rows still without a current vector): ${remaining}`
   );
   // ponytail: ids bounded 20 each — 688 missing would flood log on quota/deadline stop; counts above stay exact, rerun is missing-only so full list unnecessary. Upgrade: env SOP_EMBEDDING_ID_LIST_LIMIT.
   const _boundIds = (ids: string[]): string => ids.slice(0, 20).join(',') + (ids.length > 20 ? ` (+${ids.length - 20} more)` : '');

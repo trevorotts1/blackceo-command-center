@@ -393,13 +393,20 @@ export interface SOPStaleReport {
   missing: number;
   /** Vectors on a model other than the active one. */
   wrongModel: number;
+  /**
+   * Vectors on the active MODEL but a different WIDTH (Z28 B2). Garbage or
+   * truncated rows, `SOP_EMBEDDING_DIMS` changes, or a model that was re-pinned
+   * to a different output_dimensionality. rankSOPsBySemantic matches model AND
+   * dims, so these rows are otherwise invisible to search forever.
+   */
+  wrongDims: number;
   /** Vectors whose stored content_sha differs from today's embed text. */
   contentChanged: number;
   /** Vectors with no content_sha, on a procedure NOT edited after the vector was made (safe to stamp). */
   unverifiedSafe: number;
   /** Vectors with no content_sha, on a procedure edited after the vector was made (cannot be proven). */
   unverifiedDirty: number;
-  /** missing + wrongModel + contentChanged + unverifiedDirty — the rows a run must re-embed. */
+  /** missing + wrongModel + wrongDims + contentChanged + unverifiedDirty — the rows a run must re-embed. */
   needsEmbed: number;
   /** Ids of the rows that need an embed, so a run touches exactly those. */
   needsEmbedIds: string[];
@@ -411,7 +418,8 @@ export interface SOPStaleReport {
 
 /**
  * Every live procedure's vector, checked against the active provider model and
- * against today's embed text. Read-only; never embeds and never writes.
+ * dimensions and against today's embed text. Read-only; never embeds and never
+ * writes.
  *
  * A procedure edited on Dec 7-8 after a Nov-13 vector is found by `content_sha`
  * (exact), not by comparing `updated_at` > `embedded_at` — that comparison is
@@ -422,7 +430,7 @@ export interface SOPStaleReport {
 export function checkSOPEmbeddingStaleness(): SOPStaleReport {
   const provider = resolveEmbeddingProvider();
   const empty: SOPStaleReport = {
-    missing: 0, wrongModel: 0, contentChanged: 0, unverifiedSafe: 0, unverifiedDirty: 0,
+    missing: 0, wrongModel: 0, wrongDims: 0, contentChanged: 0, unverifiedSafe: 0, unverifiedDirty: 0,
     needsEmbed: 0, needsEmbedIds: [], stampIds: [], activeModel: provider.model, tablePresent: false,
   };
   const db = getDb();
@@ -440,9 +448,9 @@ export function checkSOPEmbeddingStaleness(): SOPStaleReport {
        FROM sops WHERE deleted_at IS NULL`,
     []
   );
-  const byId = new Map<string, { embedding_model: string; content_sha: string | null; embedded_at: string }>();
-  for (const r of queryAll<{ sop_id: string; embedding_model: string; content_sha: string | null; embedded_at: string }>(
-    `SELECT sop_id, embedding_model, ${hasSha ? 'content_sha' : 'NULL AS content_sha'}, embedded_at FROM sop_embeddings`,
+  const byId = new Map<string, { embedding_model: string; embedding_dims: number | null; content_sha: string | null; embedded_at: string }>();
+  for (const r of queryAll<{ sop_id: string; embedding_model: string; embedding_dims: number | null; content_sha: string | null; embedded_at: string }>(
+    `SELECT sop_id, embedding_model, embedding_dims, ${hasSha ? 'content_sha' : 'NULL AS content_sha'}, embedded_at FROM sop_embeddings`,
     []
   )) {
     byId.set(r.sop_id, r);
@@ -459,6 +467,15 @@ export function checkSOPEmbeddingStaleness(): SOPStaleReport {
     }
     if (provider.name !== 'none' && row.embedding_model !== provider.model) {
       report.wrongModel++;
+      report.needsEmbedIds.push(id);
+      continue;
+    }
+    if (provider.name !== 'none' && provider.dims > 0
+        && row.embedding_dims != null && row.embedding_dims !== provider.dims) {
+      // Z28 B2: right model name, wrong width. rankSOPsBySemantic requires
+      // model AND dims to match, so this row is dead weight to semantic search
+      // while every model-only count says the procedure is covered.
+      report.wrongDims++;
       report.needsEmbedIds.push(id);
       continue;
     }
