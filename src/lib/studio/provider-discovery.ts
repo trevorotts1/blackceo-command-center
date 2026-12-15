@@ -327,7 +327,7 @@ export function extractOpenclawProviderKeys(
     if (!key) continue;
     // An env REFERENCE ($NAME, ${NAME}, bare NAME) is not a key: resolve it from
     // process.env / openclaw.json env / the caller's lookup, else SKIP it. Never
-    // hydrate a placeholder as a credential (Sheila Reynolds, 2026-10: literal
+    // hydrate a placeholder as a credential (a client box, 2026-10: literal
     // "GEMINI_API_KEY" became GOOGLE_API_KEY -> Google 400).
     const refName = envReferenceName(key);
     let value = key;

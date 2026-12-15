@@ -156,7 +156,7 @@ def test_routed_and_local_boxes_are_clean(tmp_path):
                             "probe_match": None},
     }
     gate = Gate(tmp_path, boxes, {k: {"ssh_target": None} for k in boxes},
-                tokens={"rescue-clientc.zerohumanworkforce.com": "LYRIC"})
+                tokens={"rescue-clientc.zerohumanworkforce.com": "CLIENT_C"})
     result = gate.reconcile()
     assert _kinds(result) == [], result
 
