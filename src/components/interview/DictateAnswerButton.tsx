@@ -3,31 +3,25 @@
 /**
  * DictateAnswerButton — SPEAK-your-answer affordance for the /interview surface.
  *
- * Restores the audio-or-text promise of the AI Workforce Interview: every
- * question can be answered by typing OR by voice. This is a thin, shared
- * wrapper around <MicDictateButton> (the Web Speech API dictation control the
- * task board already ships) that owns the interim-transcript merge so the two
- * interview consumers — the structured QuestionCard and the free-form
- * ConversationPane — never duplicate it:
+ * Every question can be answered by typing OR by voice. This wrapper is shared
+ * by the structured QuestionCard and the free-form ConversationPane so neither
+ * duplicates the merge rule.
  *
- *   • interim results REPLACE the previous interim chunk at the end of the
- *     field (live "what I'm hearing" feedback while the owner speaks);
- *   • the final result COMMITS in place of the interim chunk.
+ * Voice goes through <RecordAnswerButton>: the browser records, the box's own
+ * POST /api/interview/transcribe turns the recording into text on the server
+ * (through the fleet n8n voice service), and the words are ADDED to the end of
+ * the SAME controlled field the owner could have typed into. It used to rely on
+ * the browser's own speech service, which is missing in app web views and
+ * failed without a word to the owner.
  *
- * The dictated text lands in the SAME controlled field the owner could have
- * typed into, and is submitted through the SAME write path
- * (/api/interview/answer or /api/interview/turn) — voice input never invents a
- * new persistence route, so every anti-fabrication/provenance gate is
- * inherited unchanged.
- *
- * Graceful degradation is inherited from MicDictateButton: browsers without
- * SpeechRecognition (e.g. Firefox) render a disabled mic with a tooltip; the
- * text path is always available. Chrome/Edge/Safari — including iOS Safari —
- * support dictation, so the phone experience keeps both modes.
+ * The text is submitted through the SAME write path (/api/interview/answer or
+ * /api/interview/turn) as a typed answer, and only when the owner presses
+ * Continue — voice input never invents a new persistence route, so every
+ * anti-fabrication/provenance gate is inherited unchanged.
  */
 
-import { useRef } from 'react';
-import { MicDictateButton } from '@/components/MicDictateButton';
+import { useCallback, useEffect, useRef } from 'react';
+import RecordAnswerButton from './RecordAnswerButton';
 
 export interface DictateAnswerButtonProps {
   /** The current value of the controlled field this button dictates into. */
@@ -36,14 +30,16 @@ export interface DictateAnswerButtonProps {
   onChange: (next: string) => void;
   /** Disable while the field is submitting. */
   disabled?: boolean;
-  /** Tooltip / aria label ("Speak your answer" by default). */
+  /** Kept for callers; the button names itself ("Tap to talk"). */
   label?: string;
   /** Extra classes for the underlying button. */
   className?: string;
+  /** A plain sentence about the mic to show under the box (null clears it). */
+  onStatus?: (message: string | null) => void;
 }
 
 /** Merge a dictation chunk onto the base text with a natural separator. */
-function mergeChunk(base: string, chunk: string): string {
+export function mergeChunk(base: string, chunk: string): string {
   const separator = base && !base.endsWith(' ') && !base.endsWith('\n') ? ' ' : '';
   return base + separator + chunk;
 }
@@ -52,28 +48,25 @@ export default function DictateAnswerButton({
   value,
   onChange,
   disabled = false,
-  label = 'Speak your answer',
   className = '',
+  onStatus,
 }: DictateAnswerButtonProps) {
-  // The in-flight interim chunk, so each new interim REPLACES the previous one
-  // instead of stacking (same pattern the task board's dictation uses).
-  const interimRef = useRef('');
+  // The text arrives after the upload; merge onto what is in the box THEN.
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  }, [value]);
 
-  const handleTranscript = (text: string, isFinal: boolean) => {
-    const prevInterim = interimRef.current;
-    const base =
-      prevInterim && value.endsWith(prevInterim)
-        ? value.slice(0, value.length - prevInterim.length).replace(/[ ]$/, '')
-        : value;
-    interimRef.current = isFinal ? '' : text;
-    onChange(mergeChunk(base, text));
-  };
+  const handleText = useCallback(
+    (text: string) => onChange(mergeChunk(valueRef.current, text)),
+    [onChange],
+  );
 
   return (
-    <MicDictateButton
-      label={label}
+    <RecordAnswerButton
+      onText={handleText}
+      onStatus={onStatus}
       disabled={disabled}
-      onTranscript={handleTranscript}
       className={className}
     />
   );

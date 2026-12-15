@@ -204,6 +204,11 @@ export default defineConfig({
       // 22-a (G6) — a failed action shows plain words from plain-error.ts: no
       // path, no code, no raw server text; the text passes checkPlainMessage.
       'tests/component/plain-error-render.test.tsx',
+      // Interview mic: recording -> /api/interview/transcribe -> words in the box,
+      // nothing submitted, a plain sentence on every failure.
+      'tests/component/interview-record-answer.test.tsx',
+      // "Help me answer": follow-ups, idea, Use / Copy / Tell me more; never saves.
+      'tests/component/interview-help-me-answer.test.tsx',
     ],
     env: { NODE_ENV: 'test' },
     testTimeout: 15000,
