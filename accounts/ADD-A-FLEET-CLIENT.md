@@ -25,7 +25,7 @@ new client is added the SAME way every time and never half-added again.
 | **SSH key** | `~/.ssh/id_ed25519` (+ `.pub`) | the credential for ALL boxes; per-client `~/.ssh/known_hosts_<client>` |
 
 **Iron rule (already enforced — keep it):** a secret VALUE never appears in any `.md`. The `.md` files name
-the env var (e.g. `CF_ACCESS_KAREN_SVC_CLIENT_SECRET`); the value lives only in `~/.openclaw/secrets/.env`.
+the env var (e.g. `CF_ACCESS_JANE_DOE_SVC_CLIENT_SECRET`); the value lives only in `~/.openclaw/secrets/.env`.
 `~/clawd/` is git-tracked, so a pasted value = a leak.
 
 ---
