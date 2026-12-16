@@ -43,6 +43,7 @@ import ColorPickerCard from '@/components/interview/ColorPickerCard';
 import LogoDropCard from '@/components/interview/LogoDropCard';
 import DictateAnswerButton from '@/components/interview/DictateAnswerButton';
 import IDontKnowButton, { RecommendationCard } from '@/components/interview/IDontKnowButton';
+import HelpMeAnswer from '@/components/interview/HelpMeAnswer';
 import DepartmentBoard from '@/components/interview/DepartmentBoard';
 import registryRaw from '@/lib/interview-questions.v2.json';
 
@@ -586,6 +587,7 @@ function TextControl({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [followUp, setFollowUp] = useState<string | null>(null);
+  const [micStatus, setMicStatus] = useState<string | null>(null);
   const multiline = (question.minChars ?? 0) >= 10;
   const hasKnown = !!(question.knownValue && question.knownValue.trim());
 
@@ -697,12 +699,18 @@ function TextControl({
             if (error) setError(null);
           }}
           disabled={busy}
-          /* K4 (DEC8): min-h/min-w rather than h-10/w-10, because MicDictateButton
+          onStatus={setMicStatus}
+          /* K4 (DEC8): min-h/min-w rather than h-10/w-10, because the mic button
              ships w-8 h-8 and same-property utilities resolve by stylesheet order
              (measured 32x32 on an iPhone 15). A minimum cannot be overridden. */
           className="mb-1 min-h-[2.75rem] min-w-[2.75rem] shrink-0"
         />
       </div>
+      {micStatus && (
+        <p className="iv-help" role="status">
+          {micStatus}
+        </p>
+      )}
 
       {followUp && (
         <p className="iv-help" role="status">
@@ -726,6 +734,15 @@ function TextControl({
             : undefined
         }
         submitLabel="Continue"
+      />
+
+      <HelpMeAnswer
+        questionId={question.id}
+        draft={value}
+        onUse={(text) => {
+          setValue(text);
+          if (error) setError(null);
+        }}
       />
 
       {question.allowUnsure && (

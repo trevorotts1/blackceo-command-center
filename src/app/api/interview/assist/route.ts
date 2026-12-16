@@ -16,6 +16,18 @@
  * detail is ever returned: failure text belongs in the server log.
  *
  * Response: { ok: true, suggestions: string[], pending: false }.
+ *
+ * "Help me answer" (`mode: 'coach'`, Trevor's order 2026-12-15): the same one
+ * message into the same session, but the helper may ask the owner ONE short
+ * follow-up question at a time (`ASK:`) or give a suggested answer built only
+ * from what the owner said (`ANSWER:`). The browser holds the little
+ * conversation and sends it back each call, so the server keeps no state. The
+ * suggestion only fills the box; the owner still presses Continue. With no
+ * `mode` the route behaves exactly as above.
+ *
+ * Coach response: { ok: true, kind: 'ask', question } |
+ *                 { ok: true, kind: 'answer', answer } |
+ *                 { ok: true, kind: 'fallback', suggestions }.
  */
 
 import { createRequire } from 'node:module';
@@ -41,10 +53,37 @@ const MAX_SUGGESTION_CHARS = 200;
 /** How many example answers the owner is offered. */
 const MAX_SUGGESTIONS = 3;
 
+/** Coach mode: a follow-up question longer than this is not one short question. */
+const MAX_COACH_QUESTION_CHARS = 300;
+/** Coach mode: a suggested answer longer than this is refused. */
+const MAX_COACH_ANSWER_CHARS = 600;
+/** Coach mode: after this many follow-ups the helper must answer. */
+const COACH_FOLLOW_UPS = 3;
+/** Coach mode: the most helper calls one question may make. */
+const MAX_COACH_CALLS_PER_QUESTION = 8;
+
 const requestSchema = z.object({
   /** Registry question id the owner is stuck on. */
   questionId: z.string().min(1).max(128),
+  /** "Help me answer": follow-up questions, then a suggested answer. */
+  mode: z.literal('coach').optional(),
+  /** What the owner has typed in the box so far. */
+  draft: z.string().max(2000).optional(),
+  /** The follow-up questions asked so far and the owner's replies. */
+  exchanges: z
+    .array(z.object({ q: z.string().max(500), a: z.string().max(500) }))
+    .max(6)
+    .optional(),
+  /** "Tell me more": the owner wants a better answer. */
+  more: z.boolean().optional(),
+  /** "Skip the questions": answer now. */
+  answerNow: z.boolean().optional(),
 });
+
+type CoachBody = z.infer<typeof requestSchema>;
+
+// shortcut: in-memory, resets on restart and is per process; move to the DB if abuse is ever seen.
+const coachCalls = new Map<string, number>();
 
 interface RegistryQuestion {
   id: string;
@@ -120,6 +159,61 @@ function helperMessage(prompt: string, answered: Record<string, string>): string
   ];
   if (known.length) lines.push(`What we know: ${known.join(', ')}.`);
   return lines.join('\n');
+}
+
+/** Coach mode: true when the helper must give an answer, not another question. */
+function coachMustAnswer(body: Pick<CoachBody, 'exchanges' | 'more' | 'answerNow'>): boolean {
+  const asked = body.exchanges?.length ?? 0;
+  if (body.answerNow || asked >= 6) return true;
+  return !body.more && asked >= COACH_FOLLOW_UPS;
+}
+
+/** The one "Help me answer" message (owner's own words plus gate-accepted facts only). */
+function coachMessage(
+  prompt: string,
+  answered: Record<string, string>,
+  body: Pick<CoachBody, 'draft' | 'exchanges' | 'more' | 'answerNow'>,
+): string {
+  const known: string[] = [];
+  if (answered.company_name) known.push(`company "${answered.company_name}"`);
+  if (answered.industry) known.push(`business "${answered.industry}"`);
+  if (answered.what_you_sell) known.push(`sells "${answered.what_you_sell}"`);
+  const lines = [
+    '[INTERVIEW-HELPER] You are helping a business owner find their own answer to one setup question. ' +
+      'Do not start an interview. Do not create tasks. Reply with exactly one line and nothing else: ' +
+      'either "ASK: " and one short, friendly follow-up question in plain words that helps them say more, ' +
+      'or "ANSWER: " and a suggested answer in their voice (I, we, our), built only from what they said. ' +
+      `Never make up names, numbers or facts. Keep the answer under ${MAX_COACH_ANSWER_CHARS} characters.`,
+  ];
+  if (coachMustAnswer(body)) {
+    lines.push('You have asked enough questions. Reply with "ANSWER: " now.');
+  } else if (body.more) {
+    lines.push('They want a better answer. Ask one more question with "ASK: ", or give a better answer with "ANSWER: ".');
+  }
+  lines.push(`Question: ${prompt}`);
+  if (known.length) lines.push(`What we know: ${known.join(', ')}.`);
+  const draft = body.draft?.trim();
+  lines.push(`Their answer so far: ${draft ? draft : '(nothing yet)'}`);
+  for (const ex of body.exchanges ?? []) {
+    lines.push(`You asked: ${ex.q.trim()}`);
+    lines.push(`They said: ${ex.a.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+/** Strict reading of the coach reply: one ASK: or ANSWER: line, or null. */
+function parseCoachReply(
+  reply: string,
+): { kind: 'ask'; question: string } | { kind: 'answer'; answer: string } | null {
+  const text = reply.trim();
+  const match = /^(ASK|ANSWER):\s*([\s\S]+)$/i.exec(text);
+  if (!match) return null;
+  const content = match[2].replace(/\s+/g, ' ').trim();
+  if (!content) return null;
+  if (match[1].toUpperCase() === 'ASK') {
+    return content.length <= MAX_COACH_QUESTION_CHARS ? { kind: 'ask', question: content } : null;
+  }
+  return content.length <= MAX_COACH_ANSWER_CHARS ? { kind: 'answer', answer: content } : null;
 }
 
 /** First three non-empty reply lines that are short enough to tap. */
@@ -266,8 +360,11 @@ export async function POST(req: NextRequest) {
   }
 
   const fallback = registrySuggestions(question);
+  const coach = body.mode === 'coach';
   const giveSomethingToTap = () =>
-    NextResponse.json({ ok: true, suggestions: fallback, pending: false });
+    coach
+      ? NextResponse.json({ ok: true, kind: 'fallback', suggestions: fallback })
+      : NextResponse.json({ ok: true, suggestions: fallback, pending: false });
 
   if (!tenant.context) return giveSomethingToTap();
 
@@ -278,6 +375,13 @@ export async function POST(req: NextRequest) {
     [tenant.context.tenantId],
   )?.gateway_session_id;
   if (!sessionId) return giveSomethingToTap();
+
+  if (coach) {
+    const key = `${tenant.context.tenantId}:${question.id}`;
+    const calls = (coachCalls.get(key) ?? 0) + 1;
+    coachCalls.set(key, calls);
+    if (calls > MAX_COACH_CALLS_PER_QUESTION) return giveSomethingToTap();
+  }
 
   const client = await interviewClient(req);
   if (!client) return giveSomethingToTap();
@@ -291,7 +395,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    await client.sendMessage(sessionId, helperMessage(plainPrompt(question), answeredValues()));
+    await client.sendMessage(
+      sessionId,
+      coach
+        ? coachMessage(plainPrompt(question), answeredValues(), body)
+        : helperMessage(plainPrompt(question), answeredValues()),
+    );
   } catch (err) {
     // Never the raw reason: it belongs in the log, not on the owner's screen.
     console.error('[interview/assist] the gateway did not accept the helper message', err);
@@ -304,6 +413,16 @@ export async function POST(req: NextRequest) {
     baselineCount,
     Date.now() + ASSIST_TIMEOUT_MS,
   );
+  if (coach) {
+    const parsed = reply ? parseCoachReply(reply) : null;
+    // A question after "answer now" breaks the rule: the owner gets ideas instead.
+    if (!parsed || (parsed.kind === 'ask' && coachMustAnswer(body))) return giveSomethingToTap();
+    return NextResponse.json(
+      parsed.kind === 'ask'
+        ? { ok: true, kind: 'ask', question: parsed.question }
+        : { ok: true, kind: 'answer', answer: parsed.answer },
+    );
+  }
   const suggestions = reply ? suggestionsFromReply(reply) : [];
   return NextResponse.json({
     ok: true,
