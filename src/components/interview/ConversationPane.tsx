@@ -61,6 +61,7 @@ export default function ConversationPane({
   className,
 }: ConversationPaneProps) {
   const canSend = input.trim().length > 0 && !sending;
+  const [micStatus, setMicStatus] = useState<string | null>(null);
 
   // Auto-scroll when reactions or questions change.
   useEffect(() => {
@@ -151,6 +152,7 @@ export default function ConversationPane({
             onChange={onInput}
             disabled={sending}
             className="h-11 w-11 shrink-0"
+            onStatus={setMicStatus}
           />
           <button
             type="button"
@@ -171,6 +173,11 @@ export default function ConversationPane({
             )}
           </button>
         </div>
+        {micStatus && (
+          <p className="text-sm text-slate-600" role="status">
+            {micStatus}
+          </p>
+        )}
 
         {/* "I Don't Know" Button */}
         <IDontKnowButton

@@ -516,16 +516,21 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // no bearer pattern). It is not webhook-gated, so both censuses move by exactly one:
   // 170 mutating, 7 webhook-protected (unchanged), 163 non-webhook. Measured on this
   // tree with this file's own scanner; merge-base 45d8cc33 measures 169/162.
-  it('API routes exporting a mutating method: 170 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(170);
+  // re-derived 2026-12-15 for the interview mic: POST /api/interview/transcribe
+  // adds one mutating route. The owner's browser calls it (RecordAnswerButton,
+  // session cookie + CSRF + resolveInterviewTenant/refuseUnverifiedTenant,
+  // never a bearer), so it is interface-classified, not webhook-gated, and the
+  // bearer totals stand: 171 mutating, 7 webhook-protected, 164 non-webhook.
+  it('API routes exporting a mutating method: 171 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(171);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 163 (170 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(163);
+  it('non-webhook write routes: 164 (171 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(164);
   });
 
   it('interface call templates found by multi-line scanner', () => {
