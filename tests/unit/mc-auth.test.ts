@@ -23,6 +23,7 @@ import {
   isAuthFailureStatus,
   MissionControlWriteError,
   renderWriteBackInstructions,
+  loopbackTenantHost,
 } from '../../src/lib/mc-auth';
 
 // Snapshot + restore the env keys these tests mutate.
@@ -136,4 +137,42 @@ test('MissionControlWriteError: auth statuses carry a token-named hint', () => {
 
   const otherErr = new MissionControlWriteError(500, 'http://x/api/tasks/1/activities', 'boom');
   assert.doesNotMatch(otherErr.message, /AUTH failure/, 'non-auth failures do not claim an auth problem');
+});
+
+test('renderWriteBackInstructions: on a registry box the loopback calls also carry the public Host', () => {
+  const saved = {
+    MC_TENANT_REGISTRY_JSON: process.env.MC_TENANT_REGISTRY_JSON,
+    CC_PUBLIC_URL: process.env.CC_PUBLIC_URL,
+    MC_TENANT_PUBLIC_URL: process.env.MC_TENANT_PUBLIC_URL,
+  };
+  try {
+    delete process.env.CC_PUBLIC_URL;
+    delete process.env.MC_TENANT_PUBLIC_URL;
+    process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({
+      'box.example.com': { kind: 'self', tenantId: 't', companyId: 'c', installationId: 'i' },
+    });
+    const msg = renderWriteBackInstructions('http://localhost:4000', 'task-abc', 'file', '/out/x.html');
+    assert.equal((msg.match(/Header: Host: box\.example\.com/g) || []).length, 3, 'Host on all 3 calls');
+    assert.match(msg, /-H "Host: box\.example\.com"/);
+    assert.equal(loopbackTenantHost('http://127.0.0.1:4000'), 'box.example.com');
+    assert.equal(loopbackTenantHost('https://box.example.com'), null, 'a non-loopback URL needs no Host');
+
+    // A registry that registers loopback itself, or no registry, needs no Host.
+    process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ localhost: { kind: 'self' }, 'box.example.com': { kind: 'self' } });
+    assert.equal(loopbackTenantHost('http://localhost:4000'), null);
+    delete process.env.MC_TENANT_REGISTRY_JSON;
+    const plain = renderWriteBackInstructions('http://localhost:4000', 'task-abc', 'file', '/out/x.html');
+    assert.doesNotMatch(plain, /Host:/, 'no registry -> unchanged instructions');
+
+    // Two self hosts: the configured public URL picks one.
+    process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ 'a.example': { kind: 'self' }, 'b.example': { kind: 'self' } });
+    assert.equal(loopbackTenantHost('http://localhost:4000'), null, 'ambiguous without a public URL');
+    process.env.MC_TENANT_PUBLIC_URL = 'https://b.example';
+    assert.equal(loopbackTenantHost('http://localhost:4000'), 'b.example');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

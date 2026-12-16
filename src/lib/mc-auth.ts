@@ -130,6 +130,40 @@ export class MissionControlWriteError extends Error {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/**
+ * The Host header a loopback call to this Command Center must carry, or null.
+ *
+ * On a box with a tenant registry (MC_TENANT_REGISTRY_JSON) and no loopback
+ * entry, a bearer call to http://localhost:4000 gets 403
+ * unverified_tenant_registration: production only answers a REGISTERED
+ * hostname. That gate is correct and is not loosened here; the caller sends
+ * the box's own registered public hostname as Host on the loopback socket
+ * instead. Same rule as openclaw-onboarding shared-utils/cc_loopback_host.py:
+ * the public URL's host when it is registered, else the single `self` entry.
+ * Never throws.
+ */
+export function loopbackTenantHost(baseUrl: string): string | null {
+  try {
+    if (!LOOPBACK_HOSTS.has(new URL(baseUrl).hostname)) return null;
+    const raw = (process.env.MC_TENANT_REGISTRY_JSON || '').trim();
+    if (!raw) return null;
+    const reg = JSON.parse(raw) as Record<string, { kind?: string } | null>;
+    if (!reg || typeof reg !== 'object' || Array.isArray(reg)) return null;
+    const keys = Object.keys(reg);
+    const hostOf = (k: string) => new URL(`http://${k}`).hostname;
+    if (keys.length === 0 || keys.some((k) => LOOPBACK_HOSTS.has(hostOf(k)))) return null;
+    const publicUrl = (process.env.CC_PUBLIC_URL || process.env.MC_TENANT_PUBLIC_URL || '').trim();
+    const publicHost = publicUrl ? new URL(publicUrl).host : '';
+    if (publicHost && keys.includes(publicHost)) return publicHost;
+    const selfs = keys.filter((k) => reg[k]?.kind === 'self' && !LOOPBACK_HOSTS.has(hostOf(k)));
+    return selfs.length === 1 ? selfs[0] : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The exact write-back instruction block handed to a dispatched agent, telling
  * it to authenticate every task-API call with the canonical bearer. Shared by
@@ -149,21 +183,28 @@ export function renderWriteBackInstructions(
   outputPathHint: string,
   executionId?: string,
 ): string {
+  const host = loopbackTenantHost(missionControlUrl);
+  const hostNote = host
+    ? `\nThis box only answers calls that name its own web address, so ALSO send
+\`-H "Host: ${host}"\` on EVERY request below (without it the call gets 403
+unverified_tenant_registration).`
+    : '';
+  const hostLine = host ? `\n   Header: Host: ${host}` : '';
   return `**IMPORTANT:** After completing work, you MUST call these APIs. Every
 call MUST authenticate with the Command Center bearer token from your
 environment — send the header \`-H "Authorization: Bearer $MC_API_TOKEN"\` on
 EVERY request below (it is the same token the box was provisioned with; do NOT
 use OPENCLAW_GATEWAY_TOKEN — that is the bridge token and will 401). Omitting
 the header returns 401 Unauthorized and your finished work never leaves
-in_progress.
+in_progress.${hostNote}
 1. Log activity: POST ${missionControlUrl}/api/tasks/${taskId}/activities
-   Header: Authorization: Bearer $MC_API_TOKEN
+   Header: Authorization: Bearer $MC_API_TOKEN${hostLine}
    Body: {"activity_type": "completed", "message": "Description of what was done"}
 2. Register deliverable: POST ${missionControlUrl}/api/tasks/${taskId}/deliverables
-   Header: Authorization: Bearer $MC_API_TOKEN
+   Header: Authorization: Bearer $MC_API_TOKEN${hostLine}
    Body: {"deliverable_type": "${deliverableType}", "title": "File name", "path": "${outputPathHint}"}
 3. Update status: PATCH ${missionControlUrl}/api/tasks/${taskId}
-   Header: Authorization: Bearer $MC_API_TOKEN
+   Header: Authorization: Bearer $MC_API_TOKEN${hostLine}
    Body: ${JSON.stringify({status:"review", ...(executionId ? {execution_id:executionId} : {})})}
 
 If any call returns 401/403, STOP and report a BLOCKED status with the reason
