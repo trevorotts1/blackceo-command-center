@@ -7,8 +7,18 @@ Reads departments dynamically from:
   2. Falls back to scanning Skill 23 workspace folders
 
 Run this after the Command Center is installed and the DB is created.
+
+Company identity comes from the box itself (MC_COMPANY_ID / COMPANY_NAME /
+config/company-config.json, the same sources the deep health check compares
+the DB against). If none resolves the script STOPS; it never seeds a
+placeholder company such as "my-company".
+
+Repair an already-seeded placeholder (dry-run by default):
+  python3 seed-workspaces.py --repair-placeholder          # show the plan
+  python3 seed-workspaces.py --repair-placeholder --apply  # write it
 """
 import sqlite3, json, os, sys, re
+import argparse
 from pathlib import Path
 
 # DATA-08: use the ONE shared DB resolver (shared-utils/resolve_db.py) so this
@@ -28,6 +38,13 @@ except ImportError:
 # and inserted workspaces named Company / Total Departments / Total Roles /
 # Departments. One normalizer, shared with the sync script.
 from departments_payload import departments_or_empty  # type: ignore  # noqa: E402
+
+
+NO_IDENTITY_MSG = (
+    "ERROR: cannot tell which company this box belongs to, so nothing was seeded "
+    "(refusing to use the placeholder 'my-company'). Set MC_COMPANY_ID or COMPANY_NAME, "
+    "or fill companyName in config/company-config.json, then re-run."
+)
 
 
 def find_db():
@@ -126,14 +143,72 @@ def scan_skill23_workspaces():
     
     return departments, parent_folder_name
 
+PLACEHOLDER_SLUGS = {'my-company', 'default', 'command-center', 'company'}
+# Same unpopulated-template names as src/lib/db/branding-seed.ts, plus ours.
+PLACEHOLDER_NAMES = {'your company', 'your company name', 'my company',
+                     'command center', 'default'}
+
+
+def slugify(name):
+    return re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
+
+
+def _real_name(name):
+    name = (name or "").strip()
+    return name if name and name.lower() not in PLACEHOLDER_NAMES else ""
+
+
+def _read_company_config():
+    """company-config.json: the file the deep health check compares the DB to."""
+    home = Path.home()
+    candidates = [
+        Path.cwd() / "config" / "company-config.json",
+        Path(__file__).resolve().parent.parent / "config" / "company-config.json",
+        home / "projects/command-center/config/company-config.json",
+        home / "projects/mission-control/config/company-config.json",
+        home / "clawd/projects/blackceo-command-center/config/company-config.json",
+        Path("/opt/mission-control/config/company-config.json"),
+        Path("/data/projects/command-center/config/company-config.json"),
+    ]
+    for p in candidates:
+        if p.exists():
+            try:
+                with open(p) as f:
+                    raw = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(raw, dict) and _real_name(raw.get("companyName")):
+                return raw["companyName"].strip(), (raw.get("companySlug") or "").strip()
+    return "", ""
+
+
+def resolve_company_identity(parent_folder_name=None):
+    """Return (name, slug) of THIS box's company, or (None, None) if unknown.
+
+    Order: MC_COMPANY_ID (tenant identity, authoritative for the slug) ->
+    COMPANY_NAME env -> company-config.json -> interview answers -> parent
+    folder. Placeholders are never returned.
+    """
+    ident = os.environ.get("MC_COMPANY_ID", "").strip().lower()
+    if ident in PLACEHOLDER_SLUGS:
+        ident = ""
+    cfg_name, cfg_slug = _read_company_config()
+    name = _real_name(os.environ.get("COMPANY_NAME")) or cfg_name \
+        or find_company_info(parent_folder_name) or ""
+    if name:
+        slug = ident or slugify(cfg_slug) or slugify(name)
+    elif ident:
+        name, slug = ident.replace('-', ' ').title(), ident
+    else:
+        return None, None
+    if not slug or slug in PLACEHOLDER_SLUGS:
+        return None, None
+    return name, slug
+
+
 def find_company_info(parent_folder_name=None):
-    """Find company name from env var, interview answers, or parent folder"""
-    # 1. Check COMPANY_NAME env var first
-    company_name = os.environ.get("COMPANY_NAME", "").strip()
-    if company_name:
-        return company_name
-    
-    # 2. Try to find from Skill 23 interview answers
+    """Company name from interview answers or parent folder; "" if none."""
+    # Try to find from Skill 23 interview answers
     answer_files = [
         Path.home() / "Downloads/openclaw-master-files/company-discovery/workforce-interview-answers.md",
         Path.home() / ".openclaw/workspace/company-discovery/workforce-interview-answers.md",
@@ -151,24 +226,23 @@ def find_company_info(parent_folder_name=None):
                     ]
                     for pattern in patterns:
                         match = re.search(pattern, content, re.IGNORECASE)
-                        if match:
-                            company_name = match.group(1).strip()
-                            if company_name:
-                                return company_name
+                        if match and _real_name(match.group(1)):
+                            return match.group(1).strip()
             except Exception:
                 pass
     
-    # 3. Use parent folder name if available
+    # Use parent folder name if available
     if parent_folder_name and parent_folder_name not in ['workspaces', 'command-center']:
         # Clean up the folder name (remove common suffixes)
         clean_name = parent_folder_name.replace('-dept', '').replace('_dept', '')
         clean_name = clean_name.replace('-', ' ').replace('_', ' ').title()
-        return clean_name
-    
-    # 4. Default fallback
-    return "My Company"
+        return _real_name(clean_name)
 
-def seed(db_path, departments, company_name):
+    return ""
+
+def seed(db_path, departments, company_name, company_slug):
+    if not company_slug or company_slug in PLACEHOLDER_SLUGS:
+        raise ValueError(f"refusing to seed placeholder company slug {company_slug!r}")
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
 
@@ -194,10 +268,6 @@ def seed(db_path, departments, company_name):
     """)
 
     # Create company entry
-    company_slug = re.sub(r'[^a-z0-9]+', '-', company_name.lower()).strip('-')
-    if not company_slug:
-        company_slug = 'my-company'
-    
     cur.execute(
         "INSERT OR IGNORE INTO companies (id, name, slug, industry, config) VALUES (?, ?, ?, ?, ?)",
         (company_slug, company_name, company_slug, '', '{}')
@@ -231,11 +301,65 @@ def seed(db_path, departments, company_name):
     conn.close()
     print(f"\nSeeding complete. Inserted: {inserted} | Skipped (already existed): {skipped}")
 
+def repair_placeholder(db_path, name, slug, apply=False, old_slug='my-company'):
+    """Rename an already-seeded placeholder company to the box's real slug.
+
+    Moves the companies row and every company_id column holding old_slug.
+    Dry-run unless apply=True; all writes in one transaction. Returns the plan.
+    """
+    conn = sqlite3.connect(db_path)
+    try:
+        plan = []
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        has_old = tables.count('companies') and conn.execute(
+            "SELECT 1 FROM companies WHERE id=? OR slug=?", (old_slug, old_slug)).fetchone()
+        has_new = tables.count('companies') and conn.execute(
+            "SELECT 1 FROM companies WHERE id=?", (slug,)).fetchone()
+        for t in tables:
+            if t == 'companies' or t.startswith('sqlite_'):
+                continue
+            cols = [c[1] for c in conn.execute(f'PRAGMA table_info("{t}")')]
+            if 'company_id' in cols:
+                n = conn.execute(f'SELECT COUNT(*) FROM "{t}" WHERE company_id=?', (old_slug,)).fetchone()[0]
+                if n:
+                    plan.append((f'UPDATE "{t}" SET company_id=? WHERE company_id=?', (slug, old_slug), f"{t}: {n} row(s)"))
+        if has_old and has_new:
+            plan.append(("DELETE FROM companies WHERE id=?", (old_slug,), f"companies: drop placeholder {old_slug!r} (real row {slug!r} exists)"))
+        elif has_old:
+            plan.append(("UPDATE companies SET id=?, slug=?, name=? WHERE id=?", (slug, slug, name, old_slug), f"companies: {old_slug!r} -> {slug!r} ({name})"))
+        for _, _, desc in plan:
+            print(f"  {'APPLY' if apply else 'WOULD'}: {desc}")
+        if not plan:
+            print(f"  Nothing to repair: no {old_slug!r} company or company_id rows found.")
+        if apply and plan:
+            with conn:
+                for sql, args, _ in plan:
+                    conn.execute(sql, args)
+        return [d for _, _, d in plan]
+    finally:
+        conn.close()
+
+
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--repair-placeholder", action="store_true",
+                    help="rename an already-seeded 'my-company' to the box's real slug (dry-run unless --apply)")
+    ap.add_argument("--apply", action="store_true", help="with --repair-placeholder: write the changes")
+    args = ap.parse_args()
+
     db = find_db()
     if not db:
         print("ERROR: Could not find mission-control.db. Is the Command Center installed?")
         sys.exit(1)
+
+    if args.repair_placeholder:
+        name, slug = resolve_company_identity()
+        if not slug:
+            print(NO_IDENTITY_MSG, file=sys.stderr)
+            sys.exit(1)
+        print(f"DB: {db}\nRepairing placeholder -> {name} ({slug}) [{'APPLY' if args.apply else 'dry-run'}]")
+        repair_placeholder(db, name, slug, apply=args.apply)
+        sys.exit(0)
 
     # Try departments.json first, fall back to scanning folders
     departments, source = find_departments_config()
@@ -252,11 +376,14 @@ if __name__ == "__main__":
         print("ERROR: No departments found. Run Skill 23 (AI Workforce Blueprint) first.")
         sys.exit(1)
 
-    company_name = find_company_info(parent_folder_name)
+    company_name, company_slug = resolve_company_identity(parent_folder_name)
+    if not company_slug:
+        print(NO_IDENTITY_MSG, file=sys.stderr)
+        sys.exit(1)
     
     print(f"DB: {db}")
     print(f"Source: {source}")
     print(f"Company: {company_name}")
     print(f"Departments found: {len(departments)}")
     print("Seeding workspaces...")
-    seed(db, departments, company_name)
+    seed(db, departments, company_name, company_slug)
