@@ -17,6 +17,7 @@ spec.loader.exec_module(mod)
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CC_INSTALL_DIR", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     for v in ("COMPANY_NAME", "MC_COMPANY_ID"):
         monkeypatch.delenv(v, raising=False)
@@ -67,7 +68,8 @@ def test_cli_stops_with_clear_message_when_identity_unknown(tmp_path):
     ws = tmp_path / ".openclaw/workspaces/command-center/marketing"
     ws.mkdir(parents=True)
     r = subprocess.run([sys.executable, str(_SCRIPT)], capture_output=True, text=True,
-                       env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "DASHBOARD_DB_PATH": str(db)},
+                       env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "DASHBOARD_DB_PATH": str(db),
+                            "CC_INSTALL_DIR": str(tmp_path)},
                        cwd=tmp_path)
     assert r.returncode == 1
     assert "refusing to use the placeholder" in r.stderr
@@ -97,3 +99,55 @@ def test_repair_dry_run_changes_nothing_then_apply_renames(tmp_path):
         ("revbev-enterprises", "revbev-enterprises", "RevBev Enterprises")]
     assert c.execute("SELECT company_id FROM workspaces").fetchall() == [("revbev-enterprises",)]
     c.close()
+
+
+def test_identity_read_from_install_env_local(tmp_path):
+    # The app loads MC_COMPANY_ID from .env.local; a shell run of this script does not.
+    _cfg(tmp_path, "RevBev Enterprises LLC")
+    (tmp_path / ".env.local").write_text('FOO=1\nexport MC_COMPANY_ID="revbev-enterprises"  # tenant\n')
+    assert mod.resolve_company_identity() == ("RevBev Enterprises LLC", "revbev-enterprises")
+
+
+def test_skill23_template_folder_is_not_a_company(monkeypatch):
+    monkeypatch.setattr(mod, "_read_company_config", lambda: ("", ""))
+    assert mod.resolve_company_identity("my AI company departments") == (None, None)
+
+
+def _cli(tmp_path, db, *args):
+    return subprocess.run([sys.executable, str(_SCRIPT), *args], capture_output=True, text=True,
+                          env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "DASHBOARD_DB_PATH": str(db),
+                               "CC_INSTALL_DIR": str(tmp_path)}, cwd=tmp_path)
+
+
+def test_cli_repair_dry_run_by_default_then_apply(tmp_path):
+    db = _seeded_placeholder(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO companies (id, name, slug) VALUES ('other-co', 'Other Co', 'other-co')")
+    c.execute("INSERT INTO workspaces (id, name, slug, company_id) VALUES ('x', 'X', 'x', 'other-co')")
+    c.commit()
+    c.close()
+    _cfg(tmp_path, "RevBev Enterprises")
+    before = db.read_bytes()
+    r = _cli(tmp_path, db, "--repair-placeholder")
+    assert r.returncode == 0 and "WOULD" in r.stdout
+    assert db.read_bytes() == before
+    r = _cli(tmp_path, db, "--repair-placeholder", "--apply")
+    assert r.returncode == 0, r.stderr
+    c = sqlite3.connect(db)
+    assert sorted(c.execute("SELECT id FROM companies").fetchall()) == [("other-co",), ("revbev-enterprises",)]
+    assert sorted(c.execute("SELECT id, company_id FROM workspaces").fetchall()) == [
+        ("marketing", "revbev-enterprises"), ("x", "other-co")]
+    c.close()
+
+
+def test_cli_repair_without_identity_stops(tmp_path):
+    db = _seeded_placeholder(tmp_path)
+    before = db.read_bytes()
+    r = _cli(tmp_path, db, "--repair-placeholder", "--apply")
+    assert r.returncode == 1 and "refusing to use the placeholder" in r.stderr
+    assert db.read_bytes() == before
+
+
+def test_apply_alone_is_rejected(tmp_path):
+    r = _cli(tmp_path, tmp_path / "none.db", "--apply")
+    assert r.returncode == 2 and "--repair-placeholder" in r.stderr

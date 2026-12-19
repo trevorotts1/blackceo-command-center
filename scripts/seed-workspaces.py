@@ -28,9 +28,13 @@ _SHARED_UTILS = Path(__file__).resolve().parent.parent / "shared-utils"
 sys.path.insert(0, str(_SHARED_UTILS))
 try:
     from resolve_db import find_dashboard_db as _shared_find_dashboard_db, is_db_found as _shared_is_db_found  # type: ignore
+    from resolve_db import install_dir as _install_dir  # type: ignore
     _HAS_SHARED_RESOLVER = True
 except ImportError:
     _HAS_SHARED_RESOLVER = False
+
+    def _install_dir():
+        return Path(os.environ.get("CC_INSTALL_DIR") or Path(__file__).resolve().parent.parent)
 
 # Same shape trap as sync-departments-from-build-state.py: departments.json is
 # EITHER a bare list OR an object wrapping the list under "departments". This
@@ -145,8 +149,10 @@ def scan_skill23_workspaces():
 
 PLACEHOLDER_SLUGS = {'my-company', 'default', 'command-center', 'company'}
 # Same unpopulated-template names as src/lib/db/branding-seed.ts, plus ours.
+# 'my ai company departments' is the Skill 23 template FOLDER the parent-folder
+# fallback would otherwise turn into a company.
 PLACEHOLDER_NAMES = {'your company', 'your company name', 'my company',
-                     'command center', 'default'}
+                     'command center', 'default', 'my ai company departments'}
 
 
 def slugify(name):
@@ -158,12 +164,35 @@ def _real_name(name):
     return name if name and name.lower() not in PLACEHOLDER_NAMES else ""
 
 
+def _installed_env(key):
+    """key from the environment, else from <install>/.env.local.
+
+    The app gets MC_COMPANY_ID from .env.local (Next.js loads it), but this
+    script is run from a shell that never sourced it.
+    """
+    v = os.environ.get(key, "").strip()
+    if v:
+        return v
+    try:
+        text = (_install_dir() / ".env.local").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        m = re.match(r"^[ \t]*(?:export[ \t]+)?" + re.escape(key) + r"[ \t]*=[ \t]*(.*)$", line)
+        if m:
+            v = re.sub(r"[ \t]+#.*$", "", m.group(1)).strip()
+            if v and v[0] == v[-1] and v[0] in "\"'":
+                v = v[1:-1].strip()
+            return v
+    return ""
+
+
 def _read_company_config():
     """company-config.json: the file the deep health check compares the DB to."""
     home = Path.home()
     candidates = [
+        _install_dir() / "config" / "company-config.json",
         Path.cwd() / "config" / "company-config.json",
-        Path(__file__).resolve().parent.parent / "config" / "company-config.json",
         home / "projects/command-center/config/company-config.json",
         home / "projects/mission-control/config/company-config.json",
         home / "clawd/projects/blackceo-command-center/config/company-config.json",
@@ -189,11 +218,12 @@ def resolve_company_identity(parent_folder_name=None):
     COMPANY_NAME env -> company-config.json -> interview answers -> parent
     folder. Placeholders are never returned.
     """
-    ident = os.environ.get("MC_COMPANY_ID", "").strip().lower()
-    if ident in PLACEHOLDER_SLUGS:
+    # Kept exactly as written: the app scopes the board by company_id == MC_COMPANY_ID.
+    ident = _installed_env("MC_COMPANY_ID")
+    if ident.lower() in PLACEHOLDER_SLUGS:
         ident = ""
     cfg_name, cfg_slug = _read_company_config()
-    name = _real_name(os.environ.get("COMPANY_NAME")) or cfg_name \
+    name = _real_name(_installed_env("COMPANY_NAME")) or cfg_name \
         or find_company_info(parent_folder_name) or ""
     if name:
         slug = ident or slugify(cfg_slug) or slugify(name)
@@ -201,7 +231,7 @@ def resolve_company_identity(parent_folder_name=None):
         name, slug = ident.replace('-', ' ').title(), ident
     else:
         return None, None
-    if not slug or slug in PLACEHOLDER_SLUGS:
+    if not slug or slug.lower() in PLACEHOLDER_SLUGS:
         return None, None
     return name, slug
 
@@ -312,7 +342,7 @@ def repair_placeholder(db_path, name, slug, apply=False, old_slug='my-company'):
         plan = []
         tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         has_old = tables.count('companies') and conn.execute(
-            "SELECT 1 FROM companies WHERE id=? OR slug=?", (old_slug, old_slug)).fetchone()
+            "SELECT 1 FROM companies WHERE id=?", (old_slug,)).fetchone()
         has_new = tables.count('companies') and conn.execute(
             "SELECT 1 FROM companies WHERE id=?", (slug,)).fetchone()
         for t in tables:
@@ -346,6 +376,8 @@ if __name__ == "__main__":
                     help="rename an already-seeded 'my-company' to the box's real slug (dry-run unless --apply)")
     ap.add_argument("--apply", action="store_true", help="with --repair-placeholder: write the changes")
     args = ap.parse_args()
+    if args.apply and not args.repair_placeholder:
+        ap.error("--apply only works with --repair-placeholder")
 
     db = find_db()
     if not db:
