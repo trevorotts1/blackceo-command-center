@@ -269,7 +269,7 @@ def test_seed_seeded_metadata_keys_before_the_fix(tmp_path):
     # Mutation proof for the lenient path: handed the raw envelope, seed() still
     # walks its keys, so the guard above is doing real work.
     with pytest.raises(TypeError, match="string indices must be integers"):
-        _seed.seed(str(tmp_path / "raw.db"), METADATA_ONLY, "Acme")
+        _seed.seed(str(tmp_path / "raw.db"), METADATA_ONLY, "Acme", "acme")
 
 
 # ── the WRITE paths: what actually lands in config/departments.json ────────

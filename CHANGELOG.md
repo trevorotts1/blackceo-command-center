@@ -1,3 +1,9 @@
+## [v8.0.39] - 2026-12-19 - seed-workspaces.py resolves the box's real company, never "my-company"
+
+- scripts/seed-workspaces.py no longer falls back to the "My Company" / "my-company" placeholder. Identity now comes from MC_COMPANY_ID, COMPANY_NAME, config/company-config.json (the source the deep health check compares the DB against), then interview answers; if none resolves the script stops with a clear message and seeds nothing.
+- MC_COMPANY_ID and COMPANY_NAME are read from the environment, else from the install's `.env.local` (where the app gets them), so a shell run seeds the same company id the board scopes by. The Skill 23 template folder name "my AI company departments" is never taken as a company.
+- New `--repair-placeholder` flag (dry-run by default, `--apply` to write) renames an already-seeded "my-company" company row and every company_id reference to the box's real slug; `--apply` without `--repair-placeholder` is rejected.
+
 ## [v8.0.38] - 2026-12-16 - Auto-tagged: shipped changes merged since v8.0.37
 
 - Merge pull request #1041 from trevorotts1/batch/blackceo-command-center/20261216-010351-n1
