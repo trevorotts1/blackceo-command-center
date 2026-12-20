@@ -84,6 +84,27 @@ function distFromBin() {
   return null;
 }
 
+/** The install the RUNNING gateway executes, read from its command line:
+ *  Docker `node <pkg>/openclaw.mjs gateway`, Mac `node <pkg>/dist/index.js gateway --port N`.
+ *  That is the protocol the dashboard really talks to, so it outranks any other
+ *  copy on disk. null when no gateway process is visible (stopped mid-roll). */
+function distFromRunningGateway() {
+  let out;
+  // This user's processes only: on a shared host another tenant's gateway is not ours.
+  try { out = execFileSync('ps', ['-U', String(process.getuid()), '-o', 'args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 }); }
+  catch { return null; }
+  for (const line of out.split('\n')) {
+    const m = line.match(/^(.*)\/(?:openclaw\.mjs|dist\/index\.m?js)\s+gateway(?:\s|$)/);
+    if (!m) continue;
+    // ps does not quote args and the path may hold spaces: try each word-start '/'.
+    for (let i = m[1].indexOf('/'); i >= 0; i = m[1].indexOf('/', i + 1)) {
+      if (i > 0 && !/\s/.test(m[1][i - 1])) continue;
+      if (isOpenClawPackageDir(m[1].slice(i))) return m[1].slice(i);
+    }
+  }
+  return null;
+}
+
 function npmGlobalRoot() {
   try { return execFileSync('npm', ['root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { return null; }
@@ -95,6 +116,12 @@ function resolveDist() {
     sourcesTried.push(`OPENCLAW_DIST=${dist}`);
     if (fs.existsSync(dist)) return { dist, pkgDir: path.dirname(dist) };
     return null;
+  }
+
+  const running = distFromRunningGateway();
+  sourcesTried.push('the running `openclaw ... gateway` process (ps)');
+  if (running && fs.existsSync(path.join(running, 'dist'))) {
+    return { dist: path.join(running, 'dist'), pkgDir: running, version: isOpenClawPackageDir(running).version };
   }
 
   const candidates = [];
@@ -112,6 +139,8 @@ function resolveDist() {
 
   for (const prefix of [
     path.join(os.homedir(), '.npm-global/lib/node_modules'),
+    // The prefix the fleet updater and the gateway itself install into.
+    path.join(os.homedir(), '.openclaw/npm-global/lib/node_modules'),
     '/usr/local/lib/node_modules',
     '/opt/homebrew/lib/node_modules',
     '/usr/lib/node_modules',
@@ -120,13 +149,40 @@ function resolveDist() {
     candidates.push(path.join(prefix, 'openclaw'));
   }
 
+  // No gateway process visible. A box can hold more than one install (Beverly
+  // Grandison: a stale 2026.7.1-2 first on PATH, the live 2026.12.8 the gateway
+  // runs elsewhere). First-found checked the stale one and refused a good
+  // update, so every install is collected and the NEWEST is checked.
+  // shortcut: with the gateway stopped, newest may not be the one it restarts
+  // on; set OPENCLAW_DIST to pin it.
+  const found = [];
+  const seen = new Set();
   for (const pkgDir of candidates) {
     const pkg = isOpenClawPackageDir(pkgDir);
     if (!pkg) continue;
     const dist = path.join(pkgDir, 'dist');
-    if (fs.existsSync(dist)) return { dist, pkgDir, version: pkg.version };
+    if (!fs.existsSync(dist)) continue;
+    let real = dist;
+    try { real = fs.realpathSync(dist); } catch { /* keep the unresolved path */ }
+    if (seen.has(real)) continue;
+    seen.add(real);
+    found.push({ dist, pkgDir, version: pkg.version });
   }
-  return null;
+  if (!found.length) return null;
+  found.sort((a, b) => compareVersions(b.version, a.version));
+  if (found.length > 1) console.error(`[openclaw-contract-check] ${found.length} openclaw installs found (${found.map((f) => `${f.version} at ${f.pkgDir}`).join('; ')}); checking the newest.`);
+  return found[0];
+}
+
+/** Numeric compare of dotted versions ("2026.12.8" > "2026.7.1-2"); non-numeric parts count as 0. */
+function compareVersions(a, b) {
+  const parts = (v) => String(v ?? '').split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const pa = parts(a); const pb = parts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
 }
 
 /* ─────────────────────────────── dist search ────────────────────────────── */
