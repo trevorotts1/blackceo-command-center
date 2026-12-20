@@ -595,9 +595,14 @@ NODEFIELD
 _ccbi_finish_verified_rollback() {
   local d
   for d in "$1" "$2" "$3"; do
-    if [[ -n "$d" && -d "$d" ]]; then
-      rm -rf "$d" || return 1
-    fi
+    [[ -n "$d" && -d "$d" ]] || continue
+    # Receipts get hand-edited: delete only the names this script creates beside APP_DIR.
+    case "$d" in
+      "${APP_DIR%/}"/.release-candidate.*|"${APP_DIR%/}"/.next.candidate.*|"${APP_DIR%/}"/.node_modules.candidate.*)
+        # direct child only: a '/' after the prefix (e.g. ".release-candidate.1/../data") is refused
+        [[ "${d#"${APP_DIR%/}"/}" != */* ]] && { rm -rf "$d" || return 1; continue; } ;;
+    esac
+    _warn "  Not removing ${d}: not a deploy-made candidate directory of ${APP_DIR}; left in place."
   done
   _ccbi_archive_transaction_receipt "rollback-complete" || return 1
 }

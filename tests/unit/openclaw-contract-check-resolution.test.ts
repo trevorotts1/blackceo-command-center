@@ -23,11 +23,16 @@ function install(prefix: string, version: string) {
   fs.writeFileSync(path.join(prefix, 'bin/openclaw'), '#!/bin/sh\n', { mode: 0o755 });
 }
 
-function check(home: string, pathFirst: string) {
+// A fake `ps` first on PATH stands in for the process table, so a real gateway
+// running on the test host can never decide which install is chosen.
+function check(home: string, pathFirst: string, psLines: string[] = []) {
+  const psDir = path.join(home, 'fake-ps');
+  fs.mkdirSync(psDir, { recursive: true });
+  fs.writeFileSync(path.join(psDir, 'ps'), `#!/bin/sh\ncat <<'PS'\n${psLines.join('\n')}\nPS\n`, { mode: 0o755 });
   const r = spawnSync(process.execPath, [SCRIPT, '--json'], {
     cwd: home,
     encoding: 'utf8',
-    env: { PATH: `${pathFirst}:/usr/bin:/bin:${path.dirname(process.execPath)}`, HOME: home },
+    env: { PATH: `${psDir}:${pathFirst}:/usr/bin:/bin:${path.dirname(process.execPath)}`, HOME: home },
   });
   return JSON.parse(r.stdout);
 }
@@ -53,4 +58,25 @@ test('12 outranks 9 numerically, not as strings', () => {
   install(path.join(home, '.npm-global'), '2999.9.5');
   install(path.join(home, '.openclaw/npm-global'), '2999.12.8');
   assert.equal(check(home, path.join(home, '.npm-global/bin')).version, '2999.12.8');
+});
+
+test('the RUNNING gateway install is checked even when a newer copy exists (an old live gateway is still refused)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-contract-res-'));
+  install(path.join(home, '.npm-global'), '2999.7.1-2');
+  install(path.join(home, '.openclaw/npm-global'), '2999.12.8');
+  const out = check(home, path.join(home, '.npm-global/bin'), [
+    `node ${home}/.npm-global/lib/node_modules/openclaw/openclaw.mjs gateway`,
+  ]);
+  assert.equal(out.version, '2999.7.1-2');
+});
+
+test('Mac launchd form (dist/index.js gateway --port), install path with a space', () => {
+  const home = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-contract-res-')), 'mac mini');
+  install(path.join(home, '.npm-global'), '2999.7.1-2');
+  install(path.join(home, '.openclaw/npm-global'), '2999.12.8');
+  const out = check(home, path.join(home, '.npm-global/bin'), [
+    '/usr/bin/some-unrelated --flag',
+    `/opt/node/bin/node --max-old-space-size=8192 ${home}/.npm-global/lib/node_modules/openclaw/dist/index.js gateway --port 18789`,
+  ]);
+  assert.equal(out.version, '2999.7.1-2');
 });

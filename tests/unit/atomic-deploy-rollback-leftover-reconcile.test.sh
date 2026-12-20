@@ -17,12 +17,13 @@ FUNCS="$(fn _ccbi_transaction_field; fn _ccbi_finish_verified_rollback; fn _ccbi
 [[ -n "$FUNCS" ]] && ok "reconcile function extracted" || bad "could not extract the reconcile function"
 
 FUNCFILE="$(mktemp)"; printf '%s\n' "$FUNCS" > "$FUNCFILE"
-run_case() { # phase health_exit -> sets APP, rc
+run_case() { # phase health_exit [release_dir candidate_next, "@" = the app dir] -> sets APP, rc
   APP="$(mktemp -d)"
+  local rel="${3:-@/.release-candidate.1}" nxt="${4:-@/.next.candidate.1}"; rel="${rel//@/$APP}"; nxt="${nxt//@/$APP}"
   mkdir -p "$APP/.release-candidate.1" "$APP/.next.candidate.1" "$APP/.node_modules.candidate.1" "$APP/data" "$APP/.next"
   echo keep > "$APP/data/client.db"; echo live > "$APP/.next/BUILD_ID"
   printf '{"phase":"%s","revision":"abc","release_dir":"%s","candidate_next_park":"%s","candidate_deps_park":"%s","build_id":"cand"}' \
-    "$1" "$APP/.release-candidate.1" "$APP/.next.candidate.1" "$APP/.node_modules.candidate.1" > "$APP/.atomic-deploy-transaction.json"
+    "$1" "$rel" "$nxt" "$APP/.node_modules.candidate.1" > "$APP/.atomic-deploy-transaction.json"
   rc=$(HC_EXIT="$2" APP_DIR="$APP" CC_NODE_BIN=node FUNCFILE="$FUNCFILE" bash -c '
     _warn(){ :; }; _err(){ :; }; _ok(){ :; }
     TRANSACTION_RECEIPT="$APP_DIR/.atomic-deploy-transaction.json"
@@ -46,6 +47,11 @@ run_case ROLLBACK_VERIFY_FAILED 1
 
 run_case ROLLED_BACK_VERIFIED 1
 [[ "$rc" == 0 && ! -d "$APP/.release-candidate.1" ]] && ok "control: ROLLED_BACK_VERIFIED behaves as before" || bad "control: ROLLED_BACK_VERIFIED rc=$rc"
+
+# A hand-edited receipt naming client data (directly or through ..) must never be deleted.
+run_case ROLLBACK_VERIFY_FAILED 0 "@/data" "@/.next.candidate.1/../data"
+[[ "$rc" == 0 && -f "$APP/data/client.db" ]] && ok "receipt pointing at app data: data kept" || bad "receipt pointing at app data: rc=$rc, data present=$([[ -f $APP/data/client.db ]] && echo y || echo n)"
+[[ -d "$APP/.node_modules.candidate.1" ]] && bad "unexpected: deps park kept" || ok "real candidate park still removed alongside the refused paths"
 
 printf '[atomic-deploy-rollback-leftover-reconcile] %s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
