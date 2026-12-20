@@ -112,6 +112,8 @@ function resolveDist() {
 
   for (const prefix of [
     path.join(os.homedir(), '.npm-global/lib/node_modules'),
+    // The prefix the fleet updater and the gateway itself install into.
+    path.join(os.homedir(), '.openclaw/npm-global/lib/node_modules'),
     '/usr/local/lib/node_modules',
     '/opt/homebrew/lib/node_modules',
     '/usr/lib/node_modules',
@@ -120,13 +122,39 @@ function resolveDist() {
     candidates.push(path.join(prefix, 'openclaw'));
   }
 
+  // A box can hold more than one install (Beverly Grandison: a stale 2026.7.1-2
+  // first on PATH, the live 2026.12.8 the gateway runs elsewhere). First-found
+  // checked the stale one and refused a good update, so every install is
+  // collected and the NEWEST is checked. shortcut: newest != the one the gateway
+  // runs if someone deliberately downgrades; set OPENCLAW_DIST to pin it.
+  const found = [];
+  const seen = new Set();
   for (const pkgDir of candidates) {
     const pkg = isOpenClawPackageDir(pkgDir);
     if (!pkg) continue;
     const dist = path.join(pkgDir, 'dist');
-    if (fs.existsSync(dist)) return { dist, pkgDir, version: pkg.version };
+    if (!fs.existsSync(dist)) continue;
+    let real = dist;
+    try { real = fs.realpathSync(dist); } catch { /* keep the unresolved path */ }
+    if (seen.has(real)) continue;
+    seen.add(real);
+    found.push({ dist, pkgDir, version: pkg.version });
   }
-  return null;
+  if (!found.length) return null;
+  found.sort((a, b) => compareVersions(b.version, a.version));
+  if (found.length > 1) console.error(`[openclaw-contract-check] ${found.length} openclaw installs found (${found.map((f) => `${f.version} at ${f.pkgDir}`).join('; ')}); checking the newest.`);
+  return found[0];
+}
+
+/** Numeric compare of dotted versions ("2026.12.8" > "2026.7.1-2"); non-numeric parts count as 0. */
+function compareVersions(a, b) {
+  const parts = (v) => String(v ?? '').split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const pa = parts(a); const pb = parts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
 }
 
 /* ─────────────────────────────── dist search ────────────────────────────── */
