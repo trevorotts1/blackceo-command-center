@@ -295,7 +295,7 @@ test('backfill --dry-run deletes nothing: other-model rows survive, no marker, n
     check.close();
     assert.equal(marker, undefined, 'dry run must not stamp the local marker');
     assert.equal(embedCalls, 0, 'dry run must not call the embed endpoint');
-    assert.match(r.stdout, /DRY RUN — would delete 2 non-active-model rows/);
+    assert.match(r.stdout, /2 non-active-model row\(s\) kept until replaced/);
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });

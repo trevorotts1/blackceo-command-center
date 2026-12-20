@@ -340,6 +340,19 @@ async function main(): Promise<void> {
   }
 
   // ----- resolve provider -----
+  // Same key stores the onboarding updater reads (env, then ~/.openclaw/secrets/.env, openclaw.json env.vars).
+  emb.hydrateEmbeddingKeys();
+  // Rows already built with a provider whose key is present keep that provider (an explicit
+  // SOP_EMBEDDING_PROVIDER still wins).
+  if (!process.env.SOP_EMBEDDING_PROVIDER?.trim()) {
+    const keep = emb.providerForExistingRows(
+      queryAll<{ embedding_model: string; cnt: number }>(
+        'SELECT embedding_model, COUNT(*) AS cnt FROM sop_embeddings GROUP BY embedding_model', []),
+      Boolean(emb.resolveGoogleKey()),
+      Boolean(process.env.OPENAI_API_KEY?.trim()),
+    );
+    if (keep) process.env.SOP_EMBEDDING_PROVIDER = keep;
+  }
   const provider = resolveEmbeddingProvider();
 
   if (provider.name === 'none' || (!provider.apiKey && provider.name !== 'ollama')) {
@@ -403,10 +416,8 @@ async function main(): Promise<void> {
     );
   }
 
-  // ----- purge non-active-model rows -----
-  // Delete any sop_embeddings rows that are NOT for the current active model
-  // (e.g. text-embedding-3-small @ 1536-dim and gemini-embedding-001 rows).
-  // This ensures only one canonical embedding per SOP exists after the run.
+  // ----- report non-active-model rows (NEVER deleted here) -----
+  // Deleting before the replacements exist emptied the index on a provider mismatch + 429.
   const staleRows = queryAll<{ embedding_model: string; cnt: number }>(
     'SELECT embedding_model, COUNT(*) AS cnt FROM sop_embeddings WHERE embedding_model != ? GROUP BY embedding_model',
     [provider.model]
@@ -414,17 +425,12 @@ async function main(): Promise<void> {
   if (staleRows.length > 0) {
     const totalStale = staleRows.reduce((s, r) => s + r.cnt, 0);
     console.log(
-      `[backfill-sop-embeddings] PURGE: ${dryRun ? 'DRY RUN — would delete' : 'deleting'} ` +
-      `${totalStale} non-active-model rows:`
+      `[backfill-sop-embeddings] ${totalStale} non-active-model row(s) kept until replaced:`
     );
     for (const r of staleRows) {
       console.log(`  - ${r.embedding_model}: ${r.cnt} row(s)`);
     }
-    // --dry-run never writes: this DELETE once wiped every Gemini row on a dry run.
-    if (!dryRun) {
-      run('DELETE FROM sop_embeddings WHERE embedding_model != ?', [provider.model]);
-      console.log('[backfill-sop-embeddings] Purge complete. Only active-model rows remain.');
-    }
+    console.log('[backfill-sop-embeddings] Existing vectors stay until every replacement is written; only orphans of deleted SOPs are removed after a fully successful run.');
   } else {
     console.log('[backfill-sop-embeddings] Purge: no non-active-model rows found (already clean).');
   }
@@ -516,10 +522,26 @@ async function main(): Promise<void> {
 
   if (toEmbed.length === 0) {
     console.log('[backfill-sop-embeddings] Nothing to do — all SOPs already have embeddings for this provider.');
+    emb.purgeOrphanedStaleModelRows(provider.model, allSOPs.map((s) => sopEmbeddingRowKey(s)));
     process.exit(0);
   }
 
   // ----- batch embed -----
+  const writeVector = (params: unknown[]): void => {
+    run(
+      `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at, content_sha)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(sop_id) DO UPDATE SET
+         embedding = excluded.embedding,
+         embedding_model = excluded.embedding_model,
+         embedding_dims = excluded.embedding_dims,
+         embedded_at = excluded.embedded_at,
+         content_sha = excluded.content_sha`,
+      params
+    );
+  };
+  const staging = staleRows.length > 0;
+  const staged: unknown[][] = [];
   let embedded = 0;
   let failed = 0;
   let quotaHit = false;
@@ -545,17 +567,10 @@ async function main(): Promise<void> {
         const blob = float32ToBuffer(embedding);
         const now = new Date().toISOString();
 
-        run(
-          `INSERT INTO sop_embeddings (sop_id, embedding, embedding_model, embedding_dims, embedded_at, content_sha)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(sop_id) DO UPDATE SET
-             embedding = excluded.embedding,
-             embedding_model = excluded.embedding_model,
-             embedding_dims = excluded.embedding_dims,
-             embedded_at = excluded.embedded_at,
-             content_sha = excluded.content_sha`,
-          [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now, computeSOPContentSha(sop)]
-        );
+        const params = [sopEmbeddingRowKey(sop), blob, provider.model, provider.dims, now, computeSOPContentSha(sop)];
+        // Provider switch: hold replacements in memory and write them all-or-nothing, so a
+        // failed/partial run leaves every existing vector untouched.
+        if (staging) staged.push(params); else writeVector(params);
         embedded++;
         process.stdout.write(`  ✓ ${sop.name}\n`);
       } catch (err) {
@@ -610,6 +625,20 @@ async function main(): Promise<void> {
   const _boundIds = (ids: string[]): string => ids.slice(0, 20).join(',') + (ids.length > 20 ? ` (+${ids.length - 20} more)` : '');
   if (failedIds.length) console.log(`[backfill-sop-embeddings] Failed ids: ${_boundIds(failedIds)}`);
   if (uniqueSkipped.length) console.log(`[backfill-sop-embeddings] Skipped ids: ${_boundIds(uniqueSkipped)}`);
+
+  if (complete && failed === 0 && uniqueSkipped.length === 0 && staged.length > 0) {
+    db.getDb().transaction(() => { for (const p of staged) writeVector(p); })();
+    console.log(`[backfill-sop-embeddings] Wrote ${staged.length} replacement vector(s) in one transaction.`);
+  }
+  if (!complete || failed > 0 || uniqueSkipped.length > 0) {
+    console.error(
+      `[backfill-sop-embeddings] FAILED: ${remaining} of ${toEmbed.length} replacement vector(s) not written. ` +
+      'Existing vectors were left in place and nothing was deleted. Exiting non-zero.'
+    );
+  } else {
+    const orphans = emb.purgeOrphanedStaleModelRows(provider.model, allSOPs.map((s) => sopEmbeddingRowKey(s)));
+    if (orphans > 0) console.log(`[backfill-sop-embeddings] Removed ${orphans} stale-model vector(s) of deleted SOPs.`);
+  }
 
   if (quotaHit) {
     console.log('[backfill-sop-embeddings] Re-run when quota resets to embed remaining SOPs.');
