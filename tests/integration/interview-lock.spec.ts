@@ -264,7 +264,9 @@ test('browser restores an unsent draft and resumes after a real submitted answer
   const draftCompany = `Fixture Resume Company ${Date.now()}`;
   writeDepartmentsJson();
   writeStandardPrebuildState(false);
-  const transcriptFiles = ['workforce-interview-answers.md', 'workforce-interview-answers.md.enc', 'interview-handoff.md']
+  // gate-state.json too: the answer below marks company_name answered there, and
+  // leaving it behind boots the next spec's fresh /interview into "Welcome back".
+  const transcriptFiles = ['workforce-interview-answers.md', 'workforce-interview-answers.md.enc', 'interview-handoff.md', 'gate-state.json']
     .map(name => path.join(WORKSPACE_DIR, 'company-discovery', name));
   const originals = transcriptFiles.map(file => fs.existsSync(file) ? fs.readFileSync(file) : null);
   for (const file of transcriptFiles) fs.rmSync(file, { force: true });

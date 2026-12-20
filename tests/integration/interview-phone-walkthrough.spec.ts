@@ -88,6 +88,9 @@ test('phone welcome: three honest lines, no time or message promise', async ({ c
   await context.addCookies(authenticatedCookies());
   await page.goto(`${BASE_URL}/interview`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: "Let's set up your company" })).toBeVisible();
+  // Start enables when the boot fetch lands, so the lines below are checked on
+  // the settled screen, not the first server-rendered frame.
+  await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled({ timeout: 30_000 });
   await dismissWalkthrough(page);
 
   for (const line of WELCOME_LINES) await expect(page.getByText(line, { exact: true })).toBeVisible();
