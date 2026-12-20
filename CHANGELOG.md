@@ -1,3 +1,7 @@
+## [v8.0.40] - 2026-12-20 - Auto-tagged: shipped changes merged since v8.0.39
+
+- Merge pull request #1046 from trevorotts1/batch/blackceo-command-center/20261220-115938-n1
+
 ## [v8.0.39] - 2026-12-19 - seed-workspaces.py resolves the box's real company, never "my-company"
 
 - scripts/seed-workspaces.py no longer falls back to the "My Company" / "my-company" placeholder. Identity now comes from MC_COMPANY_ID, COMPANY_NAME, config/company-config.json (the source the deep health check compares the DB against), then interview answers; if none resolves the script stops with a clear message and seeds nothing.
