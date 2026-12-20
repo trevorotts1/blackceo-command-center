@@ -12,7 +12,8 @@ import './_isolated-db';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,3 +88,55 @@ test('Google key in ~/.openclaw/secrets/.env is used (not OpenAI) and never prin
     assert.ok(!res.out.includes(GOOGLE_SECRET), 'key value must never be printed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Provider that answers the first two calls, then fails (500 or 429) mid-run.
+function flakyOllama(failCode: number): Promise<{ url: string; close: () => void; calls: () => number }> {
+  let n = 0;
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      n++;
+      if (n === 3) { res.writeHead(failCode); res.end(failCode === 429 ? 'quota exceeded' : 'boom'); return; }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3, 0.4]] }));
+    });
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => {
+    const { port } = srv.address() as { port: number };
+    resolve({ url: `http://127.0.0.1:${port}`, close: () => srv.close(), calls: () => n });
+  }));
+}
+
+function runAsync(dir: string, dbPath: string, extraEnv: Record<string, string>): Promise<{ status: number | null; out: string }> {
+  const home = path.join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  return new Promise((resolve) => {
+    const c = spawn('npx', ['tsx', SCRIPT, '--batch-delay-ms=0'], {
+      cwd: REPO_ROOT,
+      env: { PATH: process.env.PATH ?? '', HOME: home, DATABASE_PATH: dbPath, SOP_EMBEDDING_MAX_RETRIES: '0', ...extraEnv },
+    });
+    let out = '';
+    c.stdout.on('data', (d) => (out += d));
+    c.stderr.on('data', (d) => (out += d));
+    c.on('close', (status) => resolve({ status, out }));
+  });
+}
+
+for (const code of [500, 429]) {
+  test(`provider error (${code}) mid-run after some vectors succeeded writes none of them (no model mix)`, async () => {
+    const { dir, dbPath } = makeFixture();
+    const srv = await flakyOllama(code);
+    try {
+      const res = await runAsync(dir, dbPath, {
+        SOP_EMBEDDING_PROVIDER: 'ollama', SOP_EMBEDDING_OLLAMA_URL: srv.url,
+        SOP_EMBEDDING_MODEL: 'fake-embed', SOP_EMBEDDING_DIMS: '4',
+      });
+      assert.ok(srv.calls() >= 3, res.out);
+      assert.equal(res.status, 1, res.out);
+      const db = new Database(dbPath, { readonly: true });
+      const rows = db.prepare('SELECT embedding_model AS m, COUNT(*) AS c FROM sop_embeddings GROUP BY 1').all();
+      db.close();
+      assert.deepEqual(rows, [{ m: 'gemini-embedding-2', c: 1 }], res.out);
+    } finally { srv.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+}
