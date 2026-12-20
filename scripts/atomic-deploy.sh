@@ -590,6 +590,23 @@ try {
 NODEFIELD
 }
 
+# Remove the deploy-made candidate leftovers of a rolled-back deploy and archive
+# the receipt. Shared by ROLLED_BACK_VERIFIED and the re-verified ROLLBACK_* phases.
+_ccbi_finish_verified_rollback() {
+  local d
+  for d in "$1" "$2" "$3"; do
+    [[ -n "$d" && -d "$d" ]] || continue
+    # Receipts get hand-edited: delete only the names this script creates beside APP_DIR.
+    case "$d" in
+      "${APP_DIR%/}"/.release-candidate.*|"${APP_DIR%/}"/.next.candidate.*|"${APP_DIR%/}"/.node_modules.candidate.*)
+        # direct child only: a '/' after the prefix (e.g. ".release-candidate.1/../data") is refused
+        [[ "${d#"${APP_DIR%/}"/}" != */* ]] && { rm -rf "$d" || return 1; continue; } ;;
+    esac
+    _warn "  Not removing ${d}: not a deploy-made candidate directory of ${APP_DIR}; left in place."
+  done
+  _ccbi_archive_transaction_receipt "rollback-complete" || return 1
+}
+
 # Reconcile a receipt left by an earlier process. This uses only receipt-recorded
 # paths and observed filesystem state; it never assumes the current process owns
 # the old in-memory variables.
@@ -710,23 +727,34 @@ _ccbi_reconcile_abandoned_transaction() {
       ;;
 
     ROLLBACK_SERVICE|ROLLBACK_HEALTH|ROLLBACK_VERIFY_FAILED)
-      _err "Refusing automatic reconciliation: prior files were restored but rollback service verification is incomplete (phase ${phase})."
-      _err "Verify PM2 and health manually, then resolve the transaction receipt at ${TRANSACTION_RECEIPT}."
-      return 1
+      # The rollback restored the prior files but its own service/health
+      # verification never finished (or failed once, e.g. PM2 still booting).
+      # Left as a refusal, this receipt blocked every later deploy until a
+      # person hand-edited it (Nicole Hill, Shantia Whitfield, Brandy Adamson,
+      # Cassandra Henriquez, Dec 2026). Re-verify NOW with the same health gate
+      # the rollback uses: green on the prior release (not the candidate) is
+      # exactly what ROLLED_BACK_VERIFIED means, so finish that bookkeeping.
+      # Only deploy-made candidate dirs are removed; app data is never touched.
+      local _hc_json="" _hc_exit=0
+      if [[ "$candidate_is_live" -eq 1 ]]; then
+        _err "Refusing automatic reconciliation: the candidate build ${build_id} is still the live build (phase ${phase})."
+        _err "Verify PM2 and health manually, then resolve the transaction receipt at ${TRANSACTION_RECEIPT}."
+        return 1
+      fi
+      _run_health_check _hc_json || _hc_exit=$?
+      if [[ "$_hc_exit" -ne 0 ]]; then
+        _err "Refusing automatic reconciliation: rollback verification is incomplete (phase ${phase}) and the live release is not healthy (health exit ${_hc_exit})."
+        _err "Verify PM2 and health manually, then resolve the transaction receipt at ${TRANSACTION_RECEIPT}."
+        return 1
+      fi
+      _ok "  Live prior release is healthy; completing the unfinished rollback verification (phase ${phase})."
+      _ccbi_finish_verified_rollback "$release_dir" "$candidate_next" "$candidate_deps" || return 1
+      return 0
       ;;
 
     ROLLED_BACK_VERIFIED)
-      if [[ -n "$release_dir" && -d "$release_dir" ]]; then
-        rm -rf "$release_dir" || return 1
-      fi
-      if [[ -n "$candidate_next" && -d "$candidate_next" ]]; then
-        rm -rf "$candidate_next" || return 1
-      fi
-      if [[ -n "$candidate_deps" && -d "$candidate_deps" ]]; then
-        rm -rf "$candidate_deps" || return 1
-      fi
+      _ccbi_finish_verified_rollback "$release_dir" "$candidate_next" "$candidate_deps" || return 1
       _ok "  Previous complete release was already rolled back and verified."
-      _ccbi_archive_transaction_receipt "rollback-complete" || return 1
       return 0
       ;;
 

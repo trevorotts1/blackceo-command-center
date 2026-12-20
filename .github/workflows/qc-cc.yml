@@ -771,6 +771,9 @@ jobs:
       - name: atomic-deploy inventory diagnostics + receipt archive race test
         run: bash tests/unit/atomic-deploy-inventory-diagnostics.test.sh
 
+      - name: atomic-deploy failed-rollback receipt self-reconcile test
+        run: bash tests/unit/atomic-deploy-rollback-leftover-reconcile.test.sh
+
       # RR-03: parse the Rescue webhook secret without evaluation and resolve
       # its store from the actual service identity, not inherited HOME.
       - name: Rescue credential loader parser and service-store tests
