@@ -213,6 +213,53 @@ export function resolveEmbeddingProvider(): EmbeddingProvider {
 }
 
 /**
+ * Pure decision: which provider built the rows already stored? Returns that
+ * provider only when its key is present, so a box whose rows are on one provider
+ * does not flip to another just because a second key also exists. null = no
+ * opinion (no rows, unknown model, or that provider's key is missing).
+ */
+export function providerForExistingRows(
+  rows: Array<{ embedding_model: string; cnt: number }>,
+  hasGoogleKey: boolean,
+  hasOpenaiKey: boolean,
+): 'google' | 'openai' | null {
+  const sum = (pred: (m: string) => boolean) =>
+    rows.filter((r) => pred(r.embedding_model ?? '')).reduce((n, r) => n + r.cnt, 0);
+  const google = hasGoogleKey ? sum((m) => m.startsWith('gemini-')) : 0;
+  const openai = hasOpenaiKey ? sum((m) => m.startsWith('text-embedding-3')) : 0;
+  if (google === 0 && openai === 0) return null;
+  return google >= openai ? 'google' : 'openai';
+}
+
+/**
+ * Backfill key resolution: process env first, then the OpenClaw stores the
+ * onboarding updater reads (~/.openclaw/secrets/.env, .env, openclaw.json
+ * env.vars). Never overwrites, never prints a value; returns hydrated names.
+ */
+export function hydrateEmbeddingKeys(): string[] {
+  try {
+    return hydrateEnvVarsFromOpenClaw([
+      'GOOGLE_API_KEY', 'GOOGLE_AI_STUDIO_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY',
+    ]);
+  } catch { return []; }
+}
+
+/**
+ * Delete vectors of a non-active model ONLY for SOPs that no longer exist
+ * (orphans). Every live SOP's vector is replaced in place by the backfill's
+ * upsert, so a live SOP is never left without a vector. Call only after a
+ * run that embedded everything it set out to.
+ */
+export function purgeOrphanedStaleModelRows(activeModel: string, liveKeys: string[]): number {
+  const live = new Set(liveKeys);
+  const stale = queryAll<{ sop_id: string }>(
+    'SELECT sop_id FROM sop_embeddings WHERE embedding_model != ?', [activeModel]);
+  const orphans = stale.filter((r) => !live.has(r.sop_id));
+  for (const r of orphans) run('DELETE FROM sop_embeddings WHERE sop_id = ? AND embedding_model != ?', [r.sop_id, activeModel]);
+  return orphans.length;
+}
+
+/**
  * Return the first present Google API key, or null.
  * Checks GOOGLE_API_KEY, GOOGLE_AI_STUDIO_API_KEY, GEMINI_API_KEY in that order.
  * Each key must be non-trivially long (> 10 chars) to count as set.
