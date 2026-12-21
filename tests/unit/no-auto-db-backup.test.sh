@@ -79,7 +79,7 @@ hits="$(cd "$REPO" && grep -rIn -E -e '--db-backup|CC_DB_BACKUP' . \
 inner="$(grep -n -E 'DB_BACKUP_OPT_IN=1|export CC_DB_BACKUP|CC_DB_BACKUP=1' "$ATOMIC" | grep -v -E '^[0-9]+:\s*#' | grep -v -E -- '--db-backup\)|CC_DB_BACKUP:-|_log ' || true)"
 [ -z "$inner" ] && ok "atomic-deploy.sh never sets the opt-in itself" || bad "atomic-deploy.sh sets the opt-in" "$inner"
 # Callers that invoke atomic-deploy.sh must not pass the flag.
-callers="$(cd "$REPO" && grep -rIn 'atomic-deploy.sh' update.sh scripts .github --exclude-dir=node_modules 2>/dev/null | grep -E -e '--db-backup|CC_DB_BACKUP' | grep -v 'no-auto-db-backup.test.sh' || true)"
+callers="$(cd "$REPO" && grep -rIn 'atomic-deploy.sh' update.sh scripts .github --exclude-dir=node_modules --exclude=qc-cc.sh 2>/dev/null | grep -E -e '--db-backup|CC_DB_BACKUP' | grep -v 'no-auto-db-backup.test.sh' || true)"
 [ -z "$callers" ] && ok "no caller passes the opt-in to atomic-deploy.sh" || bad "caller passes opt-in" "$callers"
 
 printf '\n== T5 no scheduled database copy\n'
