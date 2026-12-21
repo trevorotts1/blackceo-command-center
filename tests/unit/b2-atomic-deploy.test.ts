@@ -2473,7 +2473,8 @@ function autodeployBackups(appDir: string): string[] {
 test('interpreter pin: a drain-and-exit-0 python3 shim is never trusted; a real snapshot is still produced', async () => {
   const fixture = buildFixture({ buildExitCode: 0, healthExitCode: 0 });
   try {
-    const { exitCode, stderr } = runDeploy(fixture);
+    // The snapshot is manual opt-in only (Trevor 2026-12-21); this pin tests the opt-in path.
+    const { exitCode, stderr } = runDeploy(fixture, { CC_DB_BACKUP: '1' });
     assert.strictEqual(exitCode, 0,
       `Expected a green deploy with a real interpreter. Got exit ${exitCode}.\nstderr:\n${stderr}`);
 
@@ -2502,13 +2503,50 @@ test('interpreter pin: an unusable CC_PYTHON aborts (exit 2) instead of silently
   const fixture = buildFixture({ buildExitCode: 0, healthExitCode: 0 });
   try {
     const shim = path.join(fixture.binDir, 'python3'); // drain stdin, exit 0
-    const { exitCode, stderr } = runDeploy(fixture, { CC_PYTHON: shim });
+    const { exitCode, stderr } = runDeploy(fixture, { CC_PYTHON: shim, CC_DB_BACKUP: '1' });
     assert.strictEqual(exitCode, 2,
       `A pinned interpreter that cannot do the backup must abort the deploy, got exit ${exitCode}.\nstderr:\n${stderr}`);
     assert.ok(stderr.includes('ATOMIC DEPLOY ABORTED'),
       `Expected a pre-flight abort receipt.\nstderr:\n${stderr}`);
     assert.ok(!stderr.includes('ATOMIC DEPLOY SUCCESS'),
       `A refused interpreter must never report success.\nstderr:\n${stderr}`);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+// ─── No automatic DB copy (Trevor 2026-12-21: clients ran out of disk) ───────
+// Default deploy (no --db-backup, no CC_DB_BACKUP=1) makes NO database copy,
+// is not refused for lack of one, and the code/build rollback still works.
+
+test('default deploy: green end to end with NO database copy and no interpreter demand', async () => {
+  const fixture = buildFixture({ buildExitCode: 0, healthExitCode: 0 });
+  try {
+    const { exitCode, stderr } = runDeploy(fixture, { CC_DB_BACKUP: '', CC_PYTHON: '/nonexistent/python3' });
+    assert.strictEqual(exitCode, 0, `Default deploy must be green without a snapshot. Got exit ${exitCode}.\nstderr:\n${stderr}`);
+    assert.ok(stderr.includes('ATOMIC DEPLOY SUCCESS'), `Expected the success receipt.\nstderr:\n${stderr}`);
+    assert.ok(stderr.includes('No database copy made (default'), `Expected the no-copy log line.\nstderr:\n${stderr}`);
+    assert.deepStrictEqual(autodeployBackups(fixture.appDir), [], 'A default deploy must create NO database copy');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('default deploy: failed health still rolls the code back; receipt says the DB snapshot restore was skipped', async () => {
+  const fixture = buildFixture({
+    buildExitCode: 0,
+    healthExitCode: 1,
+    healthJson: '{"green":false,"timestamp":"2026-06-10T00:00:00Z","checks":{"http":false}}',
+    rollbackHealthExitCode: 0,
+    liveNextExists: true,
+  });
+  try {
+    const { exitCode, stderr } = runDeploy(fixture, { CC_DB_BACKUP: '' });
+    assert.strictEqual(exitCode, 1, `Expected exit 1 (rolled back). Got ${exitCode}.\nstderr:\n${stderr}`);
+    const restored = readFileSync(path.join(fixture.appDir, '.next', 'BUILD_ID'), 'utf8').trim();
+    assert.strictEqual(restored, 'old-build-id', 'Code rollback must restore the old build without a DB snapshot');
+    assert.ok(stderr.includes('database snapshot restore skipped'), `Receipt must say the DB restore was skipped.\nstderr:\n${stderr}`);
+    assert.deepStrictEqual(autodeployBackups(fixture.appDir), [], 'A default deploy must create NO database copy');
   } finally {
     fixture.cleanup();
   }

@@ -1,3 +1,11 @@
+## [v8.0.42] - 2026-12-21 - No automatic database copies; a copy is made only when a person asks
+
+- `scripts/atomic-deploy.sh` no longer copies the client database on every deploy (it wrote `mission-control.db.backup.autodeploy.<timestamp>`, kept 3, and clients ran out of disk). Phase 1b now makes NO copy by default, and a deploy is never refused for lack of a database snapshot. The code/build rollback (`.next.rollback`) is unchanged; only the database snapshot restore is skipped, and the rollback receipt says so.
+- A copy is made only on a manual opt-in: `atomic-deploy.sh --db-backup`, or `CC_DB_BACKUP=1` set by hand. The opt-in path is the same SQLite online backup with restore verification. No script, workflow, installer or updater in this repo passes the flag or sets the variable.
+- `scripts/presentation-db-hygiene.py backup` and `scripts/fix35-presentation-board-hygiene.py --backup/--apply` are operator tools with no automatic caller; they stay manual-only (nothing schedules them).
+- `scripts/qc-cc.sh` check 10.3 now asserts the opt-in design; new check 10.3b runs `tests/unit/no-auto-db-backup.test.sh` (default deploy makes no copy; opt-in makes exactly one; nothing in the repo sets the opt-in).
+- Existing `mission-control.db.backup.autodeploy.*` files already on a box are untouched except by the existing keep-3 pruning in disk cleanup.
+
 ## [v8.0.41] - 2026-12-20 - Auto-tagged: shipped changes merged since v8.0.40
 
 - Merge pull request #1048 from trevorotts1/batch/blackceo-command-center/20261220-144543-n1

@@ -19,8 +19,13 @@
 #   --canonical-dir DIR  Pass-through to cc-health-check.sh --canonical-dir (default: the app dir)
 #   --public-url URL     Pass-through to cc-health-check.sh --public-url
 #   --revision SHA       Verified commit used for candidate preparation (default: HEAD)
+#   --db-backup          MANUAL OPT-IN: make ONE database snapshot before the build (SQLite
+#                        online backup, verified). Off by default: a deploy makes NO database
+#                        copy unless a person types this flag (or sets CC_DB_BACKUP=1 by hand).
+#                        Nothing in this repo passes the flag or sets the variable.
 #
 # ENVIRONMENT OVERRIDES
+#   CC_DB_BACKUP=1        Same as --db-backup. Set by a person only; no script may set it.
 #   CC_HEALTH_CHECK_PATH  Override the path to cc-health-check.sh (used by fixture harnesses)
 #
 # EXIT CODES
@@ -51,7 +56,7 @@
 #            sqlite3 ONLINE BACKUP API — the Linux/VPS container ships python3
 #            but NOT the sqlite3 command-line binary. The interpreter is probed
 #            for sqlite3 + Connection.backup() before it is trusted; see
-#            _cc_resolve_python. CC_PYTHON pins it.)
+#            _cc_resolve_python. CC_PYTHON pins it. Needed ONLY with --db-backup.)
 #           lsof is OPTIONAL: Phase 1d uses it to find who is bound to the
 #           canonical port; without it, declared-port matching (pm2 jlist
 #           args/env) still works.
@@ -108,6 +113,10 @@ HEALTH_CHECK_PATH_OVERRIDE="${CC_HEALTH_CHECK_PATH:-}"
 # Argument parsing
 ###############################################################################
 APP_DIR_EXPLICIT=0   # PORT-FIX-2: set when --app-dir is passed on the CLI
+# DB copies are MANUAL ONLY. Default 0 = no database copy is made. A person opts in
+# with --db-backup or CC_DB_BACKUP=1; no script in this repo may do either.
+DB_BACKUP_OPT_IN=0
+[[ "${CC_DB_BACKUP:-}" == "1" ]] && DB_BACKUP_OPT_IN=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --app-dir)           APP_DIR="${2:?--app-dir requires a value}"; APP_DIR_EXPLICIT=1; shift 2 ;;
@@ -120,6 +129,7 @@ while [[ $# -gt 0 ]]; do
     --health-retry-wait) HEALTH_RETRY_WAIT="${2:?--health-retry-wait requires a value}"; shift 2 ;;
     --canonical-dir)     CANONICAL_DIR_OVERRIDE="${2:?--canonical-dir requires a value}"; shift 2 ;;
     --public-url)        PUBLIC_URL_PROBE="${2:?--public-url requires a value}"; shift 2 ;;
+    --db-backup)         DB_BACKUP_OPT_IN=1; shift ;;
     --revision)         DEPLOY_REVISION_INPUT="${2:?--revision requires a value}"; shift 2 ;;
     *) printf 'ERROR: Unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -396,6 +406,9 @@ _rollback_receipt() {
   printf '  App dir          : %s\n' "$APP_DIR" >&2
   printf '  pm2 app          : %s\n' "$PM2_APP_NAME" >&2
   printf '  Failure reason   : %s\n' "$reason" >&2
+  if [[ -z "${DB_BACKUP:-}" ]]; then
+    printf '  Database         : no snapshot was made (copies are manual-only); code/build rollback done, database snapshot restore skipped.\n' >&2
+  fi
   printf '  Deploy health JSON (failed build):\n%s\n' "$deploy_health_json" >&2
   printf '  Rollback health JSON (restored build):\n%s\n\n' "$rollback_health_json" >&2
 }
@@ -987,7 +1000,7 @@ _cc_resolve_python() {
 }
 
 # ── 1b. DB backup ─────────────────────────────────────────────────────────────
-_log "[1b] Database backup"
+_log "[1b] Database backup (manual opt-in only)"
 DB_FILE=""
 if [[ -n "$DB_PATH_OVERRIDE" ]]; then
   DB_FILE="$DB_PATH_OVERRIDE"
@@ -1015,7 +1028,12 @@ else
   done
 fi
 
-if [[ -z "$DB_FILE" || ! -f "$DB_FILE" ]]; then
+if [[ "$DB_BACKUP_OPT_IN" != "1" ]]; then
+  # Default: NO database copy. The code/build rollback (.next.rollback) is unaffected;
+  # only the database snapshot restore is unavailable for this deploy.
+  _log "  No database copy made (default; copies are manual-only). Pass --db-backup or set CC_DB_BACKUP=1 to make one."
+  DB_BACKUP=""
+elif [[ -z "$DB_FILE" || ! -f "$DB_FILE" ]]; then
   _warn "  DB not found (no non-empty candidate among LIVEDB/APP_DIR/heuristic paths). Skipping DB backup."
   _warn "  Supply --db-path if the DB is at a non-standard location."
   DB_BACKUP=""
