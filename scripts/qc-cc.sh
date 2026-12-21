@@ -449,12 +449,18 @@ check "10.1" "atomic-deploy.sh is implemented (no 'implementation pending' stub)
 check "10.2" "atomic-deploy.sh: pre-flight disk gate (DISK_MIN_GB)" \
   "grep -q 'DISK_MIN_GB' scripts/atomic-deploy.sh"
 
-# 10.3 atomic-deploy.sh backs up the DB before touching build artifacts.
+# 10.3 atomic-deploy.sh makes a DB copy ONLY when a person opts in (--db-backup / CC_DB_BACKUP=1).
+# Default = NO database copy (clients ran out of disk). The opt-in path below is still
+# the SQLite online backup, fail-closed. Do not turn this back into a default.
 # FINDING 35: a WAL checkpoint of a LIVE database reports BUSY as a result row
 # (not an exception), so checkpoint-then-cp could miss committed rows still in
 # -wal. The backup must go through SQLite's online backup API and fail closed.
-check "10.3" "atomic-deploy.sh: DB backup in pre-flight (SQLite online backup, fail-closed)" \
-  "grep -q \"<<'PYBACKUP'\" scripts/atomic-deploy.sh && grep -q 'source.backup(dest)' scripts/atomic-deploy.sh && grep -q 'DB_BACKUP_RC' scripts/atomic-deploy.sh"
+check "10.3" "atomic-deploy.sh: DB copy is manual opt-in only (SQLite online backup behind --db-backup, fail-closed)" \
+  "grep -q \"<<'PYBACKUP'\" scripts/atomic-deploy.sh && grep -q 'source.backup(dest)' scripts/atomic-deploy.sh && grep -q 'DB_BACKUP_RC' scripts/atomic-deploy.sh && grep -q '^DB_BACKUP_OPT_IN=0' scripts/atomic-deploy.sh && grep -q -e '--db-backup)' scripts/atomic-deploy.sh"
+
+# 10.3b default deploy makes NO database copy; nothing in the repo sets the opt-in
+check "10.3b" "no automatic DB copy: default deploy copies nothing, nothing sets the opt-in" \
+  "bash tests/unit/no-auto-db-backup.test.sh >/dev/null"
 
 # 10.4 atomic-deploy.sh creates .next.rollback snapshot
 check "10.4" "atomic-deploy.sh: rollback snapshot (.next.rollback)" \

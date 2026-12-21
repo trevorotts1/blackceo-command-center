@@ -69,7 +69,7 @@ bash ~/projects/command-center/scripts/atomic-deploy.sh \
 
 1. **Backs up critical files** and verifies the checkout — the git remote must normalize to `github.com/trevorotts1/blackceo-command-center` (host + owner + repository, not just the basename; `update.sh`, `check-updates.sh` and `atomic-deploy.sh` all enforce this)
 2. **Installs dependencies** — `npm ci`
-3. **Snapshots the database** — SQLite's ONLINE BACKUP (`Connection.backup()`) through a Python interpreter proven to import `sqlite3` and expose `Connection.backup` (`$CC_PYTHON` hard pin wins, else `python3`/`python`/absolute fallbacks); an unprovable interpreter or an incomplete snapshot aborts pre-flight (exit 2, old build untouched). The snapshot lands as `mission-control.db.backup.autodeploy.<ts>` and the restore-verifier must print `RESTORE-VERIFIED`
+3. **Snapshots the database ONLY when a person asks** (`atomic-deploy.sh --db-backup` or `CC_DB_BACKUP=1`, typed by hand; no script sets it). By default NO database copy is made — a deploy never writes a copy of the client database, and a missing snapshot never blocks a deploy. When asked, it uses SQLite's ONLINE BACKUP (`Connection.backup()`) through a Python interpreter proven to import `sqlite3` and expose `Connection.backup` (`$CC_PYTHON` hard pin wins, else `python3`/`python`/absolute fallbacks); an unprovable interpreter or an incomplete snapshot aborts pre-flight (exit 2, old build untouched). The snapshot lands as `mission-control.db.backup.autodeploy.<ts>` and the restore-verifier must print `RESTORE-VERIFIED`
 4. **Resolves the served database** — `shared-utils/resolve_db.py` honors the server configuration first (`DATABASE_PATH`, then `.env.local`, then `<install>/../data/mission-control.db`), mirroring the app's `.env.local` parsing exactly (trim, unpaired quotes kept literal, CRLF tolerated); `update.sh` resolves the served DB once, enforces path parity, and passes it as `--db` so the departments sync seeds the DB the server actually serves — never a layout guess
 5. **Builds into a temp directory** — never touches the live `.next/` until the build is verified good
 6. **Atomically swaps** the new build in with a single `mv` — no missing-build window
@@ -92,7 +92,8 @@ cd ~/projects/mission-control
 rm -rf .next
 cp -r .next-backup .next
 
-# 3. Restore the database backup (newest autodeploy snapshot wins)
+# 3. Restore the database ONLY if a person ran the deploy with --db-backup (default deploys make no copy);
+#    otherwise skip this step (newest autodeploy snapshot wins)
 ls -t mission-control.db.backup.autodeploy.* | head -1
 cp "$(ls -t mission-control.db.backup.autodeploy.* | head -1)" mission-control.db
 
@@ -182,7 +183,8 @@ auto-update contract for the lock and the status beacon.
    the app, then `<install>/../data/mission-control.db`; a path-parity failure
    skips the departments sync instead of seeding a guessed DB), then **Step 5:
    Build + restart (atomic deploy)** — routes through `scripts/atomic-deploy.sh`.
-5. **`scripts/atomic-deploy.sh`**: snapshots the DB with SQLite's ONLINE
+5. **`scripts/atomic-deploy.sh`**: makes NO database copy by default; with the
+   manual opt-in `--db-backup` it snapshots the DB with SQLite's ONLINE
    BACKUP (`Connection.backup()` via a proven interpreter — not `cp`, and a
    failed snapshot aborts pre-flight), builds into a temp dir, gates on a FRESH
    `.next/BUILD_ID` (mtime newer than build start — never accepts a stale
@@ -298,7 +300,7 @@ This creates a macOS LaunchAgent that auto-restarts the tunnel if it dies.
 ### Database Locked During Backup
 - **Symptom:** Backup step hangs or fails
 - **Cause:** Active database writes preventing copy
-- **Fix:** `atomic-deploy.sh` snapshots the DB with SQLite's ONLINE BACKUP (`Connection.backup()` through a proven Python interpreter), so the snapshot is consistent even while the server writes (committed `-wal` rows are included). If the snapshot cannot complete, the deploy aborts pre-flight (exit 2) with the old build untouched — it never falls back to `cp`.
+- **Fix:** By default `atomic-deploy.sh` makes no database copy at all. When a person opts in with `--db-backup`, it snapshots the DB with SQLite's ONLINE BACKUP (`Connection.backup()` through a proven Python interpreter), so the snapshot is consistent even while the server writes (committed `-wal` rows are included). If the snapshot cannot complete, the deploy aborts pre-flight (exit 2) with the old build untouched — it never falls back to `cp`.
 - **Note:** If issues persist, check `lsof mission-control.db` for open handles
 
 ---
@@ -307,7 +309,7 @@ This creates a macOS LaunchAgent that auto-restarts the tunnel if it dies.
 
 Before every deployment, confirm:
 
-- [ ] **Database is backed up** — `mission-control.db.backup.autodeploy.<timestamp>` exists and is recent (written by `atomic-deploy.sh`; the `update.sh` pre-update tree lands in `cc-backup-<timestamp>/` under the backup base)
+- [ ] **Database copy (only if you asked for one)** — deploys make NO database copy by default. If you ran `atomic-deploy.sh --db-backup`, `mission-control.db.backup.autodeploy.<timestamp>` exists and is recent ( the `update.sh` pre-update tree lands in `cc-backup-<timestamp>/` under the backup base)
 - [ ] **Build is backed up** — `.next-backup/` exists and is recent
 - [ ] **Clean build planned** — `rm -rf .next` will run before build
 - [ ] **Health check enabled** — Script will verify HTTP 200 after restart
