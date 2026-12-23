@@ -817,6 +817,46 @@ test('the kill switch does nothing and says disabled; unpaired, refusal and unre
 });
 
 // ---------------------------------------------------------------------------
+// Shared door set (src/funnel-doors.json via FUNNEL_ORIGIN_DOORS): every
+// canonical door, including claude-nine, is accepted; an unknown door is not.
+// ---------------------------------------------------------------------------
+
+test('canonical campaign origin doors include claude-nine and refuse an unknown door', async () => {
+  const co = company();
+  pairBox(co);
+  const goodBase = baseFor(co, `run-${randomUUID()}`, `loc-${randomUUID()}`);
+  const good = runEvent(goodBase, {
+    ...campaignRecord(co, goodBase.run_id, goodBase.location_id),
+    origin: { door: 'claude-nine' },
+  });
+  const badBase = baseFor(co, `run-${randomUUID()}`, `loc-${randomUUID()}`);
+  const bad = runEvent(
+    badBase,
+    { ...campaignRecord(co, badBase.run_id, badBase.location_id), origin: { door: 'not-a-door' } },
+    T0 + 1000,
+  );
+  const mock = mockFetch((call) => answerFor(call, co, [good, bad], String(bad.event_id)));
+  try {
+    const res = await syncFunnelCloudEvents({ nowMs: T0 + 2000 });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'refused');
+    assert.equal(res.refusal?.event_id, bad.event_id);
+    assert.equal(res.refusal?.reason, 'invalid_input');
+    assert.equal(res.refusal?.detail, 'campaign.origin is not a known origin');
+    assert.equal(
+      queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM funnel_runs WHERE run_id = ?', [goodBase.run_id])!.n,
+      1,
+    );
+    assert.equal(
+      queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM funnel_runs WHERE run_id = ?', [badBase.run_id])!.n,
+      0,
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Scheduler wiring: every minute, kill switch recorded as disabled.
 // ---------------------------------------------------------------------------
 
