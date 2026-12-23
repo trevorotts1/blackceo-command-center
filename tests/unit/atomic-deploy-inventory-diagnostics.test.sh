@@ -19,6 +19,7 @@
 # Run: bash tests/unit/atomic-deploy-inventory-diagnostics.test.sh
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INV_LIB="$REPO_ROOT/scripts/lib/build-inventory.sh"
 ATOMIC_DEPLOY="$REPO_ROOT/scripts/atomic-deploy.sh"

@@ -4,6 +4,7 @@
 # value is concatenated, not replaced, and `next start` then cannot find the
 # build. Measured 2026-09-18 on the operator Mac (71 restarts, app down).
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   - %s\n' "$1"; }

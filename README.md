@@ -1,6 +1,6 @@
 # Command Center
 
-**Current release: v8.0.42 (2026-11-17)** — Auto-update: the client "ask first" flow is removed, and `update.sh` honors the shared box update lock and reports its version before and after for the Tuesday/Friday/Sunday auto-update. See CHANGELOG.md.
+**Current release: v8.0.43 (2026-11-17)** — Auto-update: the client "ask first" flow is removed, and `update.sh` honors the shared box update lock and reports its version before and after for the Tuesday/Friday/Sunday auto-update. See CHANGELOG.md.
 
 **Recent releases** (since v7.3.3 - full per-release history in [CHANGELOG.md](CHANGELOG.md)):
 
@@ -19,7 +19,7 @@ Publishing this code does not deploy or verify it on client installations. Befor
 
 ## Historical release highlights
 
-The highlights below describe earlier releases. The current release is v8.0.42; the complete history is in [CHANGELOG.md](CHANGELOG.md).
+The highlights below describe earlier releases. The current release is v8.0.43; the complete history is in [CHANGELOG.md](CHANGELOG.md).
 
 > **v4.63.0 (2026-07-06)** is a full dashboard UX/design + functionality pass. **Kanban**: drag/move errors now surface in a toast and revert instead of silently snapping back; the **Blocked** column is finally reachable (a modal collects the required reason/audience/ask and persists them); a touch-friendly "Move task" menu makes the board usable on phones/tablets; real-time deletes, per-column create, a board search, empty-column hints, and a 60s stale-board refetch land too. The task **DELETE 500** (blocked by `persona_selection_log`/`persona_performance` FKs) is fixed, and UI-created tasks keep their department. **Settings** stop lying: Intelligence overrides can be cleared ("Reset to inherited"), lock (423) holders are named, provider badges read "Key present" (not "Configured"), the settings hub drops dead localStorage-only fields, and Company Settings reads brand state back + warns visibly when live branding isn't applied. **Models engine**: the Ollama-Cloud cascade actually selects (`tierOf` now recognizes `ollama-cloud/`), operator role/department model overrides now win over the auto-selector, and a hardcoded Anthropic id was removed from the Header (models load dynamically). **Health-rating**: no more fabricated `72`s or hardcoded `B` grades — the pulse strip, `resolve-department`, and CEO dashboard all use the real `grading.ts` engine and show "Insufficient data" honestly. **Responsive**: a real mobile bottom-nav, an app-wide Cmd+K navigate group, a responsive CEO-board header (with the Agents-tab 404 fixed), an AA-compliant muted-text token, and verified no-horizontal-overflow at mobile/tablet/desktop. A fresh-DB seed crash (`SQLITE_CONSTRAINT_FOREIGNKEY`) and an invalid-priority demo seed are also fixed. No new dependencies; no Anthropic ids in client-facing paths. See `CHANGELOG.md` for the full v4.63.0 entry.
 >
@@ -238,6 +238,10 @@ The Operator Console **Studio** (`/operator/studio`) generates Image, Video, and
 Append one entry to `PROVIDER_DISCOVERY` in **`src/lib/studio/provider-discovery.ts`** — its `envCandidates` (in priority order), `slug`, `displayName`, and the `models` it contributes (each with a `capability` + `generates` flag). That is the single source of truth; nothing else needs to change for the provider to appear in the Studio dropdown and tabs. To make it actually generate (not registry-only), also wire a `call<Provider>()` branch in `runJob()` in `generators.ts`.
 
 Run the discovery unit test with `npm run test:unit`.
+
+> **Running tests on a Mac that runs a live Command Center.** No test reaches that Mac's real `launchctl`, so the live `com.blackceo.watchdog-cc` job is safe from `npm run test:unit`, a single test file run by hand, a `.test.sh` run with `bash`, vitest and Playwright. `tests/setup/no-real-launchctl.ts` (and its `.sh` twin) does it, and `tests/unit/launchd-isolation-guard.test.ts` fails when a test that names the deploy, the installer or the updater does not load it. **A new test file is fully covered only once it has that line, and a new `.test.sh` not at all until then, so add it before the first run.**
+>
+> Only launchd is covered. Some tests still reach the machine's real pm2 (a read-only process listing), its port 4000 (`npx playwright test` reads the live app there; two unit tests post to it for task ids it does not have) and, on Linux, the user's crontab (the deploy tests install the watchdog line).
 
 ## Operator Research — provider auto-discovery (v4.1.5)
 

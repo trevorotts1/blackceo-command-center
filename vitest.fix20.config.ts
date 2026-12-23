@@ -1,5 +1,6 @@
 // FIX 20 proof-only config: mirrors vitest.config.ts alias/env, narrows include
 // to the fix20 Phase D data-lane suite so the proof run is scope-local.
+import './tests/setup/no-real-launchctl';
 import { defineConfig } from 'vitest/config';
 import path from 'path';
 

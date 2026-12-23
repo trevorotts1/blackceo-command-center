@@ -27,6 +27,7 @@
 // notifyOwnerAssigned() -> notifyOwner() -> a REAL `openclaw message send`. A bare
 // `tsx` run sets no test-runner env, so notify.ts cannot self-detect here.
 import './lib/no-outbound-sends.js';
+import '../tests/setup/no-real-launchctl';
 
 import path from 'node:path';
 import fs from 'node:fs';

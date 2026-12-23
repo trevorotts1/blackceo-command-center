@@ -16,6 +16,7 @@
  * Run: node --import tsx --test tests/unit/pres046-frozen-source.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';

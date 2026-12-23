@@ -3,6 +3,7 @@
 # from the live app directory, not from the deleted candidate directory.
 # Measured 2026-09-18 on every box: pm2 save "ENOENT: process.cwd failed".
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   - %s\n' "$1"; }

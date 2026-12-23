@@ -23,6 +23,7 @@
 # test wrapper is tests/unit/cc-start-launcher-matrix.test.ts.
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

@@ -3,6 +3,7 @@
 # NODE_ENV=production makes npm omit them by default (measured 2026-09-18 on a
 # Contabo box: "Cannot find module 'tailwindcss'" in the candidate build).
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   - %s\n' "$1"; }

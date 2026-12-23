@@ -43,6 +43,7 @@
  * Run: node --import tsx --test tests/unit/p1-07-update-sh-install-dir.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';

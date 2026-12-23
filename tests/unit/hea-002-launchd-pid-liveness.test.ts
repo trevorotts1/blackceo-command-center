@@ -16,6 +16,7 @@
  * Run: node --import tsx --test tests/unit/hea-002-launchd-pid-liveness.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
