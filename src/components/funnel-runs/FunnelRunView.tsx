@@ -318,10 +318,7 @@ function Campaign({ view, mode }: { view: Loaded; mode: ReactNode }) {
   const missed = textOf(checkIn.next_due_at) !== null && String(checkIn.next_due_at) < checkedAt;
   const old = sources.some((s) => s.state !== 'fresh');
 
-  // The newest stored revision of each ad.
-  const ads = Array.from(new Map(
-    events.filter((e) => e.event_type === 'card' && e.card_kind === 'ad').map((e) => [String(dictOf(e.record).id), e]),
-  ).values());
+  const ads = currentAds(events);
 
   const history = [
     ...events.filter((e) => e.event_type === 'mode').map((e) => ({
@@ -509,6 +506,23 @@ function Campaign({ view, mode }: { view: Loaded; mode: ReactNode }) {
       </Panel>
     </>
   );
+}
+
+/**
+ * Each ad's stored card with the highest revision, then the later event of that revision; events
+ * can arrive out of order. The engine names a revision when it offers ads and none when it writes,
+ * drafts or launches them, so a card without one is about the newest revision told by its time.
+ */
+function currentAds(events: Dict[]): Dict[] {
+  const adOf = (card: Dict) => String(dictOf(card.record).id);
+  const cards = events.filter((e) => e.event_type === 'card' && e.card_kind === 'ad');
+  const best = new Map(cards.map((card) => [adOf(card), { revision: 0, card }]));
+  for (const card of cards.sort((a, b) => String(a.occurred_at).localeCompare(String(b.occurred_at)))) {
+    const known = best.get(adOf(card))!;
+    const revision = Number(dictOf(card.record).revision) || known.revision;
+    if (revision >= known.revision) best.set(adOf(card), { revision, card });
+  }
+  return Array.from(best.values(), (ad) => ad.card);
 }
 
 /** The card's own words: why it is blocked, else its plain line (the second line K01 writes). */

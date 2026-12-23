@@ -747,6 +747,36 @@ test('F52-A5 step, card and mode events are stored once and read in order with m
   assert.deepEqual(quiet.body.events, []);
 });
 
+test('F54FU5-A2 F54FU5-A3 the mode is the mode event with the latest event time, and a late older one changes nothing but the event list', async () => {
+  const runId = newRunId('late-mode');
+  await registerRun(TENANT_A, runId);
+  const owner = { cookie: await cookieFor(TENANT_A) };
+  const told = (mode: string, time: string) => ({ ...modeEvent(TENANT_A, runId, mode), occurred_at: `2026-12-22T${time}:00Z` });
+  const send = async (event: Record<string, unknown>) => assert.equal((await postEvent(TENANT_A, runId, event)).status, 201);
+  const modeNow = async (query = '') => (await getRun(TENANT_A, runId, BEARER, query)).body.mode;
+
+  // In order, the last one stored is the latest one.
+  await send(told('do_it_for_me', '14:00'));
+  const newest = told('drive_it_myself', '14:10');
+  await send(newest);
+  const before = (await getRun(TENANT_A, runId, owner)).body;
+  assert.equal(before.mode, 'drive_it_myself');
+
+  const late = told('do_it_for_me', '14:05');
+  await send(late);
+  const after = (await getRun(TENANT_A, runId, owner)).body;
+  assert.equal(after.mode, 'drive_it_myself');
+  assert.deepEqual({ ...after, events: null }, { ...before, events: null });
+  assert.deepEqual((after.events as Array<Record<string, unknown>>).slice(-2).map((e) => e.event_id), [newest.event_id, late.event_id], 'events stay in stored order');
+  assert.equal(await modeNow(`?after=${newest.event_id}`), 'drive_it_myself');
+
+  // Two at the same time: the one stored last. One whose mode cannot be read is passed over.
+  await send(told('do_it_for_me', '14:10'));
+  assert.equal(await modeNow(), 'do_it_for_me');
+  assert.ok(recordFunnelEvent({ companyId: 'company-a', locationId: 'location-a' }, told('sideways', '15:00')).ok);
+  assert.equal(await modeNow(), 'do_it_for_me');
+});
+
 // ---------------------------------------------------------------------------
 // F52-A6 — the actions route: owner or bearer, recorded once, pending until
 // answered, starts the pending-commands script, disabled when absent/switched off

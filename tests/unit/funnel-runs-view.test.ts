@@ -346,6 +346,49 @@ test('F54FU1-A4 of two stored run events that arrive out of order, the statuses 
   await onCampaign(A, id, (page) => assert.match(page.panel('status'), /BuildingWaiting/));
 });
 
+/** The words of each ad on the page, in order. */
+const adsOf = (page: Page) => [...page.box.querySelectorAll('[data-testid="funnel-ads"] li')].map((e) => e.textContent!);
+
+test('F54FU5-A1 of two stored cards of one ad that arrive out of order, the highest revision is shown, and the later one of the same revision', async () => {
+  const id = await register(A);
+  const ad = (revision: number, text: string, time: string, name = 'ad-set-1') =>
+    card({ occurred_at: `2026-12-22T${time}:00Z`, record: { kind: 'ad_set', id: name, revision }, title: name, content: { text } });
+  const shows = (...ads: RegExp[]) => onCampaign(A, id, (page) => {
+    const seen = adsOf(page);
+    assert.equal(seen.length, ads.length, seen.join(' | '));
+    ads.forEach((words, i) => assert.match(seen[i], words));
+  });
+  await tell(A, id, ad(3, 'Three', '14:00'));
+  await tell(A, id, ad(1, 'Other ad', '14:01', 'ad-set-2'));
+  await tell(A, id, ad(2, 'Two, late', '14:05'));
+  await shows(/Three/, /Other ad/);
+  await tell(A, id, ad(3, 'Three again', '14:10'));
+  await tell(A, id, ad(3, 'Three, late', '14:07'));
+  await shows(/Three again/, /Other ad/);
+  await tell(A, id, ad(4, 'Four', '13:00'));
+  await shows(/Four/, /Other ad/);
+});
+
+test('F54FU5-A3 a card that names no revision is about the newest one told before it, as the engine sends the written, drafted and live ads', async () => {
+  const id = await register(A);
+  const ad = (time: string, text: string, revision?: number, state = 'draft') =>
+    card({ occurred_at: `2026-12-22T${time}:00Z`, record: { kind: 'ad_set', id: 'ad-set-1', ...(revision ? { revision } : {}) }, content: { text }, state });
+  const shows = (words: RegExp) => onCampaign(A, id, (page) => {
+    assert.equal(adsOf(page).length, 1);
+    assert.match(adsOf(page)[0], words);
+  });
+  await tell(A, id, ad('10:00', 'First ideas', 1));
+  await tell(A, id, ad('11:00', 'First words'));
+  await shows(/First words/);
+  await tell(A, id, ad('12:00', 'New ideas', 2));
+  await shows(/New ideas/);
+  await tell(A, id, ad('13:00', 'New words', undefined, 'live'));
+  await shows(/Live.*New words/);
+  await tell(A, id, ad('13:30', 'Old ideas, late', 1));
+  await tell(A, id, ad('11:30', 'Old words, late'));
+  await shows(/Live.*New words/);
+});
+
 test('F54-A1 stale: old sources are named, and a failed re-read keeps the page but says it may be old', async () => {
   const id = await register(A, { goal: 'Fill the class' });
   await tell(A, id, {
@@ -666,6 +709,14 @@ test('F54-A5 the mode switch sends one command, says working on it while it wait
     assert.equal(mode(), 'Let me drive');
     assert.doesNotMatch(page.panel('mode'), /Working on it/);
   });
+});
+
+test('F54FU5-A2 an older mode event that arrives late does not change the mode on the page', async () => {
+  const id = await register(A);
+  const mode = (working_mode: string, time: string) => ({ event_type: 'mode', occurred_at: `2026-12-22T${time}:00Z`, body: { working_mode } });
+  await tell(A, id, mode('drive_it_myself', '14:00'));
+  await tell(A, id, mode('do_it_for_me', '13:00'));
+  await onCampaign(A, id, (page) => assert.equal(page.box.querySelector('[data-testid="funnel-mode-name"]')!.textContent, 'Let me drive'));
 });
 
 test('F54-A5 a change that did not arrive is sent again under the same key, and a refused one says so', async () => {
