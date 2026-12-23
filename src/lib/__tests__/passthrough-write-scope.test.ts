@@ -562,16 +562,19 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // BEARER_REQUIRED_WRITE_ROUTES, adding one more. Census: 177 mutating,
   // 7 webhook-protected, 170 non-webhook; 56 patterns / 60 templates /
   // 59 bearer-ONLY.
-  it('API routes exporting a mutating method: 177 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(177);
+  // re-derived 2026-12-23 for CCLINK: POST /api/funnel-studio/link is called by
+  // FunnelStudioConnect.tsx (verified tenant identity + registered owner, never a
+  // bearer), adding one mutating, non-webhook route: 178 mutating, 171 non-webhook.
+  it('API routes exporting a mutating method: 178 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(178);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 170 (177 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(170);
+  it('non-webhook write routes: 171 (178 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(171);
   });
 
   it('interface call templates found by multi-line scanner', () => {
@@ -614,6 +617,7 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     // F120: the box's local door forwarder is the MC_API_TOKEN bearer surface.
     expect(requiresBearerForWrite('/api/funnel-studio/pair', 'POST')).toBe(false);
     expect(requiresBearerForWrite('/api/funnel-studio/pass', 'POST')).toBe(false);
+    expect(requiresBearerForWrite('/api/funnel-studio/link', 'POST')).toBe(false);
     expect(requiresBearerForWrite('/api/funnel-studio/door', 'POST')).toBe(true);
   });
 
