@@ -11,7 +11,8 @@ import type { ReactElement } from 'react';
 import { findRunForCompany } from '../../src/app/api/funnel-runs/_lib';
 import FunnelRunPage from '../../src/app/funnel-runs/[id]/page';
 import { getDb } from '../../src/lib/db';
-import { funnelCardHref } from '../../src/lib/funnel-card-link';
+import { funnelCardHref, runIdFromCampaignId } from '../../src/lib/funnel-card-link';
+import { safeCampaignId } from '../../src/components/funnel-studio-frame/protocol';
 import { registerFunnelRun, type FunnelRun } from '../../src/lib/funnel-runs';
 
 getDb();
@@ -38,8 +39,13 @@ test('K02FU1-A4 the own-company form of a run id finds the run, in that company 
 
 test('K02FU1-A5 the page behind "Open campaign" opens the run of the card, for both forms K01 writes', async () => {
   for (const [campaignId, run] of [['ufa-run:2026:a', withColons], ['ufa-co-1:run-abc', own]] as const) {
-    // Next hands a page its part of the address still encoded.
-    const id = String(funnelCardHref(campaignId)).split('/').pop()!;
+    // F118: "Open campaign" leads to the Funnel Studio frame page with the run in `campaign`.
+    const href = funnelCardHref(campaignId)!;
+    const campaign = new URL(href, 'http://cc.test').searchParams.get('campaign');
+    assert.equal(campaign, runIdFromCampaignId(campaignId), `${campaignId}: one decoding keeps the run id`);
+    assert.equal(safeCampaignId(campaign), campaign, `${campaignId}: the frame page accepts the campaign id`);
+    // The campaign view behind the frame page gets its id in the path, still encoded, as Next hands it over.
+    const id = encodeURIComponent(campaign!);
     const page = (await FunnelRunPage({ params: Promise.resolve({ id }) })) as ReactElement<{ runId: string }>;
     assert.deepEqual(findRunForCompany('co-1', page.props.runId), run, campaignId);
   }

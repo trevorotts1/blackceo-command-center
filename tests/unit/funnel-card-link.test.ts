@@ -100,7 +100,8 @@ function funnelBlock(html: string): string {
 test('K02-A1 a funnel card shows "Open campaign", the Run from line and the tucked-pieces line on its face', () => {
   const html = renderCard(funnelTask());
   const block = funnelBlock(html);
-  assert.match(block, /href="\/funnel-runs\/run-abc"/);
+  // F118: "Open campaign" leads to the Funnel Studio frame page with the run in `campaign`.
+  assert.ok(block.includes(`href="${funnelOpenPath('run-abc')}"`));
   assert.match(block, />Open campaign<\/a>/);
   assert.match(block, /Run from: chat/);
   assert.match(block, /2 pieces inside, 1 done/);
@@ -110,7 +111,8 @@ test('K02-A1 a funnel card shows the link in its detail', () => {
   const html = renderToStaticMarkup(createElement(WhoIsWorkingPanel, { task: funnelTask() }));
   const block = funnelBlock(html);
   assert.match(html, /data-variant="detail"/);
-  assert.match(block, /href="\/funnel-runs\/run-abc"/);
+  // F118: the detail links to the Funnel Studio frame page with the run in `campaign`.
+  assert.ok(block.includes(`href="${funnelOpenPath('run-abc')}"`));
   assert.match(block, />Open campaign<\/a>/);
   assert.match(block, /Run from: chat/);
   assert.match(block, /2 pieces inside, 1 done/);
@@ -200,7 +202,8 @@ test('K02-A2 the run id is read from the card campaign id in both forms K01 writ
   assert.equal(runIdFromCampaignId('ufa-co-1:'), null);
   assert.equal(runIdFromCampaignId(null), null);
   assert.equal(runIdFromCampaignId(undefined), null);
-  assert.equal(funnelCardHref('ufa-co-1:run-abc'), funnelOpenPath(encodeURIComponent('co-1:run-abc')));
+  // F118: funnelOpenPath encodes the run id once; the card does not encode it a second time.
+  assert.equal(funnelCardHref('ufa-co-1:run-abc'), funnelOpenPath('co-1:run-abc'));
   assert.equal(isFunnelCampaignCard({ source: 'funnel-campaign' }), true);
   assert.equal(isFunnelCampaignCard({ source: 'funnel' }), false);
   assert.equal(isFunnelCampaignCard(null), false);
@@ -222,7 +225,8 @@ test('K02-A2 the Run from line and the pieces line are read as K01 and K04 wrote
 
 test('K02-A2 the address comes only from src/lib/funnel-surfaces.ts', () => {
   assert.equal(funnelCardHref('ufa-run-abc'), funnelOpenPath('run-abc'));
-  assert.equal(funnelCardHref('ufa-run-abc'), `${FUNNEL_OPEN_PATH_PREFIX}/run-abc`);
+  // F118: the open path is the Funnel Studio frame page with the run in `campaign`.
+  assert.equal(funnelCardHref('ufa-run-abc'), `${FUNNEL_OPEN_PATH_PREFIX}?campaign=run-abc`);
   assert.ok(renderCard(funnelTask()).includes(`href="${funnelOpenPath('run-abc')}"`));
 
   const linkSource = read('src/lib/funnel-card-link.ts');
@@ -252,9 +256,10 @@ test('K02-A2 changing the open path in funnel-surfaces.ts changes the link with 
       campaign_id: 'ufa-run-abc',
       description: '',
     });
-    assert.equal(info.href, '/campaigns-changed/run-abc');
+    // F118: the open path puts the run in `campaign`; only the prefix changed here.
+    assert.equal(info.href, '/campaigns-changed?campaign=run-abc');
     // The real module still follows the real funnel-surfaces.ts.
-    assert.equal(funnelCardLinkInfo(funnelTask())?.href, `${FUNNEL_OPEN_PATH_PREFIX}/run-abc`);
+    assert.equal(funnelCardLinkInfo(funnelTask())?.href, `${FUNNEL_OPEN_PATH_PREFIX}?campaign=run-abc`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

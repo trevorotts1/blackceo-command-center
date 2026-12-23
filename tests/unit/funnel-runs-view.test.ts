@@ -828,8 +828,9 @@ test('F54 the terminology page tells a funnel run from a board campaign', () => 
 test('F54FU1-A5 the responsive audit opens a stored campaign, and invents none when there is no database', async () => {
   await register(A);
   const [first] = queryAll<{ run_id: string }>('SELECT run_id FROM funnel_runs ORDER BY rowid LIMIT 1');
-  const route = (dbPaths: string[]) => resolveRouteFixture(`${FUNNEL_OPEN_PATH_PREFIX}/[id]`, { dbPaths });
-  assert.equal(route([process.env.DATABASE_PATH!]).href, funnelOpenPath(first.run_id));
+  // F118: the open path is the static /funnel-studio frame page; its campaign view is still /funnel-runs/[id].
+  const route = (dbPaths: string[]) => resolveRouteFixture('/funnel-runs/[id]', { dbPaths });
+  assert.equal(route([process.env.DATABASE_PATH!]).href, `/funnel-runs/${first.run_id}`);
   assert.equal(route([]).unresolved, true);
   assert.match(String(route([]).reason), /no live "funnel_runs" row found/);
 });
