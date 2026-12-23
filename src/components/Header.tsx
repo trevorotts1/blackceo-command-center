@@ -383,12 +383,12 @@ export function Header({ workspace, onMenuClick, sidebarOpen }: HeaderProps) {
             <span className="hidden sm:inline">{COUNCIL_NAV_LABEL}</span>
           </Link>
         )}
-        {/* From md up only: below md the MobileNav bar shows this entry. */}
         {funnel.show && (
           <Link
             href={funnel.href}
             aria-label={funnel.label}
             title={funnel.label}
+            // mobile-substitute: the MobileNav bar shows this entry below md.
             className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-gray-700 hover:bg-gray-50 hover:border-gray-300 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
           >
             <TrendingUp className="w-4 h-4" />
