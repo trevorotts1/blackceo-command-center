@@ -38,6 +38,7 @@ import {
 export const REQUEST_KINDS = [
   'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
   'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
+  'traffic_routing', 'paid_launch', 'report_delivery',
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 

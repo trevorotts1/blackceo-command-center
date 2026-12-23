@@ -29,6 +29,9 @@ export const APPROVAL_KINDS = [
   'stub_render',
   'email_deploy',
   'qc_session',
+  'traffic_routing',
+  'paid_launch',
+  'report_delivery',
 ] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
