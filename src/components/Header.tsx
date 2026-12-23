@@ -12,7 +12,7 @@ import type { Workspace } from '@/lib/types';
 import { HealthIndicator } from './HealthIndicator';
 import { COUNCIL_NAV_HREF, COUNCIL_NAV_LABEL } from '@/lib/nav-gating';
 import { useCouncilEntry } from '@/components/council/useCouncilEntry';
-import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
+import { useFunnelEntry } from '@/components/funnel-studio-frame/useFunnelEntry';
 import { Landmark } from 'lucide-react';
 import { ApprovalsBadge } from '@/components/approvals/ApprovalsBadge';
 
