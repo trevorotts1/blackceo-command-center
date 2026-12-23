@@ -23,7 +23,7 @@
  * THE WRITERS (pinned for the ticket):
  *   src/lib/db/migrations.ts:2551      migration 060 -> qc-agent-<ws>
  *   src/lib/db/migrations.ts:9441      seedTrioForWorkspaces -> qc/research/da-agent-<ws>
- *   src/lib/db/migrations.ts:9763      ensureWorkspaceHeadAgents -> head-agent-<ws>
+ *   src/lib/db/migrations.ts:9763      ensureWorkspaceHeadAgents -> head-agent-<ws> (until v8.0.45; creates no card now)
  *   src/lib/openclaw/agent-sync.ts:259 gateway upsert (one row per agents.list entry)
  *   src/app/api/departments/route.ts:253 one head per created department
  * WHY 414: the CC mints a trio + a head per WORKSPACE (63 workspaces -> 251 rows)
