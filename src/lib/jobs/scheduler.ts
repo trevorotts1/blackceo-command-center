@@ -83,6 +83,7 @@ import {
   OWNER_MORNING_REPORT_CRON_TIMEZONE,
 } from './owner-morning-report';
 import { runFunnelTick } from './funnel-tick';
+import { FUNNEL_CLOUD_SYNC_CRON, syncFunnelCloudEvents } from './funnel-cloud-sync';
 import { runEnvAudit } from '@/lib/env-auditor';
 import {
   resolveStaleTaskSweepKillFlag,
@@ -1196,6 +1197,28 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
   // script answers "disabled" (a skippedReason, recorded as 'disabled') and
   // nothing is started.
   { name: 'ufa-tick', expr: '*/15 * * * *', timeoutMs: 600_000, fn: runFunnelTick },
+  // funnel-cloud-sync: every minute — F119. Pulls the app's events after the
+  // stored point with the box's signed read_events call, hands each one to
+  // F52's storeFunnelEvent, then stores the point. Kill switch:
+  // DISABLE_FUNNEL_CLOUD_SYNC=1 (skippedReason "disabled"). No OpenClaw call.
+  {
+    name: 'funnel-cloud-sync',
+    expr: FUNNEL_CLOUD_SYNC_CRON,
+    fn: async () => {
+      const result = await syncFunnelCloudEvents({ trigger: 'minute' });
+      if (result.skippedReason) {
+        console.log(`[cron] funnel-cloud-sync: skipped — ${result.skippedReason}`);
+      } else if (result.status === 'unreachable' || result.status === 'refused' || result.status === 'error') {
+        console.log(`[cron] funnel-cloud-sync: ${result.status}${result.error ? ` — ${result.error}` : ''}`);
+      } else if (result.pulled > 0) {
+        console.log(
+          `[cron] funnel-cloud-sync: pulled ${result.pulled}, stored ${result.stored}, ` +
+            `replayed ${result.replayed}, moved ${result.moved}`,
+        );
+      }
+      return result;
+    },
+  },
 ];
 
 /** Test-only accessor: hand back a job's `fn` so a test can call it directly
