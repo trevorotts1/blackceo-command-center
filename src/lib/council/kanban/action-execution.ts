@@ -37,6 +37,7 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { getDb } from '@/lib/db';
+import { activeCardSql } from '@/lib/agents/active-card';
 import { isKnownPersonaId } from '@/lib/persona-library';
 import type { CouncilPrincipal } from '../auth';
 import { CouncilRepositories } from '../store';
@@ -296,7 +297,7 @@ export class CouncilActionExecutionGuard {
           .prepare(
             `SELECT a.id FROM agents a
                JOIN workspaces w ON w.id = a.workspace_id
-              WHERE a.id = ? AND w.company_id = ?`,
+              WHERE a.id = ? AND w.company_id = ? AND ${activeCardSql('a', this.db)}`,
           )
           .get(item.assigned_agent_id, scope.company_id) as { id: string } | undefined;
         if (!agent) {
@@ -305,7 +306,7 @@ export class CouncilActionExecutionGuard {
             field: 'assigned_agent_id',
             value: item.assigned_agent_id,
             reason:
-              'The assigned agent does not resolve to an agent of this company; ' +
+              'The assigned agent does not resolve to an active agent of this company; ' +
               'foreign scope references are rejected, never coerced.',
           });
         }

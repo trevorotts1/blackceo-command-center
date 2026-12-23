@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { queryOne, queryAll } from '@/lib/db';
+import { activeCardSql } from '@/lib/agents/active-card';
 
 // Runtime route — opt out of static prerender (uses request data / DB).
 export const dynamic = 'force-dynamic';
@@ -34,12 +35,12 @@ export async function GET(request: NextRequest) {
       role: string;
       status: string;
     }>(
-      `SELECT id, name, role, status
-       FROM agents
-       WHERE is_master = 1
-       AND workspace_id = ?
-       AND status != 'offline'
-       ORDER BY created_at ASC`,
+      `SELECT a.id, a.name, a.role, a.status
+       FROM agents a
+       WHERE a.is_master = 1
+       AND a.workspace_id = ?
+       AND a.status != 'offline' AND ${activeCardSql('a')}
+       ORDER BY a.created_at ASC`,
       [workspaceId]
     );
 

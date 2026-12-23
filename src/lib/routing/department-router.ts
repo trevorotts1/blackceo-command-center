@@ -44,8 +44,10 @@ import {
   type HqDecisionReceiptPhase,
   type HqDecisionReasonToken,
 } from '@/lib/hq/decision-receipt';
-import { resolveSpecialistSessionKey } from './executor-runtime';
+import { resolveDepartmentHead, resolveSpecialistSessionKey } from './executor-runtime';
+import { activeCardSql } from '@/lib/agents/active-card';
 import {
+  excludeWorker,
   selectRoleWorker,
   workerProfileFromAgent,
   type RoleSelectionTask,
@@ -156,6 +158,12 @@ export interface RoutingResult {
   workspaceId?: string;
   companyId?: string;
   /**
+   * The matched department's slug when its live head sits in ANOTHER workspace
+   * (a folded specialty answered by the consolidated department). `workspaceId`
+   * is the head's workspace; the task keeps this label as its department.
+   */
+  specialty?: string;
+  /**
    * B14 — safe applied-decision receipt for THIS route (SPEC S5 safe content),
    * or null when receipts are switched off (`HQ_DECISION_RECEIPTS=0`). Purely
    * additive: no routing branch reads it, and every routing field above is
@@ -183,7 +191,10 @@ export interface AgentWithLoad extends Agent {
 // Load balancing helpers
 // ---------------------------------------------------------------------------
 
-/** Eligible live workers are fetched only from the selected company's active workspaces. */
+/**
+ * Eligible live workers are fetched only from the selected company's active workspaces.
+ * An inactive card is a retired agent kept for history: no pick may return it.
+ */
 function fetchAgentsWithLoad(companyId: string): AgentWithLoad[] {
   return queryAll<AgentWithLoad>(`
     SELECT a.*, MAX(
@@ -191,7 +202,7 @@ function fetchAgentsWithLoad(companyId: string): AgentWithLoad[] {
       (SELECT COUNT(*) FROM task_executions x WHERE x.agent_id = a.id AND x.state IN ('reserved','sending','accepted','running','unknown'))
     ) AS active_tasks
     FROM agents a JOIN workspaces w ON w.id = a.workspace_id
-    WHERE a.status != 'offline' AND w.company_id = ? AND w.archived_at IS NULL
+    WHERE a.status != 'offline' AND ${activeCardSql('a')} AND w.company_id = ? AND w.archived_at IS NULL
     GROUP BY a.id ORDER BY a.is_master DESC, a.name ASC`, [companyId]);
 }
 
@@ -1124,6 +1135,40 @@ function pickBestAgent(
   return inDept.find((a) => a.id === result.worker!.id);
 }
 
+/** Who takes a matched department's work, or why nobody may. */
+interface DepartmentWorker {
+  agent?: AgentWithLoad;
+  /** Two or more live heads answer: held for the owner, never General Task and never a pick. */
+  hold?: string;
+  /** Set when the head sits in another workspace; see RoutingResult.specialty. */
+  specialty?: string;
+}
+
+/**
+ * The department's own best card, else its LIVE HEAD. A folded specialty keeps
+ * its workspace while its own cards are inactive and its head sits in the
+ * consolidated department, so "no card of its own" is not "no department".
+ * The head comes from the shared resolver and must be in this run's pool (same
+ * company, active, live workspace); a master or QC head is not a worker here,
+ * exactly as in pickBestAgent, and falls to the catch-all like no head at all.
+ */
+function pickForDepartment(
+  agents: AgentWithLoad[],
+  department: DepartmentConfig,
+  task?: PickTaskContext | null,
+): DepartmentWorker {
+  const own = pickBestAgent(agents, department, task);
+  if (own) return { agent: own };
+  const slug = department.slug || department.id;
+  const company = queryOne<{ company_id: string }>(
+    'SELECT company_id FROM workspaces WHERE id = ? AND archived_at IS NULL', [department.id]);
+  const head = resolveDepartmentHead(slug, { companyId: company?.company_id });
+  if (head.ambiguous) return { hold: head.holdReason ?? undefined };
+  const agent = agents.find((a) => a.id === head.agentId);
+  if (!agent || agent.is_master || excludeWorker(workerProfileFromAgent(agent))) return {};
+  return { agent, ...(agent.workspace_id === department.id ? {} : { specialty: slug }) };
+}
+
 // ---------------------------------------------------------------------------
 // W3.2 — Owner-direct specialist pin (spec §3 owner-direct exception)
 // ---------------------------------------------------------------------------
@@ -1290,9 +1335,10 @@ export async function comDispatch(
    * B14 — optional out-holder for what the decision-engine picker observed.
    * Callers that can receive a `null` route (the catch-all having no eligible
    * worker) need this to state the observation honestly instead of claiming
-   * the engine was never consulted.
+   * the engine was never consulted. `hold` is set when the matched department's
+   * head is ambiguous, the one `null` route that is a hold for the owner.
    */
-  observationOut?: { observation: EngineObservation | null },
+  observationOut?: { observation: EngineObservation | null; hold?: string },
 ): Promise<RoutingResult | null> {
   const title = task.title || '';
   const description = task.description || '';
@@ -1336,15 +1382,19 @@ export async function comDispatch(
       if (['general', 'general-task'].includes(slug) || ['general', 'general task'].includes(dept.name.trim().toLowerCase())) {
         return catchAllAssignment(agents, departments, EXPLICIT_GENERAL_REASON, task.source_reference ?? null);
       }
-      const agent = pickBestAgent(agents, dept, task);
+      const { agent, hold, specialty } = pickForDepartment(agents, dept, task);
+      if (hold) {
+        if (observationOut) observationOut.hold = hold;
+        return null;
+      }
       if (agent) {
         return withEngineReceipt('explicit', null, {
           agentId: agent.id,
           agentName: agent.name,
           department: dept.name,
-          method: 'explicit', confidence: 1, workspaceId: agent.workspace_id,
+          method: 'explicit', confidence: 1, workspaceId: agent.workspace_id, ...(specialty ? { specialty } : {}),
           score: dept.priority * urgencyMultiplier(priority) - loadPenalty(agent.active_tasks),
-          reason: `Explicit department tag "${dept.name}" matched → role-fit agent selected (load: ${agent.active_tasks} tasks)`,
+          reason: `Explicit department tag "${dept.name}" matched → ${specialty ? 'live department head' : 'role-fit agent'} selected (load: ${agent.active_tasks} tasks)`,
         }, { sourceReference: task.source_reference ?? null });
       }
     }
@@ -1378,7 +1428,7 @@ export async function comDispatch(
   if (pick.method === 'jev') {
     // The decision engine's pick dispatches as an explicit tag; NEVER prefix
     // the reason: isCatchAllRoutingReason is a startsWith('[catch-all]') check.
-    const routing = await comDispatch({ ...task, department: pick.department.slug || pick.department.id }, agents, departments);
+    const routing = await comDispatch({ ...task, department: pick.department.slug || pick.department.id }, agents, departments, {}, observationOut);
     if (!routing) return routing;
     // B14 — the applied route was the ENGINE's; the nested explicit dispatch is
     // only how it is carried out. Re-record that honestly (resolvedBy 'jev')
@@ -1387,16 +1437,20 @@ export async function comDispatch(
     return { ...withReceiptResult, reason: `${routing.reason} (department chosen by decision engine)` };
   }
   const bestDept = pick.department;
-  const agent = pickBestAgent(agents, bestDept, task);
+  const { agent, hold, specialty } = pickForDepartment(agents, bestDept, task);
+  if (hold) {
+    if (observationOut) observationOut.hold = hold;
+    return null;
+  }
   if (agent) {
     const base = pick.method === 'keyword' ? keywordScore(`${title} ${description}`, bestDept.keywords, bestDept.name) : pick.confidence;
     return withEngineReceipt(pick.method, enginePick, {
       agentId: agent.id,
       agentName: agent.name,
       department: bestDept.name,
-      method: pick.method === 'sop' || pick.method === 'model' ? 'semantic' : pick.method, confidence: pick.confidence, workspaceId: agent.workspace_id,
+      method: pick.method === 'sop' || pick.method === 'model' ? 'semantic' : pick.method, confidence: pick.confidence, workspaceId: agent.workspace_id, ...(specialty ? { specialty } : {}),
       score: base * urgencyMultiplier(priority) * (bestDept.priority / 10),
-      reason: `${pick.note} → least-loaded role-fit agent selected (load: ${agent.active_tasks} tasks)`,
+      reason: `${pick.note} → ${specialty ? 'live department head' : 'least-loaded role-fit agent'} selected (load: ${agent.active_tasks} tasks)`,
     }, { sourceReference: task.source_reference ?? null });
   }
   return catchAllAssignment(agents, departments, `Matched department "${bestDept.name}" has no eligible worker`, task.source_reference ?? null, enginePick);
@@ -1582,7 +1636,7 @@ export async function routeTaskDecision(task: RoutingTask): Promise<RoutingDecis
     return { status, reason, owner: 'SYSTEM', retryable: false, ...(receipt ? { receipt } : {}) };
   };
   /** B14 — what the dispatcher's engine picker observed for THIS decision. */
-  const dispatchObservation: { observation: EngineObservation | null } = { observation: null };
+  const dispatchObservation: { observation: EngineObservation | null; hold?: string } = { observation: null };
   const workspace = task.workspace_id
     ? queryOne<{ company_id: string; archived_at: string | null }>('SELECT company_id, archived_at FROM workspaces WHERE id = ?', [task.workspace_id])
     : undefined;
@@ -1611,6 +1665,9 @@ export async function routeTaskDecision(task: RoutingTask): Promise<RoutingDecis
     routing = await comDispatch(task, agents, departments, { companyId }, dispatchObservation);
   }
   if (!routing) {
+    if (dispatchObservation.hold) {
+      return wait(dispatchObservation.hold, 'ambiguous', 'ambiguous', [], task.source_reference ?? null);
+    }
     // An owner pin that matches more than one same-company worker is a
     // HOLD (spec 4.4 "Have Jordan do it.": ambiguity must not select a random
     // Jordan), not an ordinary "no worker" outcome — the reason must reach the
