@@ -37,6 +37,7 @@ import {
 } from '@/lib/completion-evidence';
 import { LEGAL_TRANSITIONS, fileStats, registerDeliverable, transition } from '@/lib/task-lifecycle';
 import type { Task } from '@/lib/types';
+import funnelDoors from '@/funnel-doors.json';
 
 export const FUNNEL_CAMPAIGN_SOURCE = 'funnel-campaign';
 
@@ -52,12 +53,8 @@ const MAIN = { key: 'main', title: '', department: 'marketing' } as const;
 
 const STAGE_STATES = ['working', 'checking', 'waiting_on_owner', 'failed', 'done', 'cancelled'];
 
-const DOORS: Record<string, string> = {
-  chat: 'chat',
-  app: 'the app',
-  'claude-nine': 'claude-nine',
-  schedule: 'schedule',
-};
+/** Door name to the words a card shows. */
+const DOORS: Record<string, string> = funnelDoors;
 
 /** The frozen contract's two shapes for result_ref. */
 const HTTPS_URL = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?([/?#][^\s]*)?$/;

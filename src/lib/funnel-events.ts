@@ -17,7 +17,7 @@
  * same answer for the same input.
  */
 import { queryOne } from '@/lib/db';
-import { recordFunnelEvent, type FunnelEvent } from '@/lib/funnel-runs';
+import { FUNNEL_ORIGIN_DOORS, recordFunnelEvent, type FunnelEvent } from '@/lib/funnel-runs';
 import {
   applyStepEvent,
   listFunnelCards,
@@ -64,7 +64,6 @@ const FUNNEL_STEP_STATES = ['waiting', 'now', 'done', 'failed'] as const;
 const FUNNEL_STAGE_STATES = ['working', 'checking', 'waiting_on_owner', 'failed', 'done', 'cancelled'] as const;
 const FUNNEL_STAGES = ['plan', 'ads', 'pictures', 'pages', 'follow-up'] as const;
 const FUNNEL_COMMAND_OUTCOMES = ['done', 'refused'] as const;
-const FUNNEL_DOORS = ['chat', 'app', 'claude-nine', 'schedule'] as const;
 const FUNNEL_CARD_KINDS = ['ad', 'audience_plan', 'page', 'quiz', 'report', 'question'] as const;
 const FUNNEL_CARD_STATES = ['draft', 'waiting_on_owner', 'blocked', 'ready', 'live', 'done'] as const;
 const FUNNEL_PICTURE_VIEWS = ['phone', 'desktop', 'creative', 'form'] as const;
@@ -102,7 +101,7 @@ function checkOrigin(origin: unknown): string | null {
   if (!isObj(origin)) return 'origin must be an object';
   const wrong = onlyKeys(origin, ['door', 'ref']);
   if (wrong) return `origin: ${wrong}`;
-  if (!isOneOf(FUNNEL_DOORS, origin.door)) return `origin.door must be one of ${FUNNEL_DOORS.join(', ')}`;
+  if (!isOneOf(FUNNEL_ORIGIN_DOORS, origin.door)) return `origin.door must be one of ${FUNNEL_ORIGIN_DOORS.join(', ')}`;
   if (origin.ref !== undefined && (typeof origin.ref !== 'string' || !/^[^\s]{1,200}$/.test(origin.ref))) {
     return 'origin.ref must be one non-empty token with no spaces';
   }
