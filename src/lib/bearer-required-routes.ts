@@ -133,6 +133,10 @@ export const BEARER_REQUIRED_WRITE_ROUTES: RegExp[] = [
   // owner or the bearer) and is deliberately NOT listed here.
   /^\/api\/funnel-runs$/,
   /^\/api\/funnel-runs\/[^/]+\/events$/,
+  // F120 (door forwarder): POST /api/funnel-studio/door — the local Skill 86 and
+  // claude-nine forwarder; only the box's own token (MC_API_TOKEN bearer) may
+  // call it and the browser interface never does.
+  /^\/api\/funnel-studio\/door$/,
   /^\/api\/harvest-cards\/[^/]+\/approve$/,
   // 2026-10-05 (HQ activity producer ingest): POST /api/hq/activity — signed
   // producer ingest (SPEC S5 line 182, S7 lines 287/291/295) enforcing its own
