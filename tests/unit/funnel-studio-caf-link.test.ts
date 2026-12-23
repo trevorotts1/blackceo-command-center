@@ -10,6 +10,7 @@ import { createPublicKey, generateKeyPairSync, verify as cryptoVerify } from 'no
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { JSDOM } from 'jsdom';
 import { signTenantGrant } from '../../src/lib/auth/tenant-context';
 import { getDb, getDbPath } from '../../src/lib/db';
@@ -124,7 +125,7 @@ beforeEach(async () => {
   calls = [];
   printed = '';
   for (const name of Object.keys(realConsole) as (keyof typeof realConsole)[]) {
-    console[name] = (...args: unknown[]) => { printed += `${args.map(String).join(' ')}\n`; };
+    console[name] = (...args: unknown[]) => { printed += `${inspect(args, { depth: null })}\n`; };
   }
 });
 
@@ -133,6 +134,14 @@ after(() => {
   globalThis.fetch = realFetch;
   fs.rmSync(funnelStudioPrivateKeyPath(), { force: true });
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('CCLINK: the log guard sees a value inside a logged object, however deep', () => {
+  for (const name of Object.keys(realConsole) as (keyof typeof realConsole)[]) {
+    printed = '';
+    console[name]('sending', { a: { b: { c: { values: VALUES } } } });
+    assert.throws(() => holdsNoSecret(printed, 'the log'), /the log holds no value/, `console.${name}`);
+  }
 });
 
 test('CCLINK: the owner sees names only, says yes, and the app gets the three values once, signed', async () => {
