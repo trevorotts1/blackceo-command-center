@@ -195,6 +195,7 @@ test('K04-A2 a card of another company is left alone and one plain line is writt
   assert.equal(written.length, 1, 'one plain line is written');
   assert.match(written[0].message, /another company/i);
   assert.doesNotMatch(written[0].message, /\n/);
+  assert.equal(written[0].message.includes(foreign.title), false, 'the foreign card title is not written into this company\'s history');
   assert.match(String(ads.description), /(^|\n)7 pieces inside, 0 done$/, 'the foreign card is not counted inside');
 });
 
@@ -212,6 +213,7 @@ test('K04-A2 a Skill 6 card of another company is left alone and one plain line 
   const written = activities(pages.id);
   assert.equal(written.length, 1);
   assert.match(written[0].message, /another company/i);
+  assert.equal(written[0].message.includes('Foreign page build'), false, 'the foreign card title is not written into this company\'s history');
   assert.doesNotMatch(String(pages.description), /piece(s)? inside/);
 });
 

@@ -152,7 +152,7 @@ function attachCards(
       continue;
     }
     if (!cardInCompany(card, companyId)) {
-      noteSkip(stage.id, card.id, `Left card "${shortTitle(card.title)}" (${card.id}) alone: it belongs to another company.`, 'other_company', now);
+      noteSkip(stage.id, card.id, `Left card "${card.id}" alone: it belongs to another company.`, 'other_company', now);
       result.skipped.push(card.id);
       continue;
     }
