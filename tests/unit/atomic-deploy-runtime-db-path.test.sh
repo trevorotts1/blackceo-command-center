@@ -4,6 +4,7 @@
 # export the variable; measured 2026-09-18 on a VPS box whose app pointed at a
 # directory that never existed while the real DB sat in the checkout root.
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   - %s\n' "$1"; }

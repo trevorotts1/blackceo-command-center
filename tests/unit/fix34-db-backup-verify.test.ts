@@ -23,6 +23,7 @@
  * NO destructive action: the deploy script is never EXECUTED here — only
  * parsed, and the verifier run against throwaway fixture files in a temp dir.
  */
+import '../setup/no-real-launchctl';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';

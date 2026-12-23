@@ -2,6 +2,7 @@
 // the fix25 suite so the proof run is scope-local. DISABLE_QC_AUTO_SCORER is
 // set in `test.env` because qc-scorer.ts freezes it into a module-load const —
 // by the time the test file body runs it is too late to set it.
+import './tests/setup/no-real-launchctl';
 import { defineConfig } from 'vitest/config';
 import path from 'path';
 

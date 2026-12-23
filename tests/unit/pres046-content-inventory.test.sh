@@ -42,6 +42,7 @@
 # (Also wired into qc-cc.sh section 12.)
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INV_LIB="$REPO_ROOT/scripts/lib/build-inventory.sh"

@@ -8,6 +8,7 @@
  * client Mac 2026-09-18 with EALLOWSCRIPTS. Policy lives in package.json
  * and the postinstall clears the inherited variable.
  */
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

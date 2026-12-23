@@ -26,6 +26,7 @@
 # Run:  bash scripts/update-preserve-per-box-config.test.sh
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPDATE_SH="${UPDATE_SH_UNDER_TEST:-$SCRIPT_DIR/../update.sh}"

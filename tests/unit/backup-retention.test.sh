@@ -26,6 +26,7 @@
 # Run:  bash tests/unit/backup-retention.test.sh
 # ============================================================================
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"

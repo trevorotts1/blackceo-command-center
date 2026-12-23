@@ -29,6 +29,7 @@
 # WATCHDOG_SCRIPT=<path> runs the same cases against another copy of the script.
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
