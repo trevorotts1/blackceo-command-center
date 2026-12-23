@@ -1,3 +1,7 @@
+## [v8.0.45] - 2026-12-23 - Auto-tagged: shipped changes merged since v8.0.44
+
+- Merge pull request #1059 from trevorotts1/batch/blackceo-command-center/20261223-213140-n1
+
 ## [v8.0.44] - 2026-12-22 - Routing and assignment skip inactive cards; a folded specialty's work reaches its live department head
 
 - `src/lib/routing/department-router.ts` never picks a card with `agents.is_active = 0`. When a matched department has no eligible active card of its own, the work goes to that department's live head (same company), found by the existing `resolveDepartmentHead`. Before, work tagged with an old specialty name (or picked for it automatically) landed on the retired card, and the next heal pass took it off again. A department with its own active workers, an explicit General Task request, a department with no live head, and masters behave as before; two live heads stay a hold.
