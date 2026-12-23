@@ -10,13 +10,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getDb, queryAll, run } from '../../src/lib/db';
+import { getDb, queryAll, queryOne, run } from '../../src/lib/db';
 import { runMigrations } from '../../src/lib/db/migrations';
 import { reconcileAgentRoster } from '../../src/lib/agents/roster-reconcile';
 import { runtimeRegistryEntries } from '../../src/lib/openclaw/runtime-registry';
 import { readOpenClawConfig } from '../../src/lib/runtime-model';
 
 const LIVE = ['main', 'dept-alpha', 'dept-beta', 'dept-gamma', 'dept-delta', 'dept-zeta', 'dept-eta'];
+const CLIENT_CARD = '00000000-0000-4000-8000-000000000011';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-boot-then-roster-'));
 fs.writeFileSync(path.join(root, 'openclaw.json'), JSON.stringify({ agents: { entries: Object.fromEntries(LIVE.map((id) => [id, { name: id }])) } }));
 Object.assign(process.env, { HOME: root, OPENCLAW_ROOT: root });
@@ -39,6 +40,9 @@ const workspaces: [id: string, slug: string, company: string, head: string | nul
   ['dept-eta', 'eta', 'client-co', null],
   ['theta', 'theta', 'client-co', null],
   ['ceo', 'ceo', 'client-co', 'main'],
+  // A shipped department with one client-made card (POST /api/agents): it must
+  // keep its switch and its task through boot head filling and both passes.
+  ['video', 'video', 'client-co', null],
 ];
 // In table order: every card that must lose is listed before the one that must stay.
 const cards: [id: string, workspace: string, bound: string | null, active: 0 | 1][] = [
@@ -62,6 +66,7 @@ const tasks: [id: string, card: string, workspace: string, status: string][] = [
   ['s2-old', 'old-seed-head', 'epsilon', 'assigned'],
   ['s3', 'head-agent-dept-zeta', 'dept-zeta', 'blocked'],
   ['s3-old', 'dept-zeta', 'default', 'assigned'],
+  ['client-task', CLIENT_CARD, 'video', 'assigned'],
 ];
 
 const inLive = LIVE.map(() => '?').join(',');
@@ -81,6 +86,12 @@ test('boot head filling, then the roster pass, twice: live heads, no stranded ta
   for (const [id, workspace, bound, active] of cards) {
     run("INSERT INTO agents(id,name,role,role_type,workspace_id,openclaw_agent_id,is_active) VALUES(?,?,'Department Head','leadership',?,?,?)", [id, id, workspace, bound, active]);
   }
+  // POST /api/agents: a uuid id, no role_type, specialist_type permanent in a workspace, active by default.
+  run(
+    `INSERT INTO agents (id, name, role, description, avatar_emoji, is_master, workspace_id, soul_md, user_md, agents_md, tools_md, memory_md, model, specialist_type, openclaw_agent_id, created_at, updated_at)
+     VALUES (?, 'Grant Writer', 'Grant Writer', NULL, '🤖', 0, 'video', NULL, NULL, NULL, NULL, NULL, NULL, 'permanent', NULL, ?, ?)`,
+    [CLIENT_CARD, new Date().toISOString(), new Date().toISOString()],
+  );
   for (const [id, , , head] of workspaces) run('UPDATE workspaces SET head_agent_id = ? WHERE id = ?', [head, id]);
   for (const [id, card, workspace, status] of tasks) {
     run('INSERT INTO tasks(id,title,status,assigned_agent_id,workspace_id) VALUES(?,?,?,?,?)', [id, id, status, card, workspace]);
@@ -96,6 +107,7 @@ test('boot head filling, then the roster pass, twice: live heads, no stranded ta
     'dept-eta': 'dept-eta', // filled by the boot step
     theta: null, // no live agent: left for the converter
     ceo: 'main',
+    video: null, // only a client-made card there: no live agent, left for the converter
   });
   assert.deepEqual(
     queryAll(`SELECT w.id, w.head_agent_id FROM workspaces w LEFT JOIN agents h ON h.id = w.head_agent_id
@@ -109,6 +121,11 @@ test('boot head filling, then the roster pass, twice: live heads, no stranded ta
     [], 'no open task sits on an inactive card of a registered agent');
   assert.equal(queryAll('SELECT id FROM tasks WHERE assigned_agent_id IS NOT NULL').length, tasks.length, 'and none lost its card');
   assert.equal(first.movedTasks, 3, 'one per card that was switched off with work on it');
+  assert.equal(queryOne<{ is_active: number }>('SELECT is_active FROM agents WHERE id = ?', [CLIENT_CARD])?.is_active, 1,
+    'a client-made card inside a shipped department stays active');
+  assert.deepEqual(queryOne('SELECT assigned_agent_id, workspace_id FROM tasks WHERE id = ?', ['client-task']),
+    { assigned_agent_id: CLIENT_CARD, workspace_id: 'video' }, 'and its open task stays on it');
+  assert.ok(first.unknownOriginCards.includes(CLIENT_CARD), 'and it is reported as a warning');
   for (const id of LIVE) {
     assert.equal(queryAll('SELECT id FROM agents WHERE is_active = 1 AND (id = ? OR openclaw_agent_id = ?)', [id, id]).length, 1, `${id}: one active card`);
   }
@@ -122,4 +139,8 @@ test('boot head filling, then the roster pass, twice: live heads, no stranded ta
 
   assert.deepEqual(tables.map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()), settled, 'the second round changes nothing, updated_at included');
   assert.deepEqual([second.markedInactive, second.reactivated, second.movedTasks, second.created, second.renamedHeads], [0, 0, 0, 0, 0]);
+  assert.ok(second.unknownOriginCards.includes(CLIENT_CARD), 'the warning stays the same on the second round');
+  assert.equal(queryOne<{ is_active: number }>('SELECT is_active FROM agents WHERE id = ?', [CLIENT_CARD])?.is_active, 1);
+  assert.deepEqual(queryOne('SELECT assigned_agent_id, workspace_id FROM tasks WHERE id = ?', ['client-task']),
+    { assigned_agent_id: CLIENT_CARD, workspace_id: 'video' });
 });

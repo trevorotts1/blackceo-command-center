@@ -70,6 +70,7 @@ import type Database from 'better-sqlite3';
 import { isSentinelCompanyId } from '@/lib/db/branding-seed';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import { departmentGroupForWorkspaceRow } from '@/lib/routing/departments.config';
+import groupsFile from '@/lib/routing/department-groups.json';
 
 export interface RegistryEntry {
   id: string;
@@ -80,6 +81,8 @@ export interface RegistryEntry {
 export interface ReconcileResult {
   /** Rows flipped to is_active = 0 because no registered agent claims them. */
   markedInactive: number;
+  /** Active cards with no registered agent that nothing proves ours; left as they are and reported. */
+  unknownOriginCards: string[];
   /** Rows brought back to is_active = 1 because a registered agent claims them. */
   reactivated: number;
   /** Open tasks moved from a card being switched off to the card that stays. */
@@ -151,6 +154,79 @@ function isShippedSeedRow(row: { id: string; role?: string | null; role_type?: s
   return MINTED_HEAD_ID.test(row.id) && /Department Head$/.test(row.role ?? '');
 }
 
+/** Every agent id the repository itself ships: department heads, shipped identities and aliases, and the kept/standard ids. */
+const SHIPPED_AGENT_IDS: ReadonlySet<string> = (() => {
+  const table = groupsFile as unknown as {
+    aliases?: Record<string, string>;
+    departments: Record<string, {
+      agent?: string;
+      specialties?: string[];
+      industry?: string[];
+      library_only?: string[];
+      compatibility?: string[];
+    }>;
+  };
+  const ids = new Set([
+    'main', 'dept-ceo', 'remote-rescue', 'dept-rescue-rangers', 'dept-presentations',
+    'dept-podcast', 'dept-master-orchestrator', 'dept-general-task',
+  ]);
+  for (const [id, dept] of Object.entries(table.departments)) {
+    ids.add(dept.agent || `dept-${id}`);
+    for (const list of [dept.specialties, dept.industry, dept.library_only, dept.compatibility]) {
+      for (const name of list ?? []) ids.add(`dept-${name}`);
+    }
+  }
+  for (const alias of Object.keys(table.aliases ?? {})) ids.add(`dept-${alias}`);
+  return new Set([...ids].map((id) => id.toLowerCase()));
+})();
+
+/** The trio role types and "<role> -- <department>" names add-department.sh and lib-trio-quad-rows.py write. */
+const TRIO_ROLE_TYPES = new Set(['qc', 'research', 'deep-research', 'devils-advocate', 'healer']);
+const TRIO_ROLE_TITLES = new Set(['QC Specialist', 'Deep Research Specialist', "Devil's Advocate", 'Healer']);
+
+/** The exact role / description pairs seed.ts writes (the Orchestrator, then its demo agents). */
+const SEED_TEXT: ReadonlyArray<readonly [string, string]> = [
+  ['Team Lead & Orchestrator', 'The master orchestrator who coordinates all agents and manages the mission queue'],
+  ['Code & Automation', 'Writes code, creates automations, handles technical tasks'],
+  ['Research & Analysis', 'Gathers information, analyzes data, provides insights'],
+  ['Content & Documentation', 'Creates content, writes documentation, handles communications'],
+  ['Creative & Design', 'Handles visual design, UX decisions, creative work'],
+];
+
+export interface OriginCard {
+  id: string;
+  name?: string | null;
+  role?: string | null;
+  role_type?: string | null;
+  description?: string | null;
+  openclaw_agent_id?: string | null;
+}
+
+/**
+ * True only when this card is PROVABLY ours: written by a shipped seeder, by
+ * provisioning or by the converter, or standing for an agent the repository
+ * ships. Same test as the onboarding converter's `_proven_ours`
+ * (23-ai-workforce-blueprint/scripts/core_ceo_repair.py) without its receipt,
+ * which the app does not have: a card the converter folded, made or rebound
+ * reads unknown here and is left as it is. Where the card sits, that no live
+ * agent answers it, and its name alone prove nothing; a missing column reads
+ * unknown.
+ */
+export function isProvablyOurCard(card: OriginCard): boolean {
+  const id = card.id ?? '';
+  const role = card.role ?? '';
+  if (isShippedSeedRow({ id, role, role_type: card.role_type })) return true;
+  if (id.startsWith('legacy-agent-')) return true;
+  if (SHIPPED_AGENT_IDS.has(id.toLowerCase())) return true;
+  if (card.openclaw_agent_id && SHIPPED_AGENT_IDS.has(card.openclaw_agent_id.toLowerCase())) return true;
+  if (MINTED_HEAD_ID.test(id)) {
+    if (TRIO_ROLE_TYPES.has(card.role_type ?? '')) return true;
+    if (TRIO_ROLE_TITLES.has(role) && (card.name ?? '').startsWith(`${role} -- `)) return true;
+  }
+  if (SEED_TEXT.some(([r, d]) => r === role && d === (card.description ?? ''))) return true;
+  return false;
+}
+
 /**
  * The head the departments route gives a client-created department.
  * FIX-A6: new rows carry role "Head Of <name>"; rows minted before that
@@ -174,6 +250,7 @@ interface AgentRow {
   name: string;
   role: string | null;
   role_type: string | null;
+  description?: string | null;
   is_master: number | null;
   is_active: number | null;
   workspace_id: string | null;
@@ -297,6 +374,7 @@ export function reconcileAgentRoster(
 ): ReconcileResult {
   const result: ReconcileResult = {
     markedInactive: 0,
+    unknownOriginCards: [],
     reactivated: 0,
     movedTasks: 0,
     masterRowId: null,
@@ -328,10 +406,11 @@ export function reconcileAgentRoster(
   const registered = new Set(entries.map((e) => e.id));
   const mainId = mainRegistryId(entries);
   const hasOpenClawId = hasColumn(db, 'agents', 'openclaw_agent_id');
+  const hasDescription = hasColumn(db, 'agents', 'description');
 
   const rows = db
     .prepare(
-      `SELECT id, name, role, role_type, is_master, is_active, workspace_id${hasOpenClawId ? ', openclaw_agent_id' : ''}
+      `SELECT id, name, role, role_type, is_master, is_active, workspace_id${hasOpenClawId ? ', openclaw_agent_id' : ''}${hasDescription ? ', description' : ''}
          FROM agents`,
     )
     .all() as AgentRow[];
@@ -408,6 +487,7 @@ export function reconcileAgentRoster(
   const setMaster = db.prepare('UPDATE agents SET is_master = 1, updated_at = ? WHERE id = ? AND is_master IS NOT 1');
 
   const activeRowFor = new Map<string, string>(); // registered id -> its active CC row
+  const unknownOriginCards: string[] = [];
 
   const tx = db.transaction(() => {
     // Heads and open tasks first: no card is switched off while either still names it.
@@ -434,12 +514,20 @@ export function reconcileAgentRoster(
       // podcast seeds, a 16-hex minted head) is active ONLY when the runtime
       // registers it — exactly what "414 records for 70 agents" means. Never
       // deleted: registering the agent again reactivates its row next pass.
+      // A card is switched off ONLY when it is provably ours; an unknown-origin
+      // card keeps its switch (an inactive one is never switched back on) and an
+      // active one is reported. The client-team and no-workspace rules are as before.
       const inClientTeam = row.workspace_id !== null && customWorkspaces.has(row.workspace_id);
       const skill23Artifact = SEED_ROLE_TYPES.has(row.role_type ?? '');
-      const keep =
-        regId !== null ||
+      const clientKeep =
         (inClientTeam && !skill23Artifact) ||
         (row.workspace_id === null && !isShippedSeedRow(row));
+      const provenOurs = regId === null && isProvablyOurCard(row);
+      const keep =
+        regId !== null ||
+        clientKeep ||
+        (provenOurs ? false : (row.is_active ?? 1) !== 0);
+      if (regId === null && !provenOurs && keep) unknownOriginCards.push(row.id);
       const want = keep ? 1 : 0;
       // One active row per registered id.
       if (regId !== null && activeRowFor.get(regId) !== row.id) {
@@ -470,15 +558,20 @@ export function reconcileAgentRoster(
     }
   });
   tx();
+  result.unknownOriginCards = [...new Set(unknownOriginCards)].sort();
+  console.log(
+    `[roster-reconcile] ${result.unknownOriginCards.length} active card(s) of unknown origin left active (no registered agent)` +
+      (result.unknownOriginCards.length ? `: ${result.unknownOriginCards.join(', ')}` : ''),
+  );
 
   // A registered agent the board has no row for gets one — from the registry's
   // own id and name. `main` is the case that matters: without its row there is
   // nothing to carry is_master = 1, which is exactly the Mac's "0 of 414".
   const insert = db.prepare(`
     INSERT INTO agents
-      (id, name, role, description, avatar_emoji, status, is_master, workspace_id,
+      (id, name, role, ${hasDescription ? 'description, ' : ''}avatar_emoji, status, is_master, workspace_id,
        specialist_type, created_at, updated_at, is_active)
-    VALUES (?, ?, ?, ?, '🤖', 'standby', 0, ?, 'permanent', ?, ?, 1)
+    VALUES (?, ?, ?, ${hasDescription ? '?, ' : ''}'🤖', 'standby', 0, ?, 'permanent', ?, ?, 1)
   `);
   // The agents.workspace_id FK needs a workspace that EXISTS: a `dept-<slug>`
   // agent belongs to its own slug when that row exists, else to any real
@@ -497,7 +590,8 @@ export function reconcileAgentRoster(
     const wsId = slug && wsExists.get(slug) ? slug : fallbackWs;
     const name = canonicalHeadName(registryName(entry) ?? regId);
     try {
-      insert.run(regId, name, name, `Synced from the OpenClaw registry (${regId}).`, wsId, now, now);
+      const values = [regId, name, name, ...(hasDescription ? [`Synced from the OpenClaw registry (${regId}).`] : []), wsId, now, now];
+      insert.run(...values);
       result.created++;
       activeRowFor.set(regId, regId);
     } catch (err) {
