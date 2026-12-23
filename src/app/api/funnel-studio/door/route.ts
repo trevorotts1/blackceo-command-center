@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
 
   let response: Response;
   try {
-    response = await fetch(new URL(FUNNEL_STUDIO_DOORS_APP_PATH, appAddress).toString(), {
+    response = await fetch(`${appAddress}${FUNNEL_STUDIO_DOORS_APP_PATH}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
