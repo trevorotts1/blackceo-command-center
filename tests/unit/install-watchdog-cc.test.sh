@@ -16,6 +16,8 @@
 #       it reports nothing installed and exits 1 (the control for I3 — a --check
 #       that always said "installed" would prove nothing).
 #   I4  macOS: --uninstall removes the plist and unloads the label.
+#   I9  macOS: with the test hook set, install, --check and --uninstall make no
+#       launchctl call and print each one they skipped; unset, the calls are made.
 #   I5  Linux: the crontab block is installed once, with WATCHDOG_SELF_HEAL=1.
 #   I6  Linux: a second run REPLACES the block — one block, one cron line — and
 #       every foreign crontab line survives byte for byte.
@@ -39,6 +41,7 @@
 # Run: bash tests/unit/install-watchdog-cc.test.sh
 
 set -uo pipefail  # deliberately NOT -e: --check exits 1 on purpose
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -92,6 +95,11 @@ export HOME="$WORK/home"
 export LAUNCHCTL_CALL_LOG="$WORK/launchctl-calls.log"
 export LAUNCHCTL_LOADED="$WORK/launchctl-loaded.log"
 export FAKE_CRONTAB_FILE="$WORK/crontab.txt"
+
+# The assertions below need the installer to really call launchctl, so the shared
+# isolation's variable is unset here, once this file's own fake is what it calls.
+[[ "$(command -v launchctl)" == "$WORK/bin/launchctl" ]] || { echo "FATAL: the fake launchctl is not first on PATH"; exit 1; }
+unset WATCHDOG_INSTALL_NO_LAUNCHCTL
 
 PLIST="$HOME/Library/LaunchAgents/com.blackceo.watchdog-cc.plist"
 
@@ -185,6 +193,24 @@ grep -q 'bootout' "$LAUNCHCTL_CALL_LOG" \
   && ok "I4: the agent was unloaded before the file was removed" || bad "I4: never unloaded"
 bash "$INSTALLER" --check >/dev/null 2>&1
 [[ $? -eq 1 ]] && ok "I4: --check confirms it is gone" || bad "I4: --check still reports it installed"
+
+# ── I9: the test hook ───────────────────────────────────────────────────────
+echo "[I9] the test hook skips every launchctl call and says so"
+for hook in WATCHDOG_INSTALL_NO_LAUNCHCTL=1 NODE_TEST_CONTEXT=child-v8; do
+  : > "$LAUNCHCTL_CALL_LOG"
+  for mode in "--port 4100" --check --uninstall; do
+    # shellcheck disable=SC2086  # "--port 4100" is two words
+    env "$hook" bash "$INSTALLER" $mode
+  done >"$WORK/i9.out" 2>&1
+  [[ ! -s "$LAUNCHCTL_CALL_LOG" ]] && ok "I9: $hook: launchctl was never called" || bad "I9: $hook: called: $(cat "$LAUNCHCTL_CALL_LOG")"
+  for verb in bootout bootstrap unload "load -w" print list; do
+    grep -q "TEST HOOK: SKIPPED launchctl $verb" "$WORK/i9.out" || bad "I9: $hook: skipped '$verb' without saying so"
+  done
+  grep -q 'loaded com.blackceo.watchdog-cc' "$WORK/i9.out" && bad "I9: $hook: it claims the agent was loaded" || ok "I9: $hook: it does not claim the agent was loaded"
+done
+bash "$INSTALLER" --port 4100 >"$WORK/i9.out" 2>&1
+grep -q 'bootstrap' "$LAUNCHCTL_CALL_LOG" && ! grep -q 'TEST HOOK' "$WORK/i9.out" \
+  && ok "I9: control: with neither set, launchctl is called and the output names no hook" || bad "I9: control: $(cat "$WORK/i9.out")"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Linux branch

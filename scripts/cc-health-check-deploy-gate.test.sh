@@ -21,6 +21,7 @@
 # Run:  bash scripts/cc-health-check-exit3.test.sh
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PASS=0; FAIL=0

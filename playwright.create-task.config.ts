@@ -1,3 +1,4 @@
+import './tests/setup/no-real-launchctl';
 import crypto from 'crypto';
 import fs from 'fs';
 import { defineConfig } from 'playwright/test';

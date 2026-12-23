@@ -33,6 +33,7 @@
  * Run: node --import tsx --test tests/unit/b2-atomic-deploy.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execSync, spawnSync } from 'node:child_process';

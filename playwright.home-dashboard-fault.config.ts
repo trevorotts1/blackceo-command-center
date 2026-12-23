@@ -1,3 +1,4 @@
+import './tests/setup/no-real-launchctl';
 import { defineConfig } from 'playwright/test';
 import { BASE_URL, serverEnv } from './tests/integration/home-dashboard-fault.fixture';
 
