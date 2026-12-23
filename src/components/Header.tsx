@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Settings, ChevronLeft, LayoutGrid, Home, Sparkles, ChevronDown, Terminal, Check, Building2, Menu } from 'lucide-react';
+import { Settings, ChevronLeft, LayoutGrid, Home, Sparkles, ChevronDown, Terminal, Check, Building2, Menu, TrendingUp } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
 import { LogoConfig } from '@/lib/logo';
 import { useLogoUrl } from '@/hooks/useLogoUrl';
@@ -12,6 +12,7 @@ import type { Workspace } from '@/lib/types';
 import { HealthIndicator } from './HealthIndicator';
 import { COUNCIL_NAV_HREF, COUNCIL_NAV_LABEL } from '@/lib/nav-gating';
 import { useCouncilEntry } from '@/components/council/useCouncilEntry';
+import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
 import { Landmark } from 'lucide-react';
 import { ApprovalsBadge } from '@/components/approvals/ApprovalsBadge';
 
@@ -40,6 +41,7 @@ export function Header({ workspace, onMenuClick, sidebarOpen }: HeaderProps) {
   // registration in src/lib/nav-gating.ts, shown only when the council
   // capabilities probe succeeds for this principal (fail-closed).
   const councilEntry = useCouncilEntry();
+  const funnel = useFunnelEntry();
   // Bug 4 (v4.0.2): mount-gate the live clock. Initial render must be the
   // same on server and client (null), then useEffect populates it after
   // hydration so a fresh Date() does not cause React #418/#423 mismatch.
@@ -379,6 +381,18 @@ export function Header({ workspace, onMenuClick, sidebarOpen }: HeaderProps) {
           >
             <Landmark className="w-4 h-4" />
             <span className="hidden sm:inline">{COUNCIL_NAV_LABEL}</span>
+          </Link>
+        )}
+        {/* From md up only: below md the MobileNav bar shows this entry. */}
+        {funnel.show && (
+          <Link
+            href={funnel.href}
+            aria-label={funnel.label}
+            title={funnel.label}
+            className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-gray-700 hover:bg-gray-50 hover:border-gray-300 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
+          >
+            <TrendingUp className="w-4 h-4" />
+            <span className="hidden lg:inline">{funnel.label}</span>
           </Link>
         )}
         <Link
