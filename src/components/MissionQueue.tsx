@@ -15,6 +15,7 @@ import PhaseStepper from './PhaseStepper';
 import { PersonaSlotChips, PersonaScopeChips, CommsAudienceChip, humanize } from './kanban/TaskCard';
 import { AnthologyCardFace } from './anthology/AnthologyCardFace';
 import { isAnthologyTask } from './anthology/anthology-card';
+import { FunnelCardLink } from './kanban/FunnelCardLink';
 import { BoardToastStack, type BoardToastMessage } from './kanban/BoardToast';
 import { BlockTaskModal, type BlockTaskDetails } from './kanban/BlockTaskModal';
 import { MoveTaskMenu } from './kanban/MoveTaskMenu';
@@ -2064,6 +2065,9 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
           9-segment S0→S9 bar, stage badge, "waiting on you" age. Renders ONLY
           for source==='anthology' cards; every other card is unaffected. */}
       {isAnthologyTask(task) && <AnthologyCardFace task={task} />}
+
+      {/* K02 — "Open campaign" on funnel-campaign cards only; renders nothing for any other source. */}
+      <FunnelCardLink task={task} />
 
       {/* Pill Tags Row */}
       <div className="flex flex-wrap gap-1.5 mb-3">
