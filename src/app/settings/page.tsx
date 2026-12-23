@@ -21,6 +21,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Settings, FolderOpen, Brain, Building2, ArrowRight, ChevronDown, ChevronUp, Timer, ShieldCheck } from 'lucide-react';
 import { Breadcrumb } from '@/components/Breadcrumb';
+import FunnelStudioConnect from '@/components/settings/FunnelStudioConnect';
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -137,6 +138,8 @@ export default function SettingsPage() {
             </div>
           </div>
         </section>
+
+        <FunnelStudioConnect />
 
         {/* Environment Variables reference — read-only, collapsible */}
         <section className="bg-white/80 backdrop-blur-sm rounded-2xl border border-gray-200 shadow-sm overflow-hidden">

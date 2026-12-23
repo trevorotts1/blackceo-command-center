@@ -19,6 +19,111 @@ export interface FunnelStudioConnectProps {
   initialStatus?: FunnelStudioConnectionStatus;
 }
 
+interface CafSignInAnswer {
+  values?: { name: string; found: boolean }[];
+  ready?: boolean;
+  linked?: boolean;
+  message?: string;
+}
+
+/**
+ * CCLINK: bring the Convert & Flow sign-in from this box. The owner sees the
+ * names of what would be sent, then says yes; no value ever reaches this page.
+ */
+function BringCafSignIn() {
+  const [found, setFound] = useState<CafSignInAnswer | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const ask = async (send: boolean) => {
+    setBusy(true);
+    setError(null);
+    setSent(false);
+    try {
+      const res = await fetch(
+        '/api/funnel-studio/link',
+        send
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ owner_approved: true }),
+            }
+          : { cache: 'no-store' },
+      );
+      const body = (await res.json().catch(() => null)) as CafSignInAnswer | null;
+      if (!res.ok || !body) throw new Error(body?.message || 'The Convert & Flow sign-in could not be sent.');
+      setSent(body.linked === true);
+      setFound(body.linked ? null : body);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The Convert & Flow sign-in could not be sent.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 text-sm text-gray-700">
+      {found ? (
+        <>
+          <p>
+            {found.ready
+              ? 'These will be sent to Funnel Studio once. Only the names are shown here.'
+              : 'This box does not hold everything Funnel Studio needs. Sign in from Connections in Funnel Studio instead.'}
+          </p>
+          <ul className="list-disc pl-5">
+            {(found.values ?? []).map((value) => (
+              <li key={value.name}>
+                {value.name}
+                {value.found ? '' : ' (not on this box)'}
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            {found.ready ? (
+              <button
+                type="button"
+                onClick={() => ask(true)}
+                disabled={busy}
+                className="rounded-xl bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-700 disabled:opacity-60"
+              >
+                {busy ? 'Sending…' : 'Yes, send them'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setFound(null)}
+              disabled={busy}
+              className="rounded-xl border border-gray-300 px-4 py-2 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => ask(false)}
+          disabled={busy}
+          className="rounded-xl border border-gray-300 px-4 py-2 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+        >
+          Bring my Convert &amp; Flow sign-in from this box
+        </button>
+      )}
+      {sent ? (
+        <p className="text-emerald-700" role="status">
+          Convert &amp; Flow is linked in Funnel Studio.
+        </p>
+      ) : null}
+      {error ? (
+        <p className="text-red-600" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * F117 Settings panel: "Connect Funnel Studio". Paste the one-time code made
  * by BlackCEO support in the app's admin. The server makes and keeps the key
@@ -99,6 +204,7 @@ export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConne
             Checking connection…
           </p>
         ) : status?.connected ? (
+          <>
           <div
             className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
             role="status"
@@ -109,6 +215,8 @@ export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConne
               {status.app_address ? <p className="text-emerald-700 break-all">{status.app_address}</p> : null}
             </div>
           </div>
+          <BringCafSignIn />
+          </>
         ) : (
           <form onSubmit={connect} className="space-y-3">
             <label htmlFor="funnel-studio-pairing-code" className="block text-sm font-medium text-gray-700">
