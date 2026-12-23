@@ -6451,7 +6451,10 @@ export async function runQCOnReview(taskId: string): Promise<QCResult | null> {
     // Skip BEFORE any deliverable/manifest logic: write one loud
     // [QC-ENGINE-OWNED] event (idempotent per pass — only when absent for this
     // pass), leave status untouched, and return without scoring.
-    if (task.source === 'build_deck_phase') {
+    // K01: `funnel-campaign` joins the engine-owned sources. K01's board writer
+    // (src/lib/funnel-board.ts) is the one owner of a campaign's cards; QC must
+    // never quality-score, re-route or message the owner about one.
+    if (task.source === 'build_deck_phase' || task.source === 'funnel-campaign') {
       const recentEngineOwned = queryOne<{ id: string }>(
         `SELECT id FROM events
          WHERE task_id = ? AND type = 'qc_review' AND message LIKE '%[QC-ENGINE-OWNED]%'
@@ -6459,14 +6462,17 @@ export async function runQCOnReview(taskId: string): Promise<QCResult | null> {
         [taskId],
       );
       if (!recentEngineOwned) {
-        console.warn(`[QCScorer] Task "${task.title}" (${taskId}): engine-owned phase card (source=build_deck_phase) — QC skips it, status unchanged`);
+        const ownerNote = task.source === 'funnel-campaign'
+          ? 'The Ultimate Funnel campaign board writer owns its cards; independent QC does not judge it.'
+          : 'The deck pipeline owns phase attestations and re-dispatch; independent QC does not judge it.';
+        console.warn(`[QCScorer] Task "${task.title}" (${taskId}): engine-owned card (source=${task.source}) — QC skips it, status unchanged`);
         run(
           `INSERT INTO events (id, type, task_id, message, created_at) VALUES (?, ?, ?, ?, ?)`,
           [
             uuidv4(),
             'qc_review',
             taskId,
-            `[QC-ENGINE-OWNED] Skipped QC: this card is engine-owned (source=build_deck_phase). The deck pipeline owns phase attestations and re-dispatch; independent QC does not judge it.`,
+            `[QC-ENGINE-OWNED] Skipped QC: this card is engine-owned (source=${task.source}). ${ownerNote}`,
             new Date().toISOString(),
           ],
         );

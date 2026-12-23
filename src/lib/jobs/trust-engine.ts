@@ -1880,6 +1880,8 @@ export function loadOpenFanoutItems(): FanoutItem[] {
          FROM tasks t
         WHERE t.status = 'blocked' AND t.archived_at IS NULL
           AND t.block_audience = 'OWNER'
+          -- K01: funnel campaign cards have their own board writer and never message the owner from here.
+          AND COALESCE(t.source, '') <> 'funnel-campaign'
           AND NOT EXISTS (SELECT 1 FROM owner_questions q WHERE q.task_id = t.id AND q.answered_at IS NULL)
         ORDER BY t.updated_at ASC LIMIT 50`,
     );
