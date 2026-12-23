@@ -48,6 +48,7 @@ import { ensureCampaignForTask } from '@/lib/campaigns';
 import { QC_MAX_REROUTES, blockTaskForQC } from '@/lib/qc-scorer';
 import type { LifecycleState } from '@/lib/task-lifecycle';
 import { healPhantomAssignmentsBatch } from '@/lib/jobs/heal-phantom-assignments';
+import { activeCardSql } from '@/lib/agents/active-card';
 import { v4 as uuidv4 } from 'uuid';
 import type { Task, TaskPriority } from '@/lib/types';
 
@@ -185,7 +186,7 @@ export function commitIntakeAssignment(task: IntakeTaskRow, decision: Extract<Ro
     if (!ADVANCEABLE_STATUSES.includes(task.status) || !task.company_id || task.company_id !== routing.companyId) return false;
     const worker = queryOne<{ id: string; slug: string; name: string; is_master: number }>(`SELECT a.id, a.is_master, w.slug, w.name FROM agents a JOIN workspaces w ON w.id = a.workspace_id
       WHERE a.id = ? AND a.workspace_id = ? AND w.company_id = ? AND w.archived_at IS NULL
-      AND a.status != 'offline'`, [routing.agentId, routing.workspaceId, routing.companyId]);
+      AND a.status != 'offline' AND ${activeCardSql('a')}`, [routing.agentId, routing.workspaceId, routing.companyId]);
     if (!worker || (worker.is_master && !(isCatchAllRoutingReason(routing.reason) && isCatchAllWorkspace(worker)))) return false;
     if (task.assigned_agent_id && !isCatchAllRoutingReason(task.routing_reason) && !isHistoricalDepartmentHold(task.routing_reason)) return false;
     if (task.dispatch_hold && !isHistoricalDepartmentHold(task.routing_reason)) return false;
@@ -204,7 +205,8 @@ export function commitIntakeAssignment(task: IntakeTaskRow, decision: Extract<Ro
       AND NOT ${planningInProgressSql('tasks')}
       AND NOT EXISTS(SELECT 1 FROM task_executions x WHERE x.task_id=tasks.id AND x.state IN ${ACTIVE_EXECUTIONS})
       AND ${taskCompanySql('tasks')}=?`,
-      [routing.agentId, worker.slug, routing.workspaceId, targetStatus, now, routing.reason, now,
+      // A folded specialty's work moves to its live head's workspace and keeps the specialty as its department.
+      [routing.agentId, routing.specialty ?? worker.slug, routing.workspaceId, targetStatus, now, routing.reason, now,
         task.id, task.assignment_version, task.assigned_agent_id, task.status, task.workspace_id,
         task.routing_reason ?? null, task.dispatch_hold || 0, task.updated_at, routing.companyId]);
     if (!changed.changes) return false;
@@ -218,14 +220,15 @@ export function commitIntakeAssignment(task: IntakeTaskRow, decision: Extract<Ro
   });
 }
 
-/** Normalize existing assignments without altering ownership or releasing any hold. */
+/** Normalize existing assignments without altering ownership or releasing any hold.
+ * The assignee sits in the task's workspace, or is the card that workspace names as its head. */
 export function normalizeIntakeForDispatch(taskId: string): boolean {
   return transaction(() => {
     const task = queryOne<{status:string;routing_reason:string|null;is_master:number;slug:string;name:string}>(`SELECT t.status,t.routing_reason,a.is_master,w.slug,w.name FROM tasks t
       JOIN agents a ON a.id=t.assigned_agent_id JOIN workspaces w ON w.id=t.workspace_id
       JOIN workspaces aw ON aw.id=a.workspace_id
       WHERE t.id=? AND t.status IN ('inbox','planning','pending_dispatch','backlog','assigned')
-      AND a.workspace_id=t.workspace_id AND w.company_id=aw.company_id AND w.archived_at IS NULL AND aw.archived_at IS NULL
+      AND (a.workspace_id=t.workspace_id OR w.head_agent_id=a.id) AND w.company_id=aw.company_id AND w.archived_at IS NULL AND aw.archived_at IS NULL
       AND t.archived_at IS NULL AND t.killed_at IS NULL AND COALESCE(t.dispatch_hold,0)=0
       AND upper(COALESCE(t.description,'')) NOT LIKE '%OWNER KILLED%'
       AND (t.source IS NULL OR t.source NOT IN ('build_deck','build_deck_phase','podcast-engine','ad-campaign'))
@@ -282,7 +285,7 @@ export async function runIntakeAdvanceSweep(dependencies: {
   }
 
   // Configuration changes wake deterministic waits without spending model calls every tick.
-  const configRows=queryAll<Record<string,unknown>>(`SELECT w.id,w.company_id,w.name,w.description,w.archived_at,a.id AS agent_id,a.role,a.status,a.is_master,a.updated_at
+  const configRows=queryAll<Record<string,unknown>>(`SELECT w.id,w.company_id,w.name,w.description,w.archived_at,w.head_agent_id,a.id AS agent_id,a.role,a.status,a.is_master,a.updated_at
     FROM workspaces w LEFT JOIN agents a ON a.workspace_id=w.id ORDER BY w.id,a.id`);
   const configRevisions=new Map<string,string>();
   for(const company of Array.from(new Set(configRows.map(r=>String(r.company_id))))) {

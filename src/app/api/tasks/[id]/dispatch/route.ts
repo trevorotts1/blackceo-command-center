@@ -7,6 +7,7 @@ import { beginExecutionSend, executionSessionId, reserveExecution, recordExecuti
 import { queryOne, queryAll, run } from '@/lib/db';
 import { getOpenClawClient } from '@/lib/openclaw/client';
 import { broadcast } from '@/lib/events';
+import { activeCardSql } from '@/lib/agents/active-card';
 import { getProjectsPath, getMissionControlUrl } from '@/lib/config';
 import { resolveSpecialistSessionKey } from '@/lib/routing/executor-runtime';
 import { resolveAndLog, resolveSpecialistType } from '@/lib/intelligence-resolver';
@@ -330,12 +331,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         name: string;
         role: string;
       }>(
-        `SELECT id, name, role
-         FROM agents
-         WHERE is_master = 1
-         AND id != ?
-         AND workspace_id = ?
-         AND status != 'offline'`,
+        `SELECT a.id, a.name, a.role
+         FROM agents a
+         WHERE a.is_master = 1
+         AND a.id != ?
+         AND a.workspace_id = ?
+         AND a.status != 'offline' AND ${activeCardSql('a')}`,
         [agent.id, task.workspace_id]
       );
 

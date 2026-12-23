@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb, queryAll, queryOne, run } from '@/lib/db';
 import { getOpenClawClient } from '@/lib/openclaw/client';
 import { broadcast } from '@/lib/events';
+import { activeCardSql } from '@/lib/agents/active-card';
 import { extractJSON, PLANNING_PROTOCOL } from '@/lib/planning-utils';
 import { recordStatusEvent } from '@/lib/task-lifecycle';
 import { PLANNING_PENDING_KEY } from '@/lib/task-dispatcher';
@@ -109,7 +110,7 @@ export async function POST(
     // Check if there are other orchestrators available before starting planning with the default master agent
     // Get the default master agent for this workspace
     const defaultMaster = queryOne<{ id: string }>(
-      `SELECT id FROM agents WHERE is_master = 1 AND workspace_id = ? ORDER BY created_at ASC LIMIT 1`,
+      `SELECT a.id FROM agents a WHERE a.is_master = 1 AND a.workspace_id = ? AND ${activeCardSql('a')} ORDER BY a.created_at ASC LIMIT 1`,
       [task.workspace_id]
     );
 
@@ -118,12 +119,12 @@ export async function POST(
       name: string;
       role: string;
     }>(
-      `SELECT id, name, role
-       FROM agents
-       WHERE is_master = 1
-       AND id != ?
-       AND workspace_id = ?
-       AND status != 'offline'`,
+      `SELECT a.id, a.name, a.role
+       FROM agents a
+       WHERE a.is_master = 1
+       AND a.id != ?
+       AND a.workspace_id = ?
+       AND a.status != 'offline' AND ${activeCardSql('a')}`,
       [defaultMaster?.id ?? '', task.workspace_id]
     );
 

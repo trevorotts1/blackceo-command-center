@@ -53,6 +53,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type Database from 'better-sqlite3';
 import { getDb, run, queryOne, queryAll, transaction } from '@/lib/db';
 import { broadcast } from '@/lib/events';
+import { activeCardSql } from '@/lib/agents/active-card';
 import type { Task } from '@/lib/types';
 
 /** The exact event `type` every phantom-assignment heal writes. */
@@ -183,14 +184,11 @@ export interface PhantomHealBatchResult {
  *      card sits `assigned` forever: dispatch skips it (no runtime) and the
  *      sweep's `!agentId` branch never fires because the id is still set.
  * A pre-189 database has no `is_active` column; the predicate then means
- * "no row" exactly as before.
+ * "no row" exactly as before. `activeCardSql` is the same test the routing and
+ * assignment picks use, so nothing they assign is cleared here.
  */
 function unassignableAgentPredicate(db: Database.Database): string {
-  const hasIsActive = (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[])
-    .some((c) => c.name === 'is_active');
-  return hasIsActive
-    ? `assigned_agent_id NOT IN (SELECT id FROM agents WHERE is_active = 1)`
-    : `assigned_agent_id NOT IN (SELECT id FROM agents)`;
+  return `assigned_agent_id NOT IN (SELECT a.id FROM agents a WHERE ${activeCardSql('a', db)})`;
 }
 
 /** Why this task's assignment is unassignable: a retired row, or no row at all. */

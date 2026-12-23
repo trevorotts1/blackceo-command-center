@@ -34,7 +34,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { stopCardPermanently } from '@/lib/stop-card';
 import { createTaskOnce, taskRequestCompany, TaskContextError, taskRequestFingerprint } from '@/lib/task-request-identity';
-import { assertAgentCompany } from '@/lib/task-agent-assignment';
+import { assertAgentCompany, assertAssignableAgent } from '@/lib/task-agent-assignment';
 import { taskPersonaCompanyContext, personaCompanyContext } from '@/lib/persona-company';
 import { capturePersonaSnapshot, commitPersonaMutation, PersonaConflictError, personaBundleHash } from '@/lib/persona-state';
 import fs from 'fs';
@@ -60,7 +60,7 @@ import {
 import { ensureBlendGuardrail } from '@/lib/persona-dispatch';
 import { getBestSOPForTask, getPersonaSlots, type PersonaSlot, type SOP } from '@/lib/sops';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
-import { DEPARTMENTS, specialtiesOf } from '@/lib/routing/department-groups';
+import { DEPARTMENTS, departmentOf, specialtiesOf } from '@/lib/routing/department-groups';
 import { autoDispatchTask, recordDispatchFailure, PLANNING_PENDING_KEY } from '@/lib/task-dispatcher';
 import { bindOperatorPresentationContract, saveOperatorPresentationContract, type OperatorPresentationIntake } from '@/lib/presentation-operator-contract';
 import {
@@ -3118,7 +3118,7 @@ export async function createTaskCore(
     else throw new TaskContextError('The requested task workspace is unavailable.');
   }
   const creationCompanyId = taskRequestCompany(_db, workspaceId, input.idempotency_company_id || process.env.MC_COMPANY_ID);
-  assertAgentCompany(_db, input.assigned_agent_id, creationCompanyId);
+  assertAssignableAgent(_db, input.assigned_agent_id, creationCompanyId);
   assertAgentCompany(_db, input.created_by_agent_id, creationCompanyId);
 
   // WFC P-02 — a ten-department name never stays on a task. A live client
@@ -3224,7 +3224,7 @@ export async function createTaskCore(
   // Recheck inside the task/event transaction: an agent can be moved while the
   // asynchronous SOP resolution above is in flight.
   taskRequestCompany(_db, workspaceId, creationCompanyId);
-  assertAgentCompany(_db, input.assigned_agent_id, creationCompanyId);
+  assertAssignableAgent(_db, input.assigned_agent_id, creationCompanyId);
   assertAgentCompany(_db, input.created_by_agent_id, creationCompanyId);
   run(
     `INSERT INTO tasks (id, title, description, status, priority, assigned_agent_id, created_by_agent_id, workspace_id, business_id, department, due_date, sop_id, source, requester_channel, requester_chat_id, requester_session_key, parent_task_id, created_at, updated_at)
@@ -3399,7 +3399,7 @@ export async function createTaskCore(
             routedDepartment = decision.routing.department;
             routedReason = decision.routing.reason;
             workspaceId = decision.routing.workspaceId;
-            workspaceSlug = queryOne<{slug:string}>('SELECT slug FROM workspaces WHERE id=?', [workspaceId])?.slug ?? null;
+            workspaceSlug = decision.routing.specialty ?? queryOne<{slug:string}>('SELECT slug FROM workspaces WHERE id=?', [workspaceId])?.slug ?? null;
           } else if (decision.status !== 'assigned') {
             run(`UPDATE tasks SET routing_reason=?, routing_wait_owner=?, routing_next_action=?
               WHERE id=? AND assignment_version=? AND assigned_agent_id IS NULL AND archived_at IS NULL AND killed_at IS NULL`,
@@ -3479,9 +3479,12 @@ export async function createTaskCore(
   // PRD 1.5: pass the canonical workspace slug, never the raw UUID.
   const personaTaskDescription =
     `${input.title}${input.description ? `. ${input.description}` : ''}`.trim();
+  // A folded specialty's card sits in its home department's workspace, with the
+  // department head; the persona is still chosen for the specialty.
+  const personaSpecialty = taskDepartment ? canonicalDeptSlug(taskDepartment) : null;
   const personaDepartment =
-    canonicalDeptSlug(workspaceSlug) ||
-    (taskDepartment ? canonicalDeptSlug(taskDepartment) : null) ||
+    (personaSpecialty && departmentOf(personaSpecialty) === workspaceSlug ? personaSpecialty : canonicalDeptSlug(workspaceSlug)) ||
+    personaSpecialty ||
     'general';
 
   let personaPinPromise: Promise<string | null>;

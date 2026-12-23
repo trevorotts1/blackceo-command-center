@@ -6,6 +6,7 @@ import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
 import { buildStatePath } from '@/lib/interview/paths';
 import { canonicalDeptSlug, expandDeptSlugAliases } from '@/lib/routing/canonical-slug';
 import { departmentOf } from '@/lib/routing/department-groups';
+import { activeCardSql } from '@/lib/agents/active-card';
 import type { Agent } from '@/lib/types';
 
 /**
@@ -102,7 +103,9 @@ function departmentHeadRuntimeId(workspaceId: string | undefined): string | null
  *     only on a core-roster box — the same gate `resolveSpecialistSessionKey`
  *     uses, so an unreadable registry never turns into a false negative here;
  *   - a folded specialty (Video lives inside Creative & Media) resolves its
- *     live home head while the caller keeps the specialty label it recorded.
+ *     live home head while the caller keeps the specialty label it recorded;
+ *   - an inactive card (`agents.is_active = 0`) is never a head and never makes
+ *     a live one ambiguous, and one head named by several workspaces is ONE head.
  */
 export interface DepartmentHeadScope {
   /** The company derived from the authenticated task/service context. */
@@ -119,6 +122,8 @@ export interface DepartmentHeadResolution {
   foldedHome: string | null;
   /** Why no agent answered; null when `agentId` is set. */
   holdReason: string | null;
+  /** Set when the hold is two or more live heads, as opposed to no live head. */
+  ambiguous?: true;
 }
 
 /** The runtime id a department group's head agent carries (CORE-01's rule). */
@@ -187,6 +192,7 @@ export function resolveDepartmentHead(
   const foldedHome = home !== 'custom' && home !== dept ? home : null;
 
   try {
+    const active = activeCardSql('a');
     const binding = (group: string) => {
       const runtimeId = headRuntimeIdFor(group);
       if (runtimeProvablyRetired(runtimeId)) return { agentId: null, ambiguous: false };
@@ -194,7 +200,7 @@ export function resolveDepartmentHead(
       // the old `updated_at DESC LIMIT 1` is what let a newer foreign row win.
       const live = uniqueAgentRow(
         `SELECT a.id FROM agents a JOIN workspaces w ON w.id = a.workspace_id
-          WHERE lower(a.openclaw_agent_id) = ? AND a.status != 'offline'
+          WHERE lower(a.openclaw_agent_id) = ? AND a.status != 'offline' AND ${active}
             AND w.company_id = ? AND w.archived_at IS NULL
           ORDER BY a.id LIMIT 2`,
         [runtimeId, companyId],
@@ -214,19 +220,19 @@ export function resolveDepartmentHead(
       // Why LIMIT 3: a retired head filtered out after the SQL still leaves room
       // for one live row to answer — LIMIT 2 could window it out entirely.
       // ponytail: post-SQL filter instead of registry-aware SQL; swap if ranks grow.
+      // The head card may sit in another workspace (a folded specialty names the
+      // consolidated department's card); it must be a live one of this company.
+      const headedBy = `SELECT DISTINCT a.id, a.openclaw_agent_id FROM workspaces w
+          JOIN agents a ON a.id = w.head_agent_id AND a.status != 'offline' AND ${active}
+          JOIN workspaces aw ON aw.id = a.workspace_id AND aw.archived_at IS NULL AND aw.company_id = w.company_id
+          WHERE w.archived_at IS NULL AND w.company_id = ?`;
       const groupRow = uniqueHeadRow(
-        `SELECT a.id, a.openclaw_agent_id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
-          WHERE w.archived_at IS NULL AND w.company_id = ?
-            AND lower(w.department_group) = ? AND a.status != 'offline'
-          ORDER BY a.id LIMIT 3`,
+        `${headedBy} AND lower(w.department_group) = ? ORDER BY a.id LIMIT 3`,
         [companyId, group],
       );
       if (groupRow.agentId || groupRow.ambiguous) return groupRow;
       return uniqueHeadRow(
-        `SELECT a.id, a.openclaw_agent_id FROM workspaces w JOIN agents a ON a.id = w.head_agent_id
-          WHERE w.archived_at IS NULL AND w.company_id = ?
-            AND (lower(w.slug) = ? OR lower(w.id) = ?) AND a.status != 'offline'
-          ORDER BY a.id LIMIT 3`,
+        `${headedBy} AND (lower(w.slug) = ? OR lower(w.id) = ?) ORDER BY a.id LIMIT 3`,
         [companyId, group, group],
       );
     };
@@ -242,6 +248,7 @@ export function resolveDepartmentHead(
         return {
           ...base,
           foldedHome,
+          ambiguous: true,
           holdReason:
             `more than one live head answers '${group}' inside company '${companyId}'; ` +
             'held for an explicit owner assignment rather than picking one',
@@ -355,8 +362,13 @@ export function resolveSpecialistSessionKey(
 
   // A runtime binding must exist in this installation's registry and on disk.
   // Never infer `main` from an absent specialist runtime or an agent's name.
+  // The card this workspace names as its head may sit in the consolidated
+  // department's workspace: its own binding counts, within one company.
   const binding = queryOne<{openclaw_agent_id: string | null}>(
-    'SELECT openclaw_agent_id FROM agents WHERE id=? AND workspace_id=?', [agent.id, workspaceId ?? null]);
+    `SELECT a.openclaw_agent_id FROM agents a WHERE a.id=? AND (a.workspace_id=? OR EXISTS (
+       SELECT 1 FROM workspaces w JOIN workspaces aw ON aw.id=a.workspace_id
+        WHERE w.id=? AND w.head_agent_id=a.id AND aw.company_id=w.company_id))`,
+    [agent.id, workspaceId ?? null, workspaceId ?? null]);
   if (binding?.openclaw_agent_id) {
     const runtimeId = binding.openclaw_agent_id;
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runtimeId) || (runtimeId === 'main' && !allowCeoExecution)) return null;
