@@ -6,6 +6,7 @@
 - Explicit doors (create, edit, bulk assign), the two assignment commits, the "other orchestrators" suggestions and council plan readiness refuse an inactive card too. A save that repeats an old assignee still works. All of them and the phantom-assignment heal pass share one test (`src/lib/agents/active-card.ts`); a NULL `is_active` counts as active.
 - `src/lib/agents/roster-reconcile.ts`: when several rows are the same registered agent, the one a live workspace names as its head stays active instead of whichever row the table lists first, so the roster pass cannot leave a consolidated board without its heads. Still one active row per registered agent.
 - The CEO re-homing sweep (off by default) moves the card to the chosen agent's workspace, not only its department.
+- `package-lock.json`: `es-toolkit` goes from 1.47.0 to 1.54.0, which clears advisory GHSA-mc5p-3gj7-h877 (fixed in 1.53.1). Only `recharts` uses it, inside the range it already accepts; no other package moves.
 
 ## [v8.0.42] - 2026-12-21 - No automatic database copies; a copy is made only when a person asks
 
