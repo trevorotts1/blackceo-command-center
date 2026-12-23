@@ -40,6 +40,8 @@
  *     (intake/interview-app/bridge/intake_writer.py payload.source; FIX 36)
  *   podcast-engine — Skill 58 state-machine mirror cards. They are status
  *     producers only; Command Center must never become a second executor.
+ *   funnel-campaign — K01's Ultimate Funnel campaign cards (main + stage
+ *     cards), written by src/lib/funnel-board.ts and moved only by it.
  */
 export const RECOGNIZED_BOARD_SOURCES: Set<string> = new Set([
   'funnel',
@@ -51,6 +53,7 @@ export const RECOGNIZED_BOARD_SOURCES: Set<string> = new Set([
   'build_deck_phase',
   'presentation-interview-app',
   'podcast-engine',
+  'funnel-campaign',
 ]);
 
 /**
@@ -74,6 +77,7 @@ export const BOARD_SOURCE_LABELS: Record<string, string> = {
   build_deck_phase: 'a presentations deck phase build',
   'presentation-interview-app': 'the presentations interview app',
   'podcast-engine': 'the Podcast Engine',
+  'funnel-campaign': 'the Ultimate Funnel campaign engine',
 };
 
 /**
@@ -90,6 +94,7 @@ export const ENGINE_OWNED_SOURCES: readonly string[] = [
   'build_deck',
   'build_deck_phase',
   'podcast-engine',
+  'funnel-campaign',
 ];
 
 /** True when a card's stamped `source` is owned by an engine, not by the board. */

@@ -144,7 +144,7 @@ test('normalizeBoardSource recognizes both engine sources + legacy set, fail-clo
   assert.equal(normalizeBoardSource(''), null);
   assert.equal(normalizeBoardSource(null), null);
   assert.equal(normalizeBoardSource(42), null);
-  assert.equal(RECOGNIZED_BOARD_SOURCES.size, 9);
+  assert.equal(RECOGNIZED_BOARD_SOURCES.size, 10);
 });
 
 // ── QC.md FIX 36 proof, over the REAL ingest → status round trip ──────────────

@@ -13,11 +13,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { useLogoUrl } from '@/hooks/useLogoUrl';
 import { parseWorkspaceSlugs, type WorkspacesStatus } from '@/lib/dashboard-workspaces';
 import { insertEngineNavItem, shouldShowEngineNavItem } from '@/lib/nav-gating';
+import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
 
 interface NavItem {
   label: string;
@@ -87,10 +89,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const funnel = useFunnelEntry();
   const navItems = useMemo(() => {
     const showPodcast = shouldShowEngineNavItem(workspacesStatus, presentSlugs, PODCAST_WORKSPACE_SLUG);
-    return insertEngineNavItem(NAV_ITEMS, PODCAST_NAV_ANCHOR_HREF, PODCAST_NAV_ITEM, showPodcast);
-  }, [workspacesStatus, presentSlugs]);
+    const items = insertEngineNavItem(NAV_ITEMS, PODCAST_NAV_ANCHOR_HREF, PODCAST_NAV_ITEM, showPodcast);
+    const funnelItem: NavItem = { label: funnel.label, href: funnel.href, icon: <TrendingUp className="w-5 h-5" /> };
+    return insertEngineNavItem(items, '/ceo-board', funnelItem, funnel.show);
+  }, [workspacesStatus, presentSlugs, funnel.label, funnel.href, funnel.show]);
 
   // Close mobile nav on route change
   useEffect(() => {

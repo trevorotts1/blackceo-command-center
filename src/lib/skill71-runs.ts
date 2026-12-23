@@ -33,11 +33,15 @@
 
 import { createHash } from 'crypto';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
+import { recordBlockEvent } from '@/lib/block-events';
+import { stopCardPermanently } from '@/lib/stop-card';
+import { transition } from '@/lib/task-lifecycle';
 
 /**
- * The 13 stages, mirroring references/stage-contract.json `stage_order`
+ * The fifteen stages, mirroring references/stage-contract.json `stage_order`
  * in the Skill 71 folder. If the contract's stage order changes, this
- * list changes with it (the panel renders progress against it).
+ * list changes with it (the panel renders progress against it);
+ * tests/unit/skill71-runs-stage-list.test.ts compares the two.
  */
 export const SKILL71_STAGE_ORDER = [
   'intake',
@@ -49,6 +53,7 @@ export const SKILL71_STAGE_ORDER = [
   'image-inventory-prompts',
   'image-generation-qc',
   'image-map-upload',
+  'design-board',
   'final-mockups',
   'responsive-html',
   'ghl-install-test',
@@ -304,6 +309,9 @@ export function ingestSkill71Event(event: Skill71Event, stamp: IngestStamp): Ing
     }
     applyEvent(event, stamp);
   });
+  if (outcome.status === 'inserted' && event.event_type === 'item_blocked' && event.item_id === LOOK_ITEM_ID) {
+    blockLinkedCards(event.run_id, stamp);
+  }
   return outcome;
 }
 
@@ -437,6 +445,96 @@ function applyEvent(event: Skill71Event, stamp: IngestStamp) {
 }
 
 // ---------------------------------------------------------------------------
+// The look: the item `visual-check`, a model scoring pictures of the page.
+// Each failed round is one `item_blocked`, a pass is one `item_closed`, and
+// the page stops after the third failed round.
+// ---------------------------------------------------------------------------
+
+const LOOK_ITEM_ID = 'visual-check';
+const LOOK_MAX_ROUNDS = 3;
+
+export interface Skill71Look {
+  state: 'passed' | 'round' | 'blocked';
+  label: string;
+  /** The gate's lines from the last failed round; empty after a pass. */
+  failures: string[];
+}
+
+/**
+ * Where a run's look stands, or null when it has none. Read from the event log
+ * and not from items_json, which keeps one event per item in arrival order.
+ */
+function lookFor(runId: string): Skill71Look | null {
+  const events = queryAll<{ payload_json: string }>(
+    `SELECT payload_json FROM skill71_run_events
+     WHERE run_id = ? AND event_type IN ('item_closed', 'item_blocked')
+       AND json_extract(payload_json, '$.item_id') = ?
+     ORDER BY julianday(emitted_at), rowid`,
+    [runId, LOOK_ITEM_ID],
+  ).map((r) => JSON.parse(r.payload_json) as Skill71Event);
+  const last = events.at(-1);
+  if (!last) return null;
+  if (last.event_type === 'item_closed') return { state: 'passed', label: 'Look: passed', failures: [] };
+
+  // Rounds are counted for the stage being looked at, since its last pass.
+  const sameStage = events.filter((e) => e.stage === last.stage);
+  const failed = sameStage.length - 1 - sameStage.map((e) => e.event_type).lastIndexOf('item_closed');
+  const failures = last.failures ?? [];
+  return failed >= LOOK_MAX_ROUNDS
+    ? { state: 'blocked', label: 'Look: blocked', failures }
+    : { state: 'round', label: `Look: round ${failed + 1} of ${LOOK_MAX_ROUNDS}`, failures };
+}
+
+/**
+ * Move the run's board card to the existing `blocked` status once its look is
+ * blocked. A card is the run's when its ingest `Ref:` line is the run id, or
+ * when the run folder sits in the artifact folder the card was dispatched with
+ * (task-lifecycle.ts artifactDir). If the run's client is a company on this
+ * board, only that company's cards qualify.
+ */
+function blockLinkedCards(runId: string, stamp: IngestStamp): void {
+  const look = lookFor(runId);
+  if (look?.state !== 'blocked') return;
+  const row = queryOne<Skill71RunRow>(`SELECT * FROM skill71_runs WHERE run_id = ?`, [runId]);
+  if (!row || (stamp.client_slug && row.client_slug && stamp.client_slug !== row.client_slug)) return;
+
+  const cards = queryAll<{ id: string }>(
+    `SELECT t.id FROM tasks t
+     LEFT JOIN workspaces w ON w.id = t.workspace_id
+     LEFT JOIN companies c ON c.id = w.company_id
+     WHERE t.archived_at IS NULL AND t.status NOT IN ('blocked', 'done')
+       AND (instr(char(10) || t.description || char(10), char(10) || 'Ref: ' || ? || char(10)) > 0
+            OR instr(? || '/', '/artifacts/' || t.id || '/') > 0)
+       AND (c.slug = ? OR NOT EXISTS (SELECT 1 FROM companies WHERE slug = ?))`,
+    [runId, row.run_dir, row.client_slug, row.client_slug],
+  );
+  const reason = `The page did not pass its look after ${LOOK_MAX_ROUNDS} rounds, so work on it has stopped.`;
+  const needs = 'Fix the lines that still fail, run the look again, then resume this card.';
+  const gaps = JSON.stringify(look.failures);
+  for (const { id } of cards) {
+    // transition() has written by the time it returns its promise. Nothing here
+    // waits, because the file importer exits as soon as its last line is in.
+    transition(id, 'blocked', {
+      actor: 'skill71-look',
+      reason,
+      extraColumns: {
+        block_reason: reason, block_gaps: gaps, block_needs: needs,
+        block_audience: 'SYSTEM', blocked_on_human: 'operator', ask: needs,
+      },
+    }).catch((err: Error) => console.warn(`[skill71-runs] card ${id} was not blocked: ${err.message}`));
+    if (queryOne<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [id])?.status !== 'blocked') continue;
+    recordBlockEvent({
+      taskId: id, blockReason: reason, blockGaps: gaps, blockNeeds: needs,
+      blockAudience: 'SYSTEM', blockedOnHuman: 'operator', ask: needs, actor: 'skill71-look',
+    });
+    void stopCardPermanently({
+      taskId: id, source: 'skill71-look', reason, needs, audience: 'SYSTEM',
+      retriesExhausted: true, machineDetail: look.failures.join('; '), applyBlock: false,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Queries: the board reads the database only, never run folders.
 // ---------------------------------------------------------------------------
 
@@ -476,6 +574,7 @@ export interface Skill71RunSummary extends Skill71RunRow {
   stages_total: number;
   cost_by_provider: Record<string, number>;
   review_flag: 'SELF-REVIEWED' | 'UNKNOWN' | null;
+  look: Skill71Look | null;
 }
 
 function parseJson<T>(v: string | null): T | null {
@@ -550,6 +649,7 @@ export function listSkill71Runs(filter: ListSkill71RunsFilter = {}): { runs: Ski
       stages_total: SKILL71_STAGE_ORDER.length,
       cost_by_provider: cost,
       review_flag: reviewFlagFor(r.review_mode),
+      look: lookFor(r.run_id),
     };
   });
   return { runs, total: totalRow?.n ?? 0 };
