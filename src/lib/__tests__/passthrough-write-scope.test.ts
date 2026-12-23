@@ -251,6 +251,19 @@
  *     (2026-09-08: +1 pattern for F38 — POST /api/social/media/{id} asset-
  *      register ingest is bearer-gated. Now 42 routes via 39 patterns:
  *      36 single + 3 collection-or-item x2. Checksum 36 + (3 x 2) = 42.)
+ *
+ * re-derived 2026-12-23 for F52 (Ultimate Funnel AI routes): POST /api/funnel-runs
+ * (the engine registers a run), POST /api/funnel-runs/{id}/events (the engine
+ * posts an event) and POST /api/funnel-runs/{id}/actions (the owner's queued
+ * command) add three mutating routes: 174 mutating, 7 webhook-protected
+ * (unchanged), 167 non-webhook. Two bearer patterns (/^\/api\/funnel-runs$/ and
+ * /^\/api\/funnel-runs\/[^/]+\/events$/) cover two templates: 55 patterns, 59
+ * templates, 58 bearer-ONLY. The actions route is the one writing route the
+ * browser calls (the campaign view, F54), so it is deliberately NOT
+ * bearer-listed and it waits for F54: the classification assertion below names
+ * it as unexpected until F54's view is folded in. That is expected in F52's own
+ * worktree and is recorded as "waits for F54", never turned green by adding the
+ * route to the residual list.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -521,16 +534,23 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // session cookie + CSRF + resolveInterviewTenant/refuseUnverifiedTenant,
   // never a bearer), so it is interface-classified, not webhook-gated, and the
   // bearer totals stand: 171 mutating, 7 webhook-protected, 164 non-webhook.
-  it('API routes exporting a mutating method: 171 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(171);
+  // re-derived 2026-12-23 for F52 (Ultimate Funnel AI routes): POST
+  // /api/funnel-runs, POST /api/funnel-runs/{id}/events and POST
+  // /api/funnel-runs/{id}/actions add three mutating routes, none webhook-gated:
+  // 174 mutating, 7 webhook-protected, 167 non-webhook. Two bearer patterns cover
+  // the first two (55 patterns / 59 templates / 58 bearer-ONLY); the actions
+  // route is the browser route and waits for F54's view in the classification
+  // test below.
+  it('API routes exporting a mutating method: 174 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(174);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 164 (171 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(164);
+  it('non-webhook write routes: 167 (174 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(167);
   });
 
   it('interface call templates found by multi-line scanner', () => {
@@ -547,12 +567,12 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     expect(count).toBeGreaterThanOrEqual(40);
   });
 
-  it('bearer-ONLY-covered routes: 56 (53 patterns match 57 templates; 1 of them — UPDATE-014 /api/tasks/{id}/operator-preengine-recovery — is webhook-gated, so 57 − 1 = 56)', () => {
-    expect(bearerCoveredRoutes.size).toBe(56);
+  it('bearer-ONLY-covered routes: 58 (55 patterns match 59 templates; 1 of them — UPDATE-014 /api/tasks/{id}/operator-preengine-recovery — is webhook-gated, so 59 − 1 = 58)', () => {
+    expect(bearerCoveredRoutes.size).toBe(58);
   });
 
-  it('BEARER_REQUIRED_WRITE_ROUTES.length is 53, matching 57 route templates (checksum: 47 + 4×2 = 55, +1 for the 2026-11-12 chat-decision route, +1 for the 2026-11-17 owner-questions chat-answer route; the 2026-11-12 owner approvals inbox added POST /api/approval-requests, the agent door whose only browser touch is a GET of the same path; the HQ merge wave added POST /api/hq/activity, the signed producer ingest whose only browser touch is a GET of the same path; the Skill 71 wave added POST /api/skill-runs/ingest, the run-events producer ingest whose only browser touch is a GET of /api/skill-runs; the 2026-10-22 launch ingest wave (audit lane L12/UL-022 + U052 census repair) added POST /api/launch-runs/ingest, the launch producer ingest whose only browser touch is a GET of /api/launch-runs)', () => {
-    expect(BEARER_REQUIRED_WRITE_ROUTES.length).toBe(53);
+  it('BEARER_REQUIRED_WRITE_ROUTES.length is 55, matching 59 route templates (checksum: 47 + 4×2 = 55, +1 for the 2026-11-12 chat-decision route, +1 for the 2026-11-17 owner-questions chat-answer route, +1 for the 2026-12-23 F52 /api/funnel-runs and +1 for /api/funnel-runs/{id}/events; the 2026-11-12 owner approvals inbox added POST /api/approval-requests, the agent door whose only browser touch is a GET of the same path; the HQ merge wave added POST /api/hq/activity, the signed producer ingest whose only browser touch is a GET of the same path; the Skill 71 wave added POST /api/skill-runs/ingest, the run-events producer ingest whose only browser touch is a GET of /api/skill-runs; the 2026-10-22 launch ingest wave (audit lane L12/UL-022 + U052 census repair) added POST /api/launch-runs/ingest, the launch producer ingest whose only browser touch is a GET of /api/launch-runs)', () => {
+    expect(BEARER_REQUIRED_WRITE_ROUTES.length).toBe(55);
   });
 
   it('route-list membership: BEARER_REQUIRED_WRITE_ROUTES includes /api/weight-profiles', () => {
@@ -564,6 +584,11 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     expect(requiresBearerForWrite('/api/auth/interview-invitation', 'POST')).toBe(true);
     expect(requiresBearerForWrite('/api/bugs', 'POST')).toBe(true);
     expect(requiresBearerForWrite('/api/execution-queue/abc', 'DELETE')).toBe(true);
+    // F52: the engine's two writing routes are bearer-gated; the owner's actions
+    // route is the browser route and must never be matched by a bearer pattern.
+    expect(requiresBearerForWrite('/api/funnel-runs', 'POST')).toBe(true);
+    expect(requiresBearerForWrite('/api/funnel-runs/abc/events', 'POST')).toBe(true);
+    expect(requiresBearerForWrite('/api/funnel-runs/abc/actions', 'POST')).toBe(false);
   });
 
   // ---- Derivation test: every reachable route is classified ---------------
