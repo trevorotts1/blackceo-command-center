@@ -29,6 +29,7 @@ import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import { broadcast } from '@/lib/events';
 import { ensureCampaignCompanyColumn } from '@/lib/campaigns';
 import { resolveWorkspaceId } from '@/lib/company-scope';
+import { adoptLinkedCards } from '@/lib/funnel-board-adopt';
 import {
   bundleReverifyEnabled,
   isBundleDeliverablePath,
@@ -391,6 +392,7 @@ async function applyOne(event: FunnelStepEvent): Promise<FunnelBoardResult> {
       }
     }
     await updateMainCard(campaignId, runId, door, now);
+    adoptLinkedCards(event, companyId, campaignId, now);
   }
 
   // Written last, so an event that failed part way is applied again on retry.
