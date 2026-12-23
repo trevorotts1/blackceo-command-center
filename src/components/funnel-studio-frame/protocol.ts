@@ -58,24 +58,40 @@ export function safeCampaignId(raw: string | null | undefined): string | null {
   return typeof raw === 'string' && ID.test(raw) ? raw : null;
 }
 
-/** The framed app's entry: /embed under the app's address, with the campaign when one is named. */
+/** The framed app's entry: /embed, with the campaign in the query when one is named. */
 export function appEmbedUrl(appAddress: string, campaignId?: string | null): string | null {
   const base = appBaseUrl(appAddress);
   if (!base) return null;
-  const campaign = safeCampaignId(campaignId);
-  return `${base}/embed${campaign ? `?campaign=${encodeURIComponent(campaign)}` : ''}`;
+  try {
+    const url = new URL('/embed', base);
+    const campaign = safeCampaignId(campaignId);
+    if (campaign) url.searchParams.set('campaign', campaign);
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 /** Where a phone posts the pass: the app's own top-page sign-in route. */
 export function appSessionUrl(appAddress: string): string | null {
   const base = appBaseUrl(appAddress);
-  return base ? `${base}/api/session` : null;
+  if (!base) return null;
+  try {
+    return new URL('/api/session', base).toString();
+  } catch {
+    return null;
+  }
 }
 
 /** The app's own top-page address, for "open in its own tab". */
 export function appOwnUrl(appAddress: string): string | null {
   const base = appBaseUrl(appAddress);
-  return base ? `${base}/` : null;
+  if (!base) return null;
+  try {
+    return new URL('/', base).toString();
+  } catch {
+    return null;
+  }
 }
 
 export function parsePass(raw: unknown): FunnelStudioPass | null {
