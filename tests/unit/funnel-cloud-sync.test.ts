@@ -27,6 +27,7 @@ import path from 'node:path';
 import { createPublicKey, generateKeyPairSync, randomUUID, verify as cryptoVerify } from 'node:crypto';
 import { getDb, queryAll, queryOne, run } from '../../src/lib/db';
 import { listFunnelCards } from '../../src/lib/funnel-board';
+import { FUNNEL_ORIGIN_DOORS } from '../../src/lib/funnel-runs';
 import { canonicalJson } from '../../src/lib/funnel-studio-pair';
 import {
   FUNNEL_CLOUD_SYNC_CRON,
@@ -666,6 +667,32 @@ test('F119-A5 an event for another company is refused and logged, and the point 
   } finally {
     warns2.restore();
     mock2.restore();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// F119 origin doors — shared list from src/funnel-doors.json (incl. claude-nine).
+// ---------------------------------------------------------------------------
+
+test('F119-A6 every campaign origin door, including claude-nine, is accepted', async () => {
+  assert.ok(FUNNEL_ORIGIN_DOORS.includes('claude-nine'), 'the shared door list keeps claude-nine');
+  const co = company();
+  pairBox(co);
+  const events = FUNNEL_ORIGIN_DOORS.map((door, i) => {
+    const runId = `run-${randomUUID()}`;
+    const loc = `loc-${randomUUID()}`;
+    const campaign = { ...campaignRecord(co, runId, loc), origin: { door } };
+    return runEvent(baseFor(co, runId, loc), campaign, T0 + i * 1000);
+  });
+  const mock = mockFetch((call) => answerFor(call, co, events, String(events[events.length - 1].event_id)));
+  try {
+    const res = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 5000 });
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'synced');
+    assert.equal(res.stored, FUNNEL_ORIGIN_DOORS.length);
+    assert.equal(res.point, events[events.length - 1].event_id);
+  } finally {
+    mock.restore();
   }
 });
 

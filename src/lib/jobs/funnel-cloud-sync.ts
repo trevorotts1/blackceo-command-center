@@ -19,7 +19,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { queryOne, run } from '@/lib/db';
 import { storeFunnelEvent } from '@/lib/funnel-events';
-import { registerFunnelRun } from '@/lib/funnel-runs';
+import { FUNNEL_ORIGIN_DOORS, registerFunnelRun } from '@/lib/funnel-runs';
 import {
   canonicalJson,
   FunnelStudioError,
@@ -84,7 +84,6 @@ const EXPERIMENT_STATES = [
 ] as const;
 const WORKING_MODES = ['do_it_for_me', 'drive_it_myself'] as const;
 const TEMPERATURES = ['cold', 'warm', 'hot'] as const;
-const DOORS = ['chat', 'app', 'claude-nine', 'schedule'] as const;
 
 function isoSeconds(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -233,7 +232,7 @@ function checkRunCampaign(companyId: string, raw: Dict): CampaignCheck {
     const origin = campaign.origin;
     const valid =
       isObj(origin) &&
-      inList(DOORS, origin.door) &&
+      inList(FUNNEL_ORIGIN_DOORS, origin.door) &&
       !Object.keys(origin).some((key) => key !== 'door' && key !== 'ref') &&
       (origin.ref === undefined || (typeof origin.ref === 'string' && /^[^\s]{1,200}$/.test(origin.ref)));
     if (!valid) return { ok: false, reason: 'invalid_input', detail: 'campaign.origin is not a known origin' };
