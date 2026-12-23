@@ -116,7 +116,7 @@ function campaignIdFor(companyId: string, runId: string): string {
 
 function workspaceCompany(workspaceId: string): string | null {
   const row = queryOne<{ company_id: string | null }>('SELECT company_id FROM workspaces WHERE id = ?', [workspaceId]);
-  return row ? row.company_id || 'default' : null;
+  return row?.company_id || null;
 }
 
 /** The department's board, else Marketing, else General; never another company's. */
@@ -330,8 +330,8 @@ async function applyOne(event: FunnelStepEvent): Promise<FunnelBoardResult> {
   const runId = text(event.run_id);
   const eventId = text(event.event_id);
   const eventWorkspaceId = text(event.workspace_id);
-  // The workspace's own company wins; client_id is the contract's company id.
-  const companyId = workspaceCompany(eventWorkspaceId) ?? text(event.client_id);
+  // storeFunnelEvent has already proven client_id is the caller's company, and that the workspace is not another's.
+  const companyId = text(event.client_id) || workspaceCompany(eventWorkspaceId);
   if (!runId || !eventId || !companyId) return { applied: false, reason: 'invalid' };
 
   const markerId = `funnel-board:${companyId}:${eventId}`;
