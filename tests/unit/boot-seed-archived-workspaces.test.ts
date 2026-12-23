@@ -255,8 +255,9 @@ test('REGRESSION: an archived workspace is never reported headless and never get
   const headless = findHeadlessWorkspaces(db).map((w) => w.id);
   assert.deepEqual(headless, ['marketing'], 'an archived workspace with no head is not a defect');
 
-  const r = ensureWorkspaceHeadAgents(db);
-  assert.equal(r.created, 1, 'only the live department gets a head materialised');
+  addAgent(db, { id: 'dept-marketing', workspace: 'marketing', roleType: HEAD_ROLE_TYPE });
+  const r = ensureWorkspaceHeadAgents(db, new Set(['dept-marketing']));
+  assert.equal(r.promoted, 1, 'only the live department gets a head');
 
   const retired = db
     .prepare('SELECT head_agent_id FROM workspaces WHERE id = ?')
@@ -307,14 +308,20 @@ test('the manifest UPSERT leaves an archived row archived, untouched and un-agen
     ]),
   );
 
+  // The live department's own card, for an agent the gateway runs.
+  addAgent(db, { id: 'dept-marketing', workspace: 'marketing', roleType: HEAD_ROLE_TYPE });
+  fs.writeFileSync(path.join(fixtureRoot, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'dept-marketing' }] } }));
+
   const saved = {
     fixture: process.env.CC_TEST_FIXTURE_ROOT,
+    openclawRoot: process.env.OPENCLAW_ROOT,
     zhc: process.env.ZERO_HUMAN_COMPANY_DIR,
     ccRoot: process.env.BLACKCEO_COMMAND_CENTER_ROOT,
     companyName: process.env.COMPANY_NAME,
     companySlug: process.env.COMPANY_SLUG,
   };
   process.env.CC_TEST_FIXTURE_ROOT = fixtureRoot;
+  process.env.OPENCLAW_ROOT = fixtureRoot;
   delete process.env.ZERO_HUMAN_COMPANY_DIR;
   delete process.env.BLACKCEO_COMMAND_CENTER_ROOT;
   delete process.env.COMPANY_NAME;
@@ -342,10 +349,12 @@ test('the manifest UPSERT leaves an archived row archived, untouched and un-agen
     // The live department is seeded exactly as before — the guard is targeted.
     const liveAgents = agentsIn(db, 'marketing');
     assert.equal(liveAgents.length, 4, 'live department: head + QC + research + DA');
-    const liveName = db.prepare('SELECT name FROM workspaces WHERE id = ?').get('marketing') as {
+    const liveName = db.prepare('SELECT name, head_agent_id FROM workspaces WHERE id = ?').get('marketing') as {
       name: string;
+      head_agent_id: string | null;
     };
     assert.equal(liveName.name, 'Marketing');
+    assert.equal(liveName.head_agent_id, 'dept-marketing', 'the reseed fills its head from the live roster');
 
     // A second boot is a no-op on both.
     const again = reseedWorkspacesFromConfig(db, { force: true });
@@ -361,6 +370,8 @@ test('the manifest UPSERT leaves an archived row archived, untouched and un-agen
   } finally {
     if (saved.fixture === undefined) delete process.env.CC_TEST_FIXTURE_ROOT;
     else process.env.CC_TEST_FIXTURE_ROOT = saved.fixture;
+    if (saved.openclawRoot === undefined) delete process.env.OPENCLAW_ROOT;
+    else process.env.OPENCLAW_ROOT = saved.openclawRoot;
     if (saved.zhc !== undefined) process.env.ZERO_HUMAN_COMPANY_DIR = saved.zhc;
     if (saved.ccRoot !== undefined) process.env.BLACKCEO_COMMAND_CENTER_ROOT = saved.ccRoot;
     if (saved.companyName !== undefined) process.env.COMPANY_NAME = saved.companyName;
