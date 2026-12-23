@@ -18,7 +18,8 @@
  *     WHICH fleet each run came from instead of pretending the list is
  *     the whole fleet.
  *   - A blocked stage is named, in red, with its gate failure lines one
- *     click away. A stalled run is visible, not silent.
+ *     click away. A stalled run is visible, not silent. A blocked look (the
+ *     item `visual-check`) is shown the same way.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -62,6 +63,7 @@ interface RunSummary {
   stages_total: number;
   cost_by_provider: Record<string, number>;
   review_flag: 'SELF-REVIEWED' | 'UNKNOWN' | null;
+  look: { state: 'passed' | 'round' | 'blocked'; label: string; failures: string[] } | null;
 }
 
 interface RunDetail {
@@ -74,6 +76,8 @@ const OVERALL_STYLES: Record<string, string> = {
   incomplete: 'bg-amber-500/15 text-amber-300 border-amber-400/30',
   'test-run': 'bg-sky-500/15 text-sky-300 border-sky-400/30',
 };
+
+const LOOK_STYLES = { passed: 'text-emerald-300', round: 'text-amber-300', blocked: 'text-red-300' };
 
 function formatWhen(iso: string | null): string {
   if (!iso) return '';
@@ -257,6 +261,12 @@ function RunRow({ run }: { run: RunSummary }) {
                 <AlertTriangle className="h-3 w-3" /> blocked at {run.blocked_stage}
               </span>
             )}
+            {run.look && (
+              <span className={`inline-flex items-center gap-1 font-semibold ${LOOK_STYLES[run.look.state]}`}>
+                {run.look.state === 'blocked' && <AlertTriangle className="h-3 w-3" />}
+                {run.look.label}
+              </span>
+            )}
             {costs.map(([provider, used]) => (
               <span key={provider}>
                 {provider}: {used.toFixed(2)} credits
@@ -313,6 +323,16 @@ function RunRow({ run }: { run: RunSummary }) {
                   Blocked at {blockedStage.stage}: the gate refused the close; the failure
                   lines above are its reasons, verbatim.
                 </p>
+              )}
+              {run.look?.state === 'blocked' && (
+                <div className="mt-2 text-xs text-red-300">
+                  The look stopped after its last round. Lines still failing:
+                  <ul className="mt-1 space-y-1 pl-3 text-red-200/80">
+                    {run.look.failures.map((f, i) => (
+                      <li key={i}>{f}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
               {run.report_md_path ? (
                 <p className="mt-3 flex flex-wrap items-baseline gap-1 text-xs text-white/50">
