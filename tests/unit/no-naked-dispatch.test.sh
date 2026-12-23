@@ -22,6 +22,7 @@
 # Wireable into CI (qc-cc): `bash tests/unit/no-naked-dispatch.test.sh`.
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/no-naked-dispatch.XXXXXX")"

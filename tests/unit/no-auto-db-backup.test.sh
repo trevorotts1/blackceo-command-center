@@ -18,6 +18,7 @@
 # Run:  bash tests/unit/no-auto-db-backup.test.sh
 # ============================================================================
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 ATOMIC="$REPO/scripts/atomic-deploy.sh"

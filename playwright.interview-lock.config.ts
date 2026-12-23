@@ -1,3 +1,4 @@
+import './tests/setup/no-real-launchctl';
 import { defineConfig, devices } from 'playwright/test';
 import { BASE_URL, PRODUCTION_MODE, serverEnv } from './tests/integration/interview-lock.fixture';
 

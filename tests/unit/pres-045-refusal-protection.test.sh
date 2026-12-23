@@ -40,6 +40,7 @@
 # Run: bash tests/unit/pres-045-refusal-protection.test.sh
 
 set -uo pipefail  # deliberately NOT -e: several invocations exit non-zero
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

@@ -29,6 +29,7 @@
  * Run: node --import tsx --test tests/unit/b1-prerequisite-fixes.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execSync } from 'node:child_process';

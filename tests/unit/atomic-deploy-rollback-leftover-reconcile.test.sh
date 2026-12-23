@@ -6,6 +6,7 @@
 # Runs the REAL reconcile function extracted from scripts/atomic-deploy.sh.
 # SCRIPT=<path> runs the same cases against another copy (mutation proof).
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 F="${SCRIPT:-scripts/atomic-deploy.sh}"
 PASS=0; FAIL=0

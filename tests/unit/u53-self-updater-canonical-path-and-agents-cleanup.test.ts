@@ -38,6 +38,7 @@
  * Run: node --import tsx --test tests/unit/u53-self-updater-canonical-path-and-agents-cleanup.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
