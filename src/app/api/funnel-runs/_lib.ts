@@ -12,7 +12,7 @@
  * metadata = the Command record + its request key), the way K01 keeps its board
  * markers there: no new schema and no second queue.
  */
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { dictOf, latestEvent } from '@/components/funnel-runs/records';
 import { queryAll, queryOne, run } from '@/lib/db';
@@ -72,8 +72,9 @@ export function verifyWebhookSignature(signature: string | null, rawBody: string
   const webhookSecret = process.env.WEBHOOK_SECRET;
   if (!webhookSecret) return true;
   if (!signature) return false;
-  const expected = createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
-  return signature === expected;
+  const got = Buffer.from(signature);
+  const expected = Buffer.from(createHmac('sha256', webhookSecret).update(rawBody).digest('hex'));
+  return got.length === expected.length && timingSafeEqual(got, expected);
 }
 
 /** Deterministic JSON: object keys sorted, undefined dropped. */
