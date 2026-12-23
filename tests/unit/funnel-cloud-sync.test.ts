@@ -17,6 +17,7 @@ delete process.env.OPENCLAW_OWNER_CHAT_ID;
 delete process.env.DISABLE_FUNNEL_CLOUD_SYNC;
 delete process.env.FUNNEL_BOARD_DISABLED;
 delete process.env.WEBHOOK_SECRET;
+delete process.env.MC_TENANT_REGISTRY_JSON;
 
 import './_isolated-db'; // must stay the first import that can reach the database
 
@@ -26,8 +27,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createPublicKey, generateKeyPairSync, randomUUID, verify as cryptoVerify } from 'node:crypto';
 import { getDb, queryAll, queryOne, run } from '../../src/lib/db';
+import { listApprovalRequests } from '../../src/lib/approval-requests';
+import { listAttention } from '../../src/lib/attention';
 import { listFunnelCards } from '../../src/lib/funnel-board';
-import { FUNNEL_ORIGIN_DOORS } from '../../src/lib/funnel-runs';
+import { FUNNEL_ORIGIN_DOORS, getFunnelApproval } from '../../src/lib/funnel-runs';
+import { MIRROR_LINK_LABEL } from '../../src/lib/funnel-approval-mirror';
 import { canonicalJson } from '../../src/lib/funnel-studio-pair';
 import {
   FUNNEL_CLOUD_SYNC_CRON,
@@ -207,6 +211,55 @@ function stepEvent(
   };
 }
 
+function approvalFixture(
+  companyId: string,
+  approvalId: string,
+  runId: string,
+  locationId: string,
+  patch: Record<string, unknown> = {},
+) {
+  return {
+    approval_id: approvalId,
+    company_id: companyId,
+    location_id: locationId,
+    run_id: runId,
+    request: {
+      kind: 'traffic_routing',
+      action: 'traffic.route',
+      object: { kind: 'campaign', id: runId, revision: 1 },
+      plan: 'Send the campaign traffic to the new landing page.',
+      audience: 'Solo owners who clicked the ad',
+      amount: null,
+      expires_at: iso(T0 + 24 * HOUR),
+      undo: 'Put the campaign traffic back where it was.',
+    },
+    status: 'pending',
+    decided_by: null,
+    decided_at: null,
+    decided_in: null,
+    publish_detail: null,
+    ...patch,
+  };
+}
+
+function approvalEvent(base: Record<string, unknown>, approval: Record<string, unknown>, eventId: string, ms = T0) {
+  return {
+    schema_version: '1.0',
+    event_id: eventId,
+    event_type: 'approval',
+    occurred_at: iso(ms),
+    ...base,
+    body: { approval },
+    origin: { door: 'app' },
+  };
+}
+
+function waitingOnApprovals(): Array<{ key: string; link: string }> {
+  return listAttention({ tenantId: 'self', companyId: 'default', sharedHost: false }).items.filter(
+    (item) => item.source === 'approval',
+  );
+}
+
 function captureWarnings(): { lines: string[]; restore: () => void } {
   const original = console.warn;
   const lines: string[] = [];
@@ -238,6 +291,8 @@ function runTrace(companyId: string): string {
 
 beforeEach(() => {
   run('DELETE FROM funnel_studio_pairing');
+  run('DELETE FROM approval_requests');
+  run('DELETE FROM funnel_approvals');
   if (keyFile) fs.rmSync(keyFile, { force: true });
   keyFile = null;
   delete process.env[FUNNEL_CLOUD_SYNC_KILL_SWITCH];
@@ -422,6 +477,107 @@ test('F119-A2 the same events pulled twice make and move nothing twice', async (
       idleMock.restore();
     }
   } finally {
+    mock.restore();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// F121-A1 — an app approval event pulled by the sync reaches the CC inbox.
+// ---------------------------------------------------------------------------
+
+test('F121-A1 an app approval event pulled by the sync makes one inbox row and one waiting-on-you row, and a replay makes nothing twice', async () => {
+  const co = company();
+  pairBox(co);
+  const runId = `run-${randomUUID()}`;
+  const loc = `loc-${randomUUID()}`;
+  const base = baseFor(co, runId, loc);
+  const approvalId = `approval-${randomUUID()}`;
+  const pending = approvalFixture(co, approvalId, runId, loc);
+  const asked = approvalEvent(base, pending, `approval-asked-${randomUUID()}`, T0);
+  const decided = approvalFixture(co, approvalId, runId, loc, {
+    status: 'approved',
+    decided_by: { kind: 'owner', id: 'owner_f121' },
+    decided_at: iso(T0 + 1500),
+    decided_in: 'app',
+  });
+  const answered = approvalEvent(base, decided, `approval-answered-${randomUUID()}`, T0 + 1500);
+  let pulled = [asked];
+  const mock = mockFetch((call) => answerFor(call, co, pulled, String(pulled[pulled.length - 1].event_id)));
+  try {
+    const first = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 1000 });
+    assert.equal(first.ok, true);
+    assert.equal(first.status, 'synced');
+    assert.equal(first.pulled, 1);
+    assert.equal(first.stored, 1);
+    assert.equal(first.point, asked.event_id);
+
+    let inbox = listApprovalRequests('self', 'all', 100);
+    assert.equal(inbox.length, 1);
+    assert.equal(inbox[0].request_id, approvalId);
+    assert.equal(inbox[0].kind, 'traffic_routing');
+    assert.equal(inbox[0].location_id, loc);
+    assert.equal(inbox[0].status, 'pending');
+    assert.match(inbox[0].summary, /Send the campaign traffic to the new landing page/);
+    assert.ok(inbox[0].preview.links?.some((link) => link.label === MIRROR_LINK_LABEL));
+    let waiting = waitingOnApprovals();
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].key, `approval:${approvalId}`);
+    assert.equal(waiting[0].link, `/approvals/${approvalId}`);
+    assert.equal(getFunnelApproval({ companyId: co, locationId: loc }, approvalId)?.status, 'pending');
+
+    // The same approval event pulled again is a replay: no second row in either list.
+    const replay = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 2000 });
+    assert.equal(replay.ok, true);
+    assert.equal(replay.pulled, 1);
+    assert.equal(replay.stored, 0);
+    assert.equal(replay.replayed, 1);
+    assert.equal(replay.point, asked.event_id);
+    assert.equal(listApprovalRequests('self', 'all', 100).length, 1);
+    assert.equal(waitingOnApprovals().length, 1);
+    assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM approval_requests').get() as { n: number }).n, 1);
+    assert.equal((getDb().prepare('SELECT COUNT(*) AS n FROM funnel_approvals').get() as { n: number }).n, 1);
+
+    // The decision in the app arrives as the next approval event: one row flips, waiting clears.
+    pulled = [answered];
+    const third = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 2500 });
+    assert.equal(third.ok, true);
+    assert.equal(third.stored, 1);
+    assert.equal(third.point, answered.event_id);
+    inbox = listApprovalRequests('self', 'all', 100);
+    assert.equal(inbox.length, 1);
+    assert.equal(inbox[0].status, 'approved');
+    assert.equal(inbox[0].decided_by, 'owner_f121');
+    assert.equal(getFunnelApproval({ companyId: co, locationId: loc }, approvalId)?.status, 'approved');
+    waiting = waitingOnApprovals();
+    assert.equal(waiting.length, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('F121-A1 an approval event the mirror refuses is logged and the point does not move past it', async () => {
+  const co = company();
+  pairBox(co);
+  const runId = `run-${randomUUID()}`;
+  const loc = `loc-${randomUUID()}`;
+  const base = baseFor(co, runId, loc);
+  const approvalId = `approval-${randomUUID()}`;
+  const otherCompany = approvalFixture(co, approvalId, runId, loc, { company_id: `${co}-other` });
+  const bad = approvalEvent(base, otherCompany, `approval-bad-${randomUUID()}`, T0);
+  const mock = mockFetch((call) => answerFor(call, co, [bad], bad.event_id));
+  const warns = captureWarnings();
+  try {
+    const res = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 1000 });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'refused');
+    assert.equal(res.refusal?.event_id, bad.event_id);
+    assert.equal(res.refusal?.reason, 'company_mismatch');
+    assert.equal(res.point, null);
+    assert.equal(listApprovalRequests('self', 'all', 100).length, 0);
+    assert.equal(queryOne('SELECT id FROM events WHERE id = ?', [funnelCloudSyncPointId(co)]), undefined);
+    assert.ok(warns.lines.some((line) => line.includes('[funnel-cloud-sync]') && line.includes(String(bad.event_id))));
+  } finally {
+    warns.restore();
     mock.restore();
   }
 });
