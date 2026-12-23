@@ -30,10 +30,9 @@ import { seedCompanyGuarded, resolveSeedingCompanyId } from './branding-seed';
 import { readDepartmentOptoutIds } from '../workspaces/department-optout';
 import { normalizeDepartmentsPayload } from '../departments-payload';
 import { ensureRuntimeConfigFile } from '../runtime-config';
-import { activeCardSql } from '../agents/active-card';
 import { registeredIdForRow } from '../agents/roster-reconcile';
 import { runtimeRegistryEntries } from '../openclaw/runtime-registry';
-import { readOpenClawConfig } from '../runtime-model';
+import { readOpenClawConfig } from '../openclaw/runtime-root';
 import { BLOCKED_ASK_TRIGGER_SQL } from '../blocked-ask';
 import { councilMigration } from '../council/persistence/council-migration';
 import { CAPABILITY_SNAPSHOT_SCHEMA_SQL } from '../council/persistence/capability-snapshot-schema';
@@ -10313,9 +10312,10 @@ export function ensureWorkspaceHeadAgents(
   const setHead = db.prepare('UPDATE workspaces SET head_agent_id = ? WHERE id = ?');
   const trioAliases = Object.keys(TRIO_ROLE_ALIASES);
   // Migration 092 runs this before 133 and 189 add openclaw_agent_id and is_active.
+  // The active test is activeCardSql's, spelled out: its module loads the app's database.
   const cardsOf = db.prepare(
     `SELECT a.id${agentCols.includes('openclaw_agent_id') ? ', a.openclaw_agent_id' : ''} FROM agents a
-      WHERE a.workspace_id = ? AND ${activeCardSql('a', db)}
+      WHERE a.workspace_id = ? AND ${agentCols.includes('is_active') ? 'COALESCE(a.is_active, 1) != 0' : '1 = 1'}
         AND (a.role_type IS NULL OR lower(a.role_type) NOT IN (${trioAliases.map(() => '?').join(',')}))
       ORDER BY CASE WHEN lower(a.role_type) = ? THEN 0 ELSE 1 END, a.created_at ASC, a.rowid ASC`,
   );
