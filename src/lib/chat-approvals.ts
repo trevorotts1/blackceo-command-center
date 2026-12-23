@@ -103,6 +103,14 @@ export function interpretOwnerText(
 const hasCode = (text: string, code: string): boolean =>
   new RegExp(`(?<![0-9a-f])${code}(?![0-9a-f])`, 'i').test(text);
 
+/**
+ * The onboarding check (approval_record.py) splits a string scope at its commas, so a comma inside
+ * relayed text would cut that text into approval words. Written as \u002c inside a JSON string, a
+ * comma reads back the same and cannot be split at. Only the commas between fields stay.
+ */
+const unsplittable = (json: string): string =>
+  json.replace(/"(?:[^"\\]|\\.)*"/g, (s) => s.replace(/,/g, '\\u002c'));
+
 // -------------------------------------------------------------------- decision
 
 interface Parsed {
@@ -375,13 +383,15 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
       // The binding rides in `scope`; the verification class and the helper's
       // audit fields (verbatim words, sender, time) ride beside it, so the
       // record itself says HOW the owner said yes.
-      const scope = JSON.stringify({
+      const record = JSON.stringify({
         location_id: row.location_id, action: row.action, object_key: row.object_key,
         verification_class: verification,
         ...(parsed.verbatimText ? { verbatim_text: parsed.verbatimText } : {}),
         ...(parsed.senderRef ? { sender_ref: parsed.senderRef } : {}),
         received_at: parsed.receivedAt || nowIso,
       });
+      // A relayed record is the agent's text throughout; none of it may act as the owner's approval words.
+      const scope = gatewayVerified ? record : unsplittable(record);
       run(
         `INSERT INTO launch_approvals (approval_id, tenant_id, client_identity_ref, kind, plan_hash, scope,
            cap_minor, currency, expires_at, revoked, source_message_ref, created_at)
