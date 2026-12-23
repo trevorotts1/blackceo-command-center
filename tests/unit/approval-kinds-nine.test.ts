@@ -24,6 +24,7 @@ import type { TenantContext } from '../../src/lib/auth/tenant-context';
 const HELPER_KINDS = [
   'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
   'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
+  'traffic_routing', 'paid_launch', 'report_delivery',
 ] as const;
 
 const AGENT: TenantContext = {
@@ -70,6 +71,10 @@ test('the approval_requests table accepts all nine kinds after the new migration
   assert.ok(mig, 'this suite assumes migration approval_kinds_helper_nine exists');
   mig.up(db);
   assert.doesNotThrow(() => mig.up(db), 'a re-run must be a no-op');
+  const funnelKinds = migrations.find((m) => m.name === 'approval_kinds_funnel_three');
+  assert.ok(funnelKinds, 'this suite assumes migration approval_kinds_funnel_three exists');
+  funnelKinds.up(db);
+  assert.doesNotThrow(() => funnelKinds.up(db), 'a re-run must be a no-op');
   db.prepare(`INSERT INTO approval_requests (request_id, tenant_id, kind, location_id, action, object_key,
     plan_sha256, title, summary, requested_by, expires_at, created_at)
     VALUES ('keep-me','t','publish','l','a','o',?,'T','S','agent','2099-01-01','2026-01-01')`).run(PLAN);
@@ -96,6 +101,9 @@ test('launch_approvals accepts all nine kinds after the new migration, guards in
   const mig = migrations.find((m) => m.name === 'approval_kinds_helper_nine');
   assert.ok(mig, 'this suite assumes migration approval_kinds_helper_nine exists');
   mig.up(db);
+  const funnelKinds = migrations.find((m) => m.name === 'approval_kinds_funnel_three');
+  assert.ok(funnelKinds, 'this suite assumes migration approval_kinds_funnel_three exists');
+  funnelKinds.up(db);
   HELPER_KINDS.forEach((kind, i) => {
     assert.doesNotThrow(() => db.prepare(`INSERT INTO launch_approvals (approval_id, tenant_id,
       client_identity_ref, kind, plan_hash, scope, expires_at, source_message_ref, created_at)
