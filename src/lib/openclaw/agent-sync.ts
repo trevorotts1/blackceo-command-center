@@ -383,6 +383,7 @@ export async function syncSpecialistAgentsFromOpenClaw(): Promise<SyncResult> {
       `Ingested ${result.inserted} new + updated ${result.updated} Skill-23 specialist agent(s) ` +
       `from OpenClaw gateway (${result.skipped} agent(s) skipped). ` +
       `Roster: ${roster.active}/${roster.total} active, ${roster.markedInactive} marked inactive, ` +
+      `${roster.movedTasks} open task(s) moved to the card that stays, ` +
       `master row=${roster.masterRowId ?? 'none'}, ${roster.missingRegistered.length} registered with no row.`;
   } catch (err) {
     // A reconcile failure is non-fatal to the ingest and vice versa: both are
