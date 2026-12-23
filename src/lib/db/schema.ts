@@ -953,4 +953,239 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_questions_open_unique
   ON owner_questions(task_id, kind) WHERE answered_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_owner_questions_task ON owner_questions(task_id);
 CREATE INDEX IF NOT EXISTS idx_owner_questions_ref ON owner_questions(source_message_ref);
+
+-- Ultimate Funnel AI data model (F51). Every table carries company_id and
+-- location_id: reads and writes are scoped to both. No funnel table joins or
+-- foreign-keys into workspaces, so the campaign view never depends on a seeded
+-- workspace row, and projections may land out of order. Indexes live ONLY in
+-- migration 193 (schema.ts runs BEFORE migrations, so an index here on a
+-- column a migration ALTER-adds would deadlock an older database).
+
+-- Campaign links: one campaign_run_id tied to its distinct funnel_epic_id and
+-- ad_job_id (the Skill 48 job id is preserved as a separate value, never
+-- re-keyed). campaign_row_id is 'ufa-<run id>', the campaign row K01 writes on
+-- the board; it is unique within a company. authority: 'box' (default, the
+-- only value phase one sends) or 'cloud'; nothing in phase one acts on it.
+CREATE TABLE IF NOT EXISTS funnel_runs (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  campaign_run_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  campaign_row_id TEXT NOT NULL,
+  funnel_epic_id TEXT,
+  ad_job_id TEXT,
+  workspace_id TEXT,
+  binding_id TEXT,
+  offer_revision INTEGER,
+  goal TEXT,
+  working_mode TEXT NOT NULL DEFAULT 'do_it_for_me' CHECK (working_mode IN ('do_it_for_me', 'drive_it_myself')),
+  authority TEXT NOT NULL DEFAULT 'box' CHECK (authority IN ('box', 'cloud')),
+  request_key TEXT NOT NULL,
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, campaign_run_id)
+);
+
+-- Campaign event log: step, card and every named event. An event_id is unique
+-- within a company (two companies with the same event id stay separate).
+-- The five optional board fields (stage, stage_state, approval_id, result_ref,
+-- origin) are stored in their own columns for step events exactly as sent, and
+-- the whole event is kept in payload_json. Pruned by src/lib/jobs/db-retention.ts.
+CREATE TABLE IF NOT EXISTS funnel_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  step TEXT,
+  state TEXT CHECK (state IS NULL OR state IN ('waiting', 'now', 'done', 'failed')),
+  line TEXT,
+  command_id TEXT,
+  command_outcome TEXT CHECK (command_outcome IS NULL OR command_outcome IN ('done', 'refused')),
+  stage TEXT CHECK (stage IS NULL OR stage IN ('plan', 'ads', 'pictures', 'pages', 'follow-up')),
+  stage_state TEXT CHECK (stage_state IS NULL OR stage_state IN ('working', 'checking', 'waiting_on_owner', 'failed', 'done', 'cancelled')),
+  approval_id TEXT,
+  result_ref TEXT,
+  origin TEXT,
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+
+-- Client ledger observations (F38 figure shape). source is limited to verified
+-- sources: department KPI aggregates (kpi_snapshots, recommendations) are never
+-- the client ledger and cannot be stored here.
+CREATE TABLE IF NOT EXISTS funnel_observations (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  observation_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  value REAL,
+  count INTEGER CHECK (count IS NULL OR count >= 0),
+  denominator INTEGER CHECK (denominator IS NULL OR denominator >= 0),
+  currency TEXT CHECK (currency IS NULL OR length(currency) = 3),
+  source TEXT NOT NULL CHECK (source IN ('verified_event', 'provider', 'crm', 'payment')),
+  note TEXT,
+  period_start TEXT NOT NULL DEFAULT '',
+  period_end TEXT NOT NULL DEFAULT '',
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, observation_id)
+);
+
+-- What the calculation said about one test (F44 decision shape), written once.
+CREATE TABLE IF NOT EXISTS funnel_decisions (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  decision_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  experiment_id TEXT NOT NULL,
+  page_key TEXT NOT NULL,
+  idea TEXT NOT NULL CHECK (idea IN ('B0', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8')),
+  verdict TEXT NOT NULL CHECK (verdict IN ('wait', 'repair', 'keep_a', 'inconclusive', 'recommend_b')),
+  number_verdict_json TEXT,
+  reason TEXT,
+  cutoff TEXT,
+  decided_at TEXT,
+  evidence TEXT,
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, decision_id)
+);
+
+-- Client-scoped projection of one owner approval (the seven frozen
+-- approval_kind values). The engine's approval records stay the source of truth.
+CREATE TABLE IF NOT EXISTS funnel_approvals (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  approval_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'traffic_routing', 'paid_launch', 'report_delivery')),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'changes_requested', 'revoked', 'superseded', 'expired')),
+  request_json TEXT NOT NULL,
+  decided_by_json TEXT,
+  decided_at TEXT,
+  decided_in TEXT CHECK (decided_in IS NULL OR decided_in IN ('chat', 'command_center', 'terminal', 'app')),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, approval_id)
+);
+
+-- Named incidents/alerts (F46 alert shape): fixed alert kinds, a state, a
+-- repeat_key that stops repeats (unique within a company), and first/last seen.
+CREATE TABLE IF NOT EXISTS funnel_incidents (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  alert_kind TEXT NOT NULL CHECK (alert_kind IN ('page_error_spike', 'tracking_stopped', 'slow_page', 'ad_account_disconnected', 'integration_disconnected')),
+  page_key TEXT,
+  state TEXT NOT NULL CHECK (state IN ('open', 'acknowledged', 'recovered')),
+  repeat_key TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  line TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, incident_id)
+);
+
+-- Report delivery receipts (F49 report shape), one row per report revision and
+-- one row per delivery_key so a repeated request cannot send twice.
+CREATE TABLE IF NOT EXISTS funnel_report_receipts (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  report_id TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  run_id TEXT,
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  cutoff TEXT,
+  timezone TEXT,
+  channel TEXT NOT NULL CHECK (channel IN ('email', 'telegram', 'chat', 'command_center')),
+  recipient_ref TEXT NOT NULL,
+  delivery_key TEXT NOT NULL,
+  provider_status TEXT NOT NULL CHECK (provider_status IN ('not_sent', 'sent', 'delivered', 'failed', 'unknown')),
+  text_file TEXT NOT NULL,
+  corrects_report_id TEXT,
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, report_id, revision)
+);
+
+-- Page routing read model (Skill 86's engine stays the source of truth):
+-- destinations, their audience pages with Convert & Flow addresses and rule
+-- sections, each page's two versions, the default page and the active test.
+CREATE TABLE IF NOT EXISTS funnel_destinations (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  destination_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  run_id TEXT NOT NULL,
+  promise_id TEXT,
+  main_address TEXT NOT NULL,
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('page', 'form', 'chat', 'booking')),
+  target_ref TEXT NOT NULL,
+  link_version INTEGER NOT NULL DEFAULT 1 CHECK (link_version >= 1),
+  source_precision TEXT NOT NULL CHECK (source_precision IN ('own_answer', 'known_contact_link', 'ad_set', 'ad', 'keyword', 'campaign', 'visit', 'default', 'unknown')),
+  approved_default_kind TEXT NOT NULL CHECK (approved_default_kind IN ('page', 'form', 'chat', 'booking')),
+  approved_default_ref TEXT NOT NULL,
+  approved_default_approval_id TEXT,
+  approved_tags_json TEXT NOT NULL DEFAULT '[]',
+  default_page_key TEXT,
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, destination_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS funnel_audience_pages (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  destination_id TEXT NOT NULL,
+  destination_revision INTEGER NOT NULL CHECK (destination_revision >= 1),
+  page_key TEXT NOT NULL,
+  address TEXT,
+  rules_json TEXT NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL CHECK (state IN ('draft', 'published', 'retired')),
+  versions_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, destination_id, destination_revision, page_key)
+);
+
+CREATE TABLE IF NOT EXISTS funnel_experiments (
+  company_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  experiment_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  run_id TEXT NOT NULL,
+  destination_id TEXT NOT NULL,
+  page_key TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('none', 'planned', 'collecting', 'holding', 'closed_to_analysis', 'awaiting_outcome_maturity', 'awaiting_decision', 'switching', 'verified', 'restored', 'unresolved')),
+  baseline_version TEXT NOT NULL CHECK (baseline_version IN ('A', 'B')),
+  baseline_revision INTEGER NOT NULL CHECK (baseline_revision >= 1),
+  challenger_version TEXT NOT NULL CHECK (challenger_version IN ('A', 'B')),
+  challenger_revision INTEGER NOT NULL CHECK (challenger_revision >= 1),
+  decision_id TEXT,
+  old_route TEXT,
+  new_route TEXT,
+  recovery_status TEXT NOT NULL DEFAULT 'not_needed' CHECK (recovery_status IN ('not_needed', 'ready', 'restoring', 'restored', 'unresolved')),
+  payload_sha256 TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, experiment_id, revision)
+);
 `;
