@@ -191,6 +191,8 @@ test('D18-A4: the panel shows the look, and a blocked look with the lines still 
   const g = globalThis as unknown as Record<string, unknown>;
   g.window = dom.window;
   g.document = dom.window.document;
+  // react-dom reads it on load. Node has its own from 21 on; GitHub's Node 20 has none.
+  Object.defineProperty(g, 'navigator', { value: dom.window.navigator, configurable: true });
   g.IS_REACT_ACT_ENVIRONMENT = true;
   const realFetch = globalThis.fetch;
   // The panel reads the real route over this test's database.
