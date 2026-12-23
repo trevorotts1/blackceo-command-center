@@ -37,15 +37,14 @@ export function runIdFromCampaignId(campaignId: string | null | undefined): stri
   if (!id.startsWith('ufa-')) return null;
   const tail = id.slice('ufa-'.length);
   if (!tail) return null;
-  const sep = tail.lastIndexOf(':');
-  const runId = sep >= 0 ? tail.slice(sep + 1) : tail;
-  return runId.length > 0 ? runId : null;
+  // `ufa-<company id>:` names no run; the run id may hold colons, so only a trailing one is refused.
+  return tail.endsWith(':') ? null : tail;
 }
 
 /** Where "Open campaign" leads, straight from funnel-surfaces.ts. */
 export function funnelCardHref(campaignId: string | null | undefined): string | null {
   const runId = runIdFromCampaignId(campaignId);
-  return runId ? funnelOpenPath(runId) : null;
+  return runId ? funnelOpenPath(encodeURIComponent(runId)) : null;
 }
 
 /** The "Run from: <door>" line K01 writes in the card's description. */

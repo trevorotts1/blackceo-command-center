@@ -96,9 +96,9 @@ export function findRunForCompany(companyId: string, id: string): FunnelRun | nu
   if (!isFunnelId(id)) return null;
   const row = queryOne<{ campaign_run_id: string; location_id: string }>(
     `SELECT campaign_run_id, location_id FROM funnel_runs
-      WHERE company_id = ? AND (run_id = ? OR campaign_run_id = ?)
+      WHERE company_id = ? AND (run_id = ? OR campaign_run_id = ? OR ? = company_id || ':' || run_id)
       ORDER BY created_at ASC LIMIT 1`,
-    [companyId, id, id],
+    [companyId, id, id, id],
   );
   if (!row) return null;
   return readFunnelRun({ companyId, locationId: row.location_id }, row.campaign_run_id);
