@@ -154,6 +154,8 @@ const g = globalThis as unknown as Record<string, unknown>;
 Object.assign(g, {
   window: dom.window, self: dom.window, document, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
 });
+// react-dom reads it on load. Node has its own from 21 on; GitHub's Node 20 has none.
+Object.defineProperty(g, 'navigator', { value: dom.window.navigator, configurable: true });
 
 /** Every request the page makes, answered by the real handlers. `down` makes the read routes fail. */
 interface Wire { calls: Array<{ method: string; path: string; body: Dict | null }>; down: boolean; headers: Headers }
