@@ -338,14 +338,16 @@ test('K01-A8 every engine-owned list refuses a funnel card', async () => {
   const agent = randomUUID();
   run("INSERT INTO agents (id, name, role, is_master, workspace_id, status) VALUES (?, 'Fixture Worker', 'specialist', 0, ?, 'standby')", [agent, `${co}-marketing`]);
   // The state each legacy sweep selects: assigned backlog, returned once by QC.
-  run("UPDATE tasks SET status = 'backlog', assigned_agent_id = ?, qc_reroute_attempts = 1 WHERE id = ?", [agent, id]);
+  // Both write an event for any card they select that is marked as killed.
+  run("UPDATE tasks SET status = 'backlog', assigned_agent_id = ?, qc_reroute_attempts = 1, description = 'OWNER KILLED' WHERE id = ?", [agent, id]);
   age([id], 2);
   const before = trace([id]);
   await runBacklogRedispatchSweep();
   await runCeoDelegationSweep();
-  assert.equal(trace([id]), before, 'neither legacy sweep touches it');
+  assert.equal(trace([id]), before, 'neither legacy sweep selects it');
+  run("UPDATE tasks SET description = 'plan' WHERE id = ?", [id]);
   assert.equal((await autoDispatchTask(id, 'k01-test')).status, 'held');
-  assert.equal(card(runId, co, 'plan').status, 'backlog');
+  assert.ok(queryOne("SELECT id FROM events WHERE task_id = ? AND type = 'engine_owned_card_not_dispatched'", [id]), 'held because the engine owns it');
 });
 
 test('K01-A9 the switch stops every card write', async () => {
