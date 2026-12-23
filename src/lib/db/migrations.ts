@@ -9938,6 +9938,24 @@ export const migrations: Migration[] = [
       console.log('[Migration 194] approval kinds funnel three ready');
     },
   },
+
+  {
+    id: '195',
+    name: 'approval_requests_plan_answers',
+    up: (db) => {
+      // F53FU1: a plan_build request may carry the owner's two PLAN MODE
+      // answers (publish and re-entry). Additive nullable column; a second run
+      // is a no-op and every existing row keeps NULL.
+      console.log('[Migration 195] approval_requests.plan_answers...');
+      const cols = (db.prepare('PRAGMA table_info(approval_requests)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.includes('plan_answers')) {
+        console.log('[Migration 195] approval_requests.plan_answers already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE approval_requests ADD COLUMN plan_answers TEXT');
+      console.log('[Migration 195] approval_requests.plan_answers added');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner

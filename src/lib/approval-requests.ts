@@ -26,7 +26,10 @@ import type { TenantContext } from '@/lib/auth/tenant-context';
 import {
   PLAN_HASH_RE,
   OWNER_REQUEST_REF_PREFIX,
+  parsePlanAnswers,
+  parseStoredPlanAnswers,
   registeredClientIdentity,
+  type PlanAnswers,
 } from '@/lib/launch-approvals';
 
 /**
@@ -53,6 +56,8 @@ export const MAX_APPROVAL_REMINDERS = 3;
 const ALLOWED_FIELDS = new Set([
   'kind', 'location_id', 'action', 'object_key', 'plan_sha256', 'title', 'summary',
   'preview', 'requested_by', 'expires_at', 'valid_until', 'cap_minor', 'currency',
+  // F53FU1: the two PLAN MODE answers, accepted only for kind plan_build.
+  'plan_answers',
   // K1: the onboarding selftest walks every kind through this same door in dry
   // mode. `dry_run: true` runs every check below and returns the verdict WITHOUT
   // inserting a row, minting anything or messaging anybody.
@@ -88,6 +93,8 @@ export interface ApprovalRequest {
   title: string;
   summary: string;
   preview: ApprovalPreview;
+  /** F53FU1: the owner's two PLAN MODE answers, present only when stored. */
+  plan_answers?: PlanAnswers;
   requested_by: string;
   status: RequestStatus;
   expires_at: string;
@@ -113,16 +120,30 @@ export type ApproveChannel = 'command_center' | 'telegram' | 'chat_app';
 export const APPROVE_BY: ApproveChannel[] = ['command_center', 'telegram', 'chat_app'];
 export const shortCodeOf = (requestId: string): string => requestId.slice(0, 6);
 
+/** The two PLAN MODE answers in plain words, read only from the stored answers. */
+export function planAnswersLines(a: PlanAnswers | null | undefined): string[] {
+  if (!a) return [];
+  return [
+    'Follow-up: drafted only, not switched on.',
+    a.reentry === 'ONCE'
+      ? 'Re-entry: one person can go through it once.'
+      : 'Re-entry: one person can go through it more than once.',
+  ];
+}
+
 /**
  * E11: the reminder and the expiry notice, built from the request's own title,
  * summary and code — the same words the client already read, never new ones.
  * Pure: one string in, no IO, so the notices cannot drift from the request.
  */
-export function composeApprovalReminder(r: Pick<ApprovalRequest, 'title' | 'summary' | 'short_code'>): string {
+export function composeApprovalReminder(
+  r: Pick<ApprovalRequest, 'title' | 'summary' | 'short_code'> & { plan_answers?: PlanAnswers | null },
+): string {
   const summary = r.summary.trim();
   return [
     `Still waiting on you: ${r.title.trim()}.`,
     summary ? summary : null,
+    ...planAnswersLines(r.plan_answers),
     `Reply YES with code ${r.short_code} to approve, or reply with code ${r.short_code} and say what to change.`,
   ].filter((x): x is string => !!x).join('\n\n');
 }
@@ -134,7 +155,7 @@ export function composeApprovalExpired(r: Pick<ApprovalRequest, 'title' | 'short
 export interface Row {
   request_id: string; tenant_id: string; kind: RequestKind; location_id: string; action: string;
   object_key: string; plan_sha256: string; cap_minor: number | null; currency: string | null;
-  title: string; summary: string; preview_json: string;
+  title: string; summary: string; preview_json: string; plan_answers: string | null;
   requested_by: string; status: 'pending' | 'approved' | 'changes_requested'; expires_at: string; valid_until: string | null;
   created_at: string; decided_at: string | null; decided_by: string | null;
   decision_note: string | null; approval_id: string | null;
@@ -156,11 +177,14 @@ function parsePreview(raw: string): ApprovalPreview {
 
 export function toRequest(r: Row, now = Date.now()): ApprovalRequest {
   const expired = r.status === 'pending' && Date.parse(r.expires_at) <= now;
+  const planAnswers = parseStoredPlanAnswers(r.plan_answers);
   return {
     request_id: r.request_id, kind: r.kind, location_id: r.location_id, action: r.action,
     object_key: r.object_key, plan_sha256: r.plan_sha256, cap_minor: r.cap_minor ?? null, currency: r.currency ?? null,
     title: r.title, summary: r.summary,
-    preview: parsePreview(r.preview_json), requested_by: r.requested_by,
+    preview: parsePreview(r.preview_json),
+    ...(planAnswers ? { plan_answers: planAnswers } : {}),
+    requested_by: r.requested_by,
     status: expired ? 'expired' : r.status, expires_at: r.expires_at, valid_until: r.valid_until, created_at: r.created_at,
     decided_at: r.decided_at, decided_by: r.decided_by, decision_note: r.decision_note,
     approval_id: r.approval_id, path: approvalRequestPath(r.request_id),
@@ -275,6 +299,15 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
 
   const kind = b.kind as RequestKind;
   if (!REQUEST_KINDS.includes(kind)) return refuse(400, 'invalid_kind', REQUEST_KINDS.join(', '));
+  let planAnswers: PlanAnswers | null = null;
+  if (b.plan_answers !== undefined) {
+    if (kind !== 'plan_build') return refuse(400, 'invalid_plan_answers', 'plan_answers is accepted only for kind plan_build');
+    planAnswers = parsePlanAnswers(b.plan_answers);
+    if (!planAnswers) {
+      return refuse(400, 'invalid_plan_answers',
+        'plan_answers must be {"publish":"DRAFT","reentry":"ONCE"} or {"publish":"DRAFT","reentry":"ALLOW-MULTIPLE"}');
+    }
+  }
   const locationId = str(b.location_id, 200);
   if (!locationId) return refuse(400, 'invalid_location_id');
   const action = str(b.action, 200);
@@ -314,23 +347,24 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
     return { status: 200, payload: { dry_run: true, accepted: true, kind, would_expire_at: new Date(expires).toISOString() } };
   }
 
+  const storedPlanAnswers = planAnswers ? JSON.stringify(planAnswers) : null;
   const existing = queryAll<Row>(
     `SELECT * FROM approval_requests
        WHERE tenant_id = ? AND kind = ? AND location_id = ? AND action = ? AND object_key = ? AND plan_sha256 = ?
-         AND cap_minor IS ? AND currency IS ?
+         AND cap_minor IS ? AND currency IS ? AND plan_answers IS ?
          AND status IN ('pending','approved') AND expires_at > ?
        ORDER BY created_at DESC`,
-    [ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, new Date(now).toISOString()],
+    [ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, storedPlanAnswers, new Date(now).toISOString()],
   )[0];
   if (existing) return { status: 200, payload: { ...toRequest(existing, now), replayed: true } };
 
   const requestId = randomUUID();
   run(
     `INSERT INTO approval_requests (request_id, tenant_id, kind, location_id, action, object_key, plan_sha256,
-       cap_minor, currency, title, summary, preview_json, requested_by, status, expires_at, valid_until, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
-    [requestId, ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, title, summary,
-      JSON.stringify(preview), requestedBy, new Date(expires).toISOString(), validUntil, new Date(now).toISOString()],
+       cap_minor, currency, plan_answers, title, summary, preview_json, requested_by, status, expires_at, valid_until, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+    [requestId, ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, storedPlanAnswers,
+      title, summary, JSON.stringify(preview), requestedBy, new Date(expires).toISOString(), validUntil, new Date(now).toISOString()],
   );
   const row = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ?', [requestId])!;
   return { status: 201, payload: { ...toRequest(row, now) } };

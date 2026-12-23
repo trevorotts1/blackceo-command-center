@@ -133,7 +133,7 @@ test('F53FU1-A2: answers are part of replay identity, and migration 195 is addit
   assert.ok(mig, 'migration approval_requests_plan_answers exists');
   assert.equal(mig.id, '195');
   const db = new Database(':memory:');
-  for (const id of ['179', '181', '184', '194']) migrations.find((m) => m.id === id)!.up(db);
+  for (const id of ['177', '179', '181', '184', '194']) migrations.find((m) => m.id === id)!.up(db);
   db.prepare(`INSERT INTO approval_requests (request_id, tenant_id, kind, location_id, action, object_key, plan_sha256,
     title, summary, requested_by, expires_at, created_at)
     VALUES ('before-195', 't', 'plan_build', 'l', 'follow_up.draft', 'o', ?, 'T', 'S', 'agent', '2099-01-01', '2026-01-01')`).run(PLAN);
@@ -228,6 +228,8 @@ function approvalRecordPath(): string | null {
     path.resolve(__dirname, '..', '..', '..', 'clones', 'openclaw-onboarding', ...rel),
     path.resolve(__dirname, '..', '..', '..', '..', 'clones', 'openclaw-onboarding', ...rel),
     path.resolve(__dirname, '..', '..', '..', 'openclaw-onboarding', ...rel),
+    // The offline runner runs a copy under <build root>/offline-runs/run.X/tree.
+    path.resolve(__dirname, '..', '..', '..', '..', '..', 'ultimate-funnel-ai', 'clones', 'openclaw-onboarding', ...rel),
     path.resolve(process.cwd(), 'paired-onboarding', ...rel),
     path.resolve(process.cwd(), '..', 'openclaw-onboarding', ...rel),
   ].filter((x): x is string => Boolean(x));
