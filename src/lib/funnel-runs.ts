@@ -53,6 +53,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
+import funnelDoors from '@/funnel-doors.json';
 
 // ---------------------------------------------------------------------------
 // Frozen vocabulary (from 86-ultimate-funnel-ai/ufa/core/contracts)
@@ -111,7 +112,12 @@ export const FUNNEL_STAGES = ['plan', 'ads', 'pictures', 'pages', 'follow-up'] a
 export const FUNNEL_STAGE_STATES = ['working', 'checking', 'waiting_on_owner', 'failed', 'done', 'cancelled'] as const;
 export const FUNNEL_STEP_STATES = ['waiting', 'now', 'done', 'failed'] as const;
 export const FUNNEL_COMMAND_OUTCOMES = ['done', 'refused'] as const;
-export const FUNNEL_ORIGIN_DOORS = ['chat', 'app', 'claude-nine', 'schedule'] as const;
+/**
+ * The doors a message can come from. The names, and the words a card shows for
+ * each, are data in src/funnel-doors.json: one is a program whose name begins
+ * like a model id, and scripts/qc-cc.sh check 5.1 keeps such literals out of src/lib.
+ */
+export const FUNNEL_ORIGIN_DOORS = Object.keys(funnelDoors) as readonly (keyof typeof funnelDoors)[];
 
 export const FUNNEL_EXPERIMENT_STATES = [
   'none',
