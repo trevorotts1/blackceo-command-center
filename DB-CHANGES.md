@@ -261,3 +261,47 @@ ledger row) in one transaction.
   `tests/unit/council-migration.test.ts` — its own comment says the count
   assertion moves with every migration addition) need those two pinned numbers
   re-derived after integration; they are outside F51's owned paths.
+
+---
+
+# F117 — Command Center pairing with Funnel Studio (CC1)
+
+One additive table beside phase one's F51 tables, touching none of them. The
+read/write model is `src/lib/funnel-studio-pair.ts`; its tests are
+`tests/unit/funnel-studio-pair.test.ts`.
+
+## 1. Migration 195 `funnel_studio_pairing`
+
+**Placeholder id:** `195` is a placeholder; the integrator allocates the final
+id after the last merge of main. The body is additive (`CREATE TABLE IF NOT
+EXISTS`), so a renumber is harmless. `src/lib/db/schema.ts` and migration 195
+declare the same table column-for-column (schema.ts for fresh databases,
+migration 195 for existing ones). Running it twice is a no-op.
+
+| Column | Holds |
+| --- | --- |
+| `id` | always `1` (CHECK), so one box holds at most one pairing |
+| `box_id` | the paired box id returned by the app's `POST /api/pair` |
+| `company_id` | the company id returned by the app for that box; the only company a pass names |
+| `app_address` | the app's own normalized https address; the pass audience |
+| `box_address` | this Command Center's own https public address (from `CC_PUBLIC_URL`) |
+| `public_key` | the box's Ed25519 public half, SPKI PEM |
+| `paired_at` | the app's pairing time |
+| `created_at`, `updated_at` | row times |
+
+No column holds the private half (or any secret): the private key is written
+only to a `0600` file beside the database (or `FUNNEL_STUDIO_PRIVATE_KEY_FILE`)
+and is never returned by a route, logged or written to SQLite. No existing
+table, index or row is changed; no foreign key ties the pairing to a workspace
+or company row.
+
+## 2. Tests and pins
+
+- `tests/unit/funnel-studio-pair.test.ts` checks the app's pairing wire shape,
+  the pass signature and exact 60-second life, owner-only access, unpaired
+  "not connected", no private half in any answer, log or database row, the
+  unreachable OpenClaw gateway case, and that migration 195 is additive and
+  safe to run twice.
+- A suite that hard-codes the composed migration count or max id (see
+  `tests/unit/council-migration.test.ts`) needs its pinned number re-derived
+  after integration; that file is outside F117's owned paths.

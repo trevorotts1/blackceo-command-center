@@ -9938,6 +9938,34 @@ export const migrations: Migration[] = [
       console.log('[Migration 194] approval kinds funnel three ready');
     },
   },
+
+  // -------------------------------------------------------------------------
+  // F117 — Command Center pairing with Funnel Studio (CC1). One additive table
+  // beside phase one's F51 tables; nothing existing is changed. Holds the public
+  // key, the app's box/company ids and the two addresses — never the private
+  // half (kept in a 0600 file only this process can read). Safe to run twice.
+  // Placeholder id: the integrator allocates the final id after the last merge.
+  // -------------------------------------------------------------------------
+  {
+    id: '195',
+    name: 'funnel_studio_pairing',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS funnel_studio_pairing (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          box_id TEXT NOT NULL,
+          company_id TEXT NOT NULL,
+          app_address TEXT NOT NULL,
+          box_address TEXT NOT NULL,
+          public_key TEXT NOT NULL,
+          paired_at TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+      `);
+      console.log('[Migration 195] Funnel Studio pairing table ready');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
