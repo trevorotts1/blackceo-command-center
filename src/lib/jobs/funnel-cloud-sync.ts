@@ -6,7 +6,10 @@
  * signed `read_events` door call (F97, contract `interface-call`). Each event
  * goes to F52's `storeFunnelEvent`, the one function the events route uses, so
  * the campaign record, the Activity list and K01's cards update exactly as for
- * a box-run campaign. The new point is stored only after the event is stored.
+ * a box-run campaign. An app approval event (`event_type` `approval`) also
+ * mirrors its approval record into Command Center's approvals inbox and
+ * waiting-on-you list (F121). The new point is stored only after the event is
+ * stored and mirrored.
  *
  * One event for another company is refused and logged, and the point stops
  * before it so it is never passed over silently. A kill switch
@@ -18,6 +21,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { queryOne, run } from '@/lib/db';
+import { tenantRegistration } from '@/lib/auth/tenant-context';
+import { mirrorAppApproval } from '@/lib/funnel-approval-mirror';
 import { storeFunnelEvent } from '@/lib/funnel-events';
 import { FUNNEL_ORIGIN_DOORS, registerFunnelRun } from '@/lib/funnel-runs';
 import {
@@ -25,6 +30,7 @@ import {
   FunnelStudioError,
   loadFunnelStudioPairing,
   signFunnelStudioPayload,
+  type FunnelStudioPairing,
 } from '@/lib/funnel-studio-pair';
 
 export const FUNNEL_CLOUD_SYNC_KILL_SWITCH = 'DISABLE_FUNNEL_CLOUD_SYNC';
@@ -87,6 +93,28 @@ const TEMPERATURES = ['cold', 'warm', 'hot'] as const;
 
 function isoSeconds(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+const APPROVAL_EVENT_PREFIX = 'approval';
+
+/** The frozen approval record an app approval event carries, or null for any other event. */
+function approvalRecordFromEvent(raw: Dict): unknown | null {
+  const type = text(raw.event_type);
+  if (type !== APPROVAL_EVENT_PREFIX && !type.startsWith(`${APPROVAL_EVENT_PREFIX}_`)) return null;
+  const body = isObj(raw.body) ? raw.body : null;
+  if (body && isObj(body.approval)) return body.approval;
+  if (body && isObj(body.record)) return body.record;
+  if (isObj(raw.approval)) return raw.approval;
+  return body ?? raw;
+}
+
+/** The tenant this box serves; undefined lets the mirror resolve the one box tenant. */
+function pairingTenantId(pairing: FunnelStudioPairing): string | undefined {
+  try {
+    return tenantRegistration(new URL(pairing.box_address).hostname.toLowerCase()).tenantId;
+  } catch {
+    return undefined;
+  }
 }
 
 export function funnelCloudSyncDisabled(): boolean {
@@ -472,6 +500,23 @@ export async function syncFunnelCloudEvents(input: FunnelCloudSyncInput = {}): P
         result.ok = false;
         result.status = 'refused';
         result.refusal = recordRefusal(companyId, raw, registered.reason, registered.detail, nowMs);
+        return result;
+      }
+    }
+
+    const approvalRecord = approvalRecordFromEvent(raw);
+    if (approvalRecord !== null) {
+      const mirrored = mirrorAppApproval(approvalRecord, { tenantId: pairingTenantId(pairing), nowMs });
+      if (mirrored.status !== 200 && mirrored.status !== 201) {
+        result.ok = false;
+        result.status = 'refused';
+        result.refusal = recordRefusal(
+          companyId,
+          raw,
+          text(mirrored.payload.error) || 'approval_refused',
+          text(mirrored.payload.detail) || text(mirrored.payload.message) || 'approval could not be mirrored',
+          nowMs,
+        );
         return result;
       }
     }
