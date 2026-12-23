@@ -94,9 +94,10 @@ for (const [shape, [before, after]] of Object.entries(shapes)) {
   });
 }
 
-test('two live heads for one registered agent: the first in the table stays, as before', () => {
+test('two live heads for one registered agent: the one heading the agent\'s own department stays and heads both', () => {
   const db = board([['head-agent-marketing', 'marketing', 'dept-marketing-growth', 1]]);
   run("UPDATE workspaces SET head_agent_id = 'head-agent-marketing' WHERE id = 'marketing'");
   reconcileAgentRoster(db, REGISTRY);
-  assert.deepEqual(queryAll("SELECT id FROM agents WHERE is_active = 1 AND openclaw_agent_id = 'dept-marketing-growth'"), [{ id: 'head-agent-marketing' }]);
+  assert.deepEqual(queryAll("SELECT id FROM agents WHERE is_active = 1 AND openclaw_agent_id = 'dept-marketing-growth'"), [{ id: HEAD }]);
+  assert.deepEqual(queryAll("SELECT DISTINCT head_agent_id FROM workspaces WHERE id IN ('marketing', 'dept-marketing-growth')"), [{ head_agent_id: HEAD }]);
 });
