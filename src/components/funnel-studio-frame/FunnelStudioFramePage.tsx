@@ -20,6 +20,8 @@ import {
 
 const UNREACHABLE = 'Funnel Studio cannot be reached right now';
 const CAMPAIGN_VIEW_PATH = '/funnel-runs';
+const campaignViewHref = (campaign: string | null) =>
+  campaign ? `${CAMPAIGN_VIEW_PATH}/${encodeURIComponent(campaign)}` : CAMPAIGN_VIEW_PATH;
 
 interface Ready {
   appAddress: string;
@@ -72,6 +74,7 @@ export default function FunnelStudioFramePage() {
   const logoUrl = useLogoUrl();
   const [stage, setStage] = useState<Stage>({ state: 'loading' });
   const [phone, setPhone] = useState(false);
+  const [campaign, setCampaign] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const sending = useRef<Promise<void> | null>(null);
@@ -90,7 +93,8 @@ export default function FunnelStudioFramePage() {
 
   useEffect(() => {
     let cancelled = false;
-    const campaign = safeCampaignId(new URLSearchParams(window.location.search).get('campaign'));
+    const wanted = safeCampaignId(new URLSearchParams(window.location.search).get('campaign'));
+    setCampaign(wanted);
     (async () => {
       try {
         const pairResponse = await fetch('/api/funnel-studio/pair', {
@@ -108,7 +112,7 @@ export default function FunnelStudioFramePage() {
 
         const appAddress = appBaseUrl(pairing.app_address);
         const appOrigin = appAddress ? appOriginOf(appAddress) : null;
-        const embedUrl = appAddress ? appEmbedUrl(appAddress, campaign) : null;
+        const embedUrl = appAddress ? appEmbedUrl(appAddress, wanted) : null;
         const sessionUrl = appAddress ? appSessionUrl(appAddress) : null;
         const ownUrl = appAddress ? appOwnUrl(appAddress) : null;
         if (!appAddress || !appOrigin || !embedUrl || !sessionUrl || !ownUrl) throw new Error('address');
@@ -167,11 +171,24 @@ export default function FunnelStudioFramePage() {
   }, [ready, phone, sendFreshPass]);
 
   useEffect(() => {
-    if (!ready || !phone || submitted.current) return;
+    if (!ready || !phone) return undefined;
+    if (!ready.pass) {
+      let cancelled = false;
+      void passForOwner().then((pass) => {
+        if (cancelled) return;
+        if (!pass) setStage({ state: 'unreachable' });
+        else setStage({ state: 'ready', ready: { ...ready, pass } });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (submitted.current) return undefined;
     const form = formRef.current;
-    if (!form) return;
+    if (!form) return undefined;
     submitted.current = true;
     form.submit();
+    return undefined;
   }, [ready, phone]);
 
   return (
@@ -212,10 +229,10 @@ export default function FunnelStudioFramePage() {
       {stage.state === 'unreachable' ? (
         <main className="mx-auto flex w-full max-w-xl flex-1 flex-col items-start gap-4 p-6">
           <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-base text-amber-900">
-            {UNREACHABLE}.
+            {UNREACHABLE}
           </p>
           <a
-            href={CAMPAIGN_VIEW_PATH}
+            href={campaignViewHref(campaign)}
             className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-800 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
           >
             Open the campaign view
