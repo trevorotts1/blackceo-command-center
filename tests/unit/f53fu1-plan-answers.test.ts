@@ -29,7 +29,9 @@ import { getLaunchApproval } from '../../src/lib/launch-approvals';
 import { ApprovalCard } from '../../src/components/approvals/ApprovalCard';
 import { listAttention } from '../../src/lib/attention';
 import { checkPlainMessage } from '../../src/lib/plain-message';
-import { fanOutOpenItems, loadOpenFanoutItems, sweepApprovalNotices } from '../../src/lib/jobs/trust-engine';
+import {
+  fanOutOpenItems, fixedPlainFanoutMessage, loadOpenFanoutItems, sweepApprovalNotices,
+} from '../../src/lib/jobs/trust-engine';
 import type { TenantContext } from '../../src/lib/auth/tenant-context';
 
 const HOST = 'cc.f53fu1.test';
@@ -251,6 +253,25 @@ test('F53FU1-A3 D1: the fan-out message carries both answers, and a no-answers r
   const plainMsg = messageFor(stub.sent, plainReq.request_id);
   assert.ok(!plainMsg.includes(FOLLOW_UP_LINE), plainMsg);
   assert.ok(!plainMsg.includes('Re-entry:'), plainMsg);
+});
+
+test('F53FU1-A3 D1: a summary that fails the plain check still leaves both answers in the fan-out message', () => {
+  // The ordinary shapes of an agent's summary: one long sentence, and no full stop.
+  for (const summary of [
+    'This plan drafts a welcome follow-up of five emails and two texts for every new lead from the spring page.',
+    'Draft the follow-up for the owner to read first',
+  ]) {
+    const allowReq = payloadOf(create({ plan_answers: ALLOW, summary }));
+    const plainReq = payloadOf(create({ summary }));
+    const stub = stubSender();
+    fanOutOpenItems(loadOpenFanoutItems(), { send: stub.send });
+
+    const allowMsg = messageFor(stub.sent, allowReq.request_id);
+    assert.ok(allowMsg.includes(FOLLOW_UP_LINE), allowMsg);
+    assert.ok(allowMsg.includes(ALLOW_LINE), allowMsg);
+    assert.deepEqual(checkPlainMessage(allowMsg).problems, []);
+    assert.equal(messageFor(stub.sent, plainReq.request_id), fixedPlainFanoutMessage(plainReq.request_id.slice(0, 6)));
+  }
 });
 
 test('F53FU1-A3 D2: the approvals waiting list shows both answers, and none when not stored', () => {
