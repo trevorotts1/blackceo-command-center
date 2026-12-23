@@ -36,6 +36,7 @@
 import { queryOne, run, transaction, timeNow } from '@/lib/db';
 import { ACTIVE_EXECUTION_STATES_SQL } from '@/lib/execution-schema';
 import { isOwnerKilled } from '@/lib/owner-killed';
+import { activeCardSql } from '@/lib/agents/active-card';
 import type { Agent, Task } from '@/lib/types';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -297,7 +298,7 @@ export function commitAutoRouteDecision(snapshot: AutoRouteSnapshot, commit: Aut
     const worker = queryOne<{ id: string; status: string; is_master: number | boolean; workspace_id: string; company_id: string | null }>(
       `SELECT a.id, a.status, a.is_master, a.workspace_id, w.company_id FROM agents a
          LEFT JOIN workspaces w ON w.id = a.workspace_id
-        WHERE a.id = ? AND a.workspace_id = ? AND w.archived_at IS NULL`,
+        WHERE a.id = ? AND a.workspace_id = ? AND w.archived_at IS NULL AND ${activeCardSql('a')}`,
       [commit.agentId, commit.workspaceId]);
     if (!worker || worker.status === 'offline') return false;
     if (snapshot.companyId && worker.company_id !== snapshot.companyId) return false;

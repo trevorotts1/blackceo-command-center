@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
+import { activeCardSql } from '@/lib/agents/active-card';
 
 export class TaskAgentAccessError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -39,4 +40,13 @@ export function assertAgentCompany(db: Database.Database, agentId: string | null
     JOIN workspaces w ON w.id = a.workspace_id
     WHERE a.id = ? AND w.company_id = ?`).get(agentId, companyId);
   if (!owned) throw new TaskAgentAccessError('Agent is unavailable in this task company.');
+}
+
+/** A NEW assignment also needs a live card: the next heal pass clears work put on an inactive one. */
+export function assertAssignableAgent(db: Database.Database, agentId: string | null | undefined, companyId: string): void {
+  assertAgentCompany(db, agentId, companyId);
+  if (agentId == null) return;
+  if (!db.prepare(`SELECT 1 FROM agents a WHERE a.id = ? AND ${activeCardSql('a', db)}`).get(agentId)) {
+    throw new TaskAgentAccessError('Agent is no longer active. Choose an active agent.');
+  }
 }
