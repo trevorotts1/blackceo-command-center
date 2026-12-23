@@ -389,7 +389,7 @@ test('F119-A2 the same events pulled twice make and move nothing twice', async (
     assert.equal(first.ok, true);
     assert.equal(first.stored, events.length);
     assert.equal(first.replayed, 0);
-    assert.equal(first.moved, 2);
+    assert.equal(first.moved, 3);
     const before = runTrace(co);
     const cardsBefore = listFunnelCards(runId, co).map((card) => [card.id, card.status]);
 
