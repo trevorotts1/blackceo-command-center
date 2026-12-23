@@ -21,6 +21,7 @@
  *
  * npx vitest run --config vitest.component.config.ts
  */
+import './_isolated-db';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, cleanup, waitFor, within, fireEvent, act } from '@testing-library/react';
 

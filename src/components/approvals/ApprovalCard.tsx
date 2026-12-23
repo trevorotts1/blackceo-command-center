@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { formatCap, type ApprovalRequest } from '@/lib/approval-requests';
+import { formatCap, planAnswersLines, type ApprovalRequest } from '@/lib/approval-requests';
 import { ApprovalPreview } from './ApprovalPreview';
 import { DecisionButtons } from './DecisionButtons';
 
@@ -26,6 +26,11 @@ export function ApprovalCard({ item, detail }: { item: ApprovalRequest; detail?:
         </p>
       ) : null}
       <p className="mt-2 text-gray-700 whitespace-pre-wrap">{item.summary}</p>
+      {item.plan_answers ? (
+        <div className="mt-3 rounded-lg bg-sky-50 border border-sky-200 p-3 text-base text-sky-900" data-testid="approval-plan-answers">
+          {planAnswersLines(item.plan_answers).map((line) => <p key={line}>{line}</p>)}
+        </div>
+      ) : null}
       <ApprovalPreview preview={item.preview} />
       {item.status === 'pending' ? <DecisionButtons requestId={item.request_id} /> : null}
       {item.status === 'changes_requested' && item.decision_note ? (

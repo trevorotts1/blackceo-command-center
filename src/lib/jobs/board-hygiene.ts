@@ -365,7 +365,8 @@ async function processBlockedLane(result: BoardHygieneResult): Promise<void> {
       `SELECT id, title, description, block_reason, block_needs, block_audience,
               ask, last_progress_at, updated_at, department
          FROM tasks
-        WHERE status = 'blocked' AND archived_at IS NULL`,
+        WHERE status = 'blocked' AND archived_at IS NULL
+          AND (source IS NULL OR source <> 'funnel-campaign')`,
       [],
     );
   } catch (err) {
@@ -679,7 +680,8 @@ function processStaleBacklogLane(result: BoardHygieneResult): void {
   try {
     rows = queryAll<StaleTaskRow>(
       `SELECT ${selectCols} FROM tasks
-        WHERE status IN ('backlog', 'inbox') AND archived_at IS NULL`,
+        WHERE status IN ('backlog', 'inbox') AND archived_at IS NULL
+          AND (source IS NULL OR source <> 'funnel-campaign')`,
       [],
     );
   } catch (err) {
@@ -796,7 +798,8 @@ function processTriadStallLane(result: BoardHygieneResult): void {
   try {
     rows = queryAll<TriadStallTaskRow>(
       `SELECT id, title, created_at, description, sop_id, persona_id FROM tasks
-        WHERE status = 'backlog' AND archived_at IS NULL`,
+        WHERE status = 'backlog' AND archived_at IS NULL
+          AND (source IS NULL OR source <> 'funnel-campaign')`,
       [],
     );
   } catch (err) {
@@ -914,7 +917,7 @@ async function processEngineOwnedLane(result: BoardHygieneResult): Promise<void>
          FROM tasks t
         WHERE t.status IN ('inbox', 'backlog', 'planning', 'pending_dispatch', 'assigned')
           AND t.archived_at IS NULL
-          AND t.source IS NOT NULL
+          AND t.source IS NOT NULL AND t.source <> 'funnel-campaign'
           AND NOT EXISTS (SELECT 1 FROM task_executions x
                            WHERE x.task_id = t.id
                              AND x.state IN ('reserved', 'sending', 'accepted', 'running', 'unknown'))`,

@@ -52,6 +52,7 @@ export const ROUTE_FIXTURES = {
   '/campaigns/[id]': { table: 'campaigns', column: 'id' },
   '/ceo-board/[dept]': { static: 'marketing' },
   '/ceo-board/[dept]/focus': { static: 'marketing' },
+  '/funnel-runs/[id]': { table: 'funnel_runs', column: 'run_id' },
   // Nudge-link redirect: the page redirects to /interview regardless of the
   // slug's real validity, so any placeholder is a legitimate fixture.
   '/onboarding/resume/[slug]': { static: 'resume-check' },

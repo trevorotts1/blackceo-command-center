@@ -1567,7 +1567,9 @@ export async function transition(
   // W5.1/W5.4 — DONE owner notification: the single lifecycle funnel so every
   // path that eventually calls transition(…,'done') reports the full 5 fields.
   // Best-effort; gateway-routed; never throws; never blocks the return value.
-  if (to === 'done') {
+  // K01: funnel campaign cards are owned by funnel-board and are never announced
+  // to the owner from here; their progress is read in the campaign view.
+  if (to === 'done' && task.source !== 'funnel-campaign') {
     try { notifyOwnerDone(taskId); } catch { /* non-fatal */ }
   }
 
