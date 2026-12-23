@@ -38,7 +38,7 @@ const CONTRACT = JSON.parse(CONTRACT_RAW.toString('utf8')) as {
   kinds: string[];
 };
 /** sha256 of the contract file as committed; re-pin in the same commit as both copies. */
-const CONTRACT_SHA256 = '082977f7c9e418e25f29358a8f05a81db2c84a3740d11509aafd9fb40f01e169';
+const CONTRACT_SHA256 = '3b21d123fbfcb9af19991ad2ee8540125137d84aaadce7694bc3809b5dc45c45';
 
 const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-f3-state-'));
 const agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-f3-agents-'));
