@@ -570,6 +570,17 @@ test('a missing or mismatched private key refuses the pass instead of signing', 
   assert.equal(mismatched.json?.signature, undefined);
 });
 
+test('S2: a path-carrying app address keeps its path for pairing and the pass audience', async () => {
+  process.env.FUNNEL_STUDIO_APP_URL = 'https://app.example.test/base/';
+  const paired = await pairAsOwner();
+  assert.equal(paired.res.status, 201);
+  assert.deepEqual(paired.calls.map((call) => call.url), ['https://app.example.test/base/api/pair']);
+  const ownerCookie = await cookieFor(OWNER);
+  const pass = await callPass({ cookie: ownerCookie });
+  assert.equal(pass.res.status, 200);
+  assert.equal(pass.json?.audience, 'https://app.example.test/base');
+});
+
 test('migration 196 is additive, idempotent, single-row and holds no private key column', () => {
   assert.match(schema, /CREATE TABLE IF NOT EXISTS funnel_studio_pairing/);
   const migration = migrations.find((candidate) => candidate.name === 'funnel_studio_pairing');

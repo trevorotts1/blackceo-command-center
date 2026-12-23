@@ -259,7 +259,7 @@ export async function pairFunnelStudio(input: PairFunnelStudioInput): Promise<Fu
 
   const keys = newEd25519KeyPair();
   const nowMs = input.nowMs ?? Date.now();
-  const pairUrl = new URL('/api/pair', appAddress).toString();
+  const pairUrl = `${appAddress}/api/pair`;
 
   let response: Response;
   try {
