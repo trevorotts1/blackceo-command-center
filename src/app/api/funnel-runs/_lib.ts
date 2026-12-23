@@ -14,6 +14,7 @@
  */
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { dictOf, latestEvent } from '@/components/funnel-runs/records';
 import { queryAll, queryOne, run } from '@/lib/db';
 import { resolveTenantContext, TenantAccessError, type TenantContext } from '@/lib/auth/tenant-context';
 import { registeredClientIdentity } from '@/lib/launch-approvals';
@@ -360,14 +361,11 @@ export interface RunViewBody {
 export function buildRunView(scope: FunnelScope, run: FunnelRun, after: string | null): RunViewBody {
   const all = listFunnelEvents(scope, run.run_id);
   const events = after ? listFunnelEvents(scope, run.run_id, { after }) : all;
-  let mode: RunViewBody['mode'] = isWorkingMode(run.working_mode) ? run.working_mode : null;
-  for (const event of all) {
-    if (event.event_type !== 'mode') continue;
-    const body = event.body;
-    if (isFunnelObject(body) && isWorkingMode(body.working_mode)) mode = body.working_mode;
-  }
+  // The latest by event time; events are stored as they arrive, so the last one stored can be an older one.
+  const told = latestEvent(all.filter((e) => isWorkingMode(dictOf(e.body).working_mode)), 'mode');
+  const mode = told ? dictOf(told.body).working_mode : run.working_mode;
   return {
-    mode,
+    mode: isWorkingMode(mode) ? mode : null,
     pending_actions: pendingCommandsFor(scope.companyId, scope.locationId, run.run_id),
     app: FUNNEL_APP_TURNED_ON,
     open_path: funnelOpenPath(run.run_id),
