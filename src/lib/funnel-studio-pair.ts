@@ -168,7 +168,7 @@ function newEd25519KeyPair(): { publicKeyPem: string; privateKeyPem: string } {
 
 function loadPrivateKey(): KeyObject {
   const file = funnelStudioPrivateKeyPath();
-  let stat: fs.Stats;
+  let stat: ReturnType<typeof fs.statSync>;
   try {
     stat = fs.statSync(file);
   } catch {
@@ -280,7 +280,7 @@ export async function pairFunnelStudio(input: PairFunnelStudioInput): Promise<Fu
   } catch {
     parsed = null;
   }
-  const body =
+  const body: Record<string, unknown> =
     parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 
   if (response.status !== 201 || body.ok !== true) {
@@ -292,7 +292,8 @@ export async function pairFunnelStudio(input: PairFunnelStudioInput): Promise<Fu
   }
 
   const boxRaw = body.box;
-  const box = boxRaw && typeof boxRaw === 'object' && !Array.isArray(boxRaw) ? (boxRaw as Record<string, unknown>) : {};
+  const box: Record<string, unknown> =
+    boxRaw && typeof boxRaw === 'object' && !Array.isArray(boxRaw) ? (boxRaw as Record<string, unknown>) : {};
   const boxId = typeof box.box_id === 'string' ? box.box_id : '';
   const companyId = typeof box.company_id === 'string' ? box.company_id : '';
   if (!ID_PATTERN.test(boxId) || !ID_PATTERN.test(companyId)) {
