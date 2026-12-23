@@ -28,6 +28,7 @@ import {
   type FunnelStudioPairing,
 } from '../../src/lib/funnel-studio-pair';
 import {
+  APP_NOT_CONNECTED_NOTE,
   APP_UNREACHABLE_NOTE,
   MIRROR_LINK_LABEL,
   appApprovalSummary,
@@ -476,6 +477,35 @@ test('F121-A2: a decision made here reaches the app once; unreachable keeps the 
     + JSON.stringify(getDb().prepare('SELECT * FROM funnel_approvals').all());
   assert.equal(stored.includes(String(pass1.signature)), false);
   assert.equal(stored.includes(String(pass2.signature)), false);
+});
+
+test('F121-A2 edge: a missing key or an unpaired box keeps the row open and says so', async () => {
+  assert.equal(mirrorAppApproval(approvalFixture({ approval_id: 'approval_no_key' })).status, 201);
+  const headers = headersFor({ cookie: await cookieFor(OWNER) });
+  const none = mockFetch(() => {
+    throw new Error('no send without a fresh pass');
+  });
+  try {
+    fs.rmSync(funnelStudioPrivateKeyPath(), { force: true });
+    const missingKey = await decideMirroredApprovalFromHeaders(headers, 'approval_no_key', 'approve');
+    assert.equal(missingKey.status, 503);
+    assert.equal(missingKey.payload.error, 'key_unavailable');
+    assert.equal(missingKey.payload.rowOpen, true);
+    let row = loadApprovalRequest(TENANT, 'approval_no_key')!;
+    assert.equal(row.status, 'pending');
+    assert.match(row.decision_note ?? '', /key is not available/i);
+
+    getDb().prepare('DELETE FROM funnel_studio_pairing').run();
+    const unpaired = await decideMirroredApprovalFromHeaders(headers, 'approval_no_key', 'approve');
+    assert.equal(unpaired.status, 409);
+    assert.equal(unpaired.payload.error, 'not_connected');
+    row = loadApprovalRequest(TENANT, 'approval_no_key')!;
+    assert.equal(row.status, 'pending');
+    assert.equal(row.decision_note, APP_NOT_CONNECTED_NOTE);
+    assert.equal(none.calls.length, 0);
+  } finally {
+    none.restore();
+  }
 });
 
 // ---------------------------------------------------------------------------

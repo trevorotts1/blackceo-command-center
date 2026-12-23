@@ -649,6 +649,7 @@ export async function decideMirroredApproval(
   decision: unknown,
   options: MirrorOptions = {},
 ): Promise<MirrorResult> {
+  if (!ctx || typeof ctx !== 'object') return refuse(403, 'owner_required', 'Only the signed-in registered owner can decide.');
   const identity = registeredFunnelStudioOwner(ctx);
   if (!identity) return refuse(403, 'owner_required', 'Only the signed-in registered owner can decide.');
   if (!isId(requestId)) return refuse(400, 'invalid_request_id', 'request_id must be an opaque id');
