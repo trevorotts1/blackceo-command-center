@@ -227,14 +227,10 @@ function gateFields(r: Row): Record<string, unknown> {
     verification_class: VERIFICATION_CLASS_OWNER,
     request_id: requestId,
   };
-  // Only the owner's own page decision on a plan_build request carrying the two
-  // answers gets the list scope, read from the request row. Chat-relayed records
-  // (including their words) keep their stored scope exactly as before.
-  if (
-    r.kind === 'plan_build' &&
-    r.source_message_ref === `${OWNER_REQUEST_REF_PREFIX}${requestId}` &&
-    req?.kind === 'plan_build'
-  ) {
+  // A plan_build decision record on a request carrying the two answers — page or
+  // chat decision ref — gets the list scope, read from the request row only.
+  // Relayed words cannot become it: the answers come only from the stored row.
+  if (r.kind === 'plan_build' && req?.kind === 'plan_build') {
     const answers = parseStoredPlanAnswers(req.plan_answers);
     if (answers) out.scope = planAnswersScope(answers);
   }

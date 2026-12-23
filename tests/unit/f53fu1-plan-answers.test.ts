@@ -27,6 +27,9 @@ import {
 } from '../../src/lib/approval-requests';
 import { getLaunchApproval } from '../../src/lib/launch-approvals';
 import { ApprovalCard } from '../../src/components/approvals/ApprovalCard';
+import { listAttention } from '../../src/lib/attention';
+import { checkPlainMessage } from '../../src/lib/plain-message';
+import { fanOutOpenItems, loadOpenFanoutItems, sweepApprovalNotices } from '../../src/lib/jobs/trust-engine';
 import type { TenantContext } from '../../src/lib/auth/tenant-context';
 
 const HOST = 'cc.f53fu1.test';
@@ -36,6 +39,10 @@ const LOCATION = 'loc_F53FU1';
 const PLAN = 'f53fa11b'.padEnd(64, 'c');
 const ONCE = { publish: 'DRAFT', reentry: 'ONCE' } as const;
 const ALLOW = { publish: 'DRAFT', reentry: 'ALLOW-MULTIPLE' } as const;
+const FOLLOW_UP_LINE = 'Follow-up: drafted only, not switched on.';
+const ONCE_LINE = 'Re-entry: one person can go through it once.';
+const ALLOW_LINE = 'Re-entry: one person can go through it more than once.';
+const OWNER_CHAT = '555000111';
 
 const AGENT: TenantContext = {
   tenantId: TENANT, companyId: 'default', clientId: null, kind: 'self',
@@ -66,6 +73,7 @@ test.before(() => {
   process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({
     [HOST]: { tenantId: TENANT, companyId: 'default', kind: 'self', installationId: 'install-f53fu1', subjects: [OWNER] },
   });
+  process.env.OPENCLAW_OWNER_CHAT_ID = OWNER_CHAT;
   getDb();
 });
 
@@ -175,6 +183,96 @@ test('F53FU1-A3: the owner reads the two answers in plain words on the card and 
   assert.doesNotMatch(composeApprovalReminder(plain), /drafted only, not switched on/i);
 });
 
+function stubSender(): { sent: string[]; send: (t: { address: string }, m: string) => boolean } {
+  const sent: string[] = [];
+  return { sent, send: (_t, m) => { sent.push(m); return true; } };
+}
+
+function backdate(id: string, hours: number): void {
+  const at = new Date(Date.now() - hours * 3600 * 1000).toISOString();
+  getDb().prepare('UPDATE approval_requests SET created_at = ? WHERE request_id = ?').run(at, id);
+}
+
+function messageFor(sent: string[], requestId: string): string {
+  const code = requestId.slice(0, 6);
+  const hit = sent.find((m) => m.includes(code));
+  assert.ok(hit, `no sent message names code ${code}`);
+  return hit;
+}
+
+test('F53FU1-A3 D1: the chat reminder carries both answers, and the no-answers reminder is unchanged', () => {
+  const onceReq = payloadOf(create({ plan_answers: ONCE, title: 'Follow-up reminder ONCE', summary: 'Draft the follow-up for the owner.' }));
+  const allowReq = payloadOf(create({ plan_answers: ALLOW, title: 'Follow-up reminder ALLOW', summary: 'Draft the follow-up for the owner.' }));
+  const plainReq = payloadOf(create({ title: 'Follow-up reminder plain', summary: 'Draft the follow-up for the owner.' }));
+  for (const r of [onceReq, allowReq, plainReq]) backdate(r.request_id, 25);
+
+  const stub = stubSender();
+  const result = sweepApprovalNotices({ now: new Date(), send: stub.send });
+  assert.equal(result.reminded, 3, JSON.stringify(result));
+  assert.equal(stub.sent.length, 3);
+
+  const onceMsg = messageFor(stub.sent, onceReq.request_id);
+  assert.ok(onceMsg.includes(FOLLOW_UP_LINE), onceMsg);
+  assert.ok(onceMsg.includes(ONCE_LINE), onceMsg);
+
+  const allowMsg = messageFor(stub.sent, allowReq.request_id);
+  assert.ok(allowMsg.includes(FOLLOW_UP_LINE), allowMsg);
+  assert.ok(allowMsg.includes(ALLOW_LINE), allowMsg);
+
+  const plainMsg = messageFor(stub.sent, plainReq.request_id);
+  assert.ok(!plainMsg.includes('Follow-up:'), plainMsg);
+  assert.ok(!plainMsg.includes('Re-entry:'), plainMsg);
+  assert.equal(plainMsg, composeApprovalReminder(loadApprovalRequest(TENANT, plainReq.request_id)!));
+});
+
+test('F53FU1-A3 D1: the fan-out message carries both answers, and a no-answers request keeps its text', () => {
+  const onceReq = payloadOf(create({ plan_answers: ONCE, title: 'Fan-out ONCE', summary: 'Follow-up fan-out for the owner.' }));
+  const allowReq = payloadOf(create({ plan_answers: ALLOW, title: 'Fan-out ALLOW', summary: 'Follow-up fan-out for the owner.' }));
+  const plainReq = payloadOf(create({ title: 'Fan-out plain', summary: 'Follow-up fan-out for the owner.' }));
+
+  const items = loadOpenFanoutItems();
+  const itemOf = (id: string) => items.find((i) => i.item_id === id);
+  assert.ok(itemOf(onceReq.request_id), 'the answered request is a fan-out item');
+  assert.ok(itemOf(onceReq.request_id)!.what_happened.includes(FOLLOW_UP_LINE), itemOf(onceReq.request_id)!.what_happened);
+  assert.ok(itemOf(onceReq.request_id)!.what_happened.includes(ONCE_LINE), itemOf(onceReq.request_id)!.what_happened);
+  assert.ok(itemOf(allowReq.request_id)!.what_happened.includes(FOLLOW_UP_LINE));
+  assert.ok(itemOf(allowReq.request_id)!.what_happened.includes(ALLOW_LINE));
+  assert.equal(itemOf(plainReq.request_id)!.what_happened, 'Follow-up fan-out for the owner.');
+
+  const stub = stubSender();
+  const out = fanOutOpenItems(items, { send: stub.send });
+  assert.ok(out.sent >= 3, JSON.stringify(out));
+  const onceMsg = messageFor(stub.sent, onceReq.request_id);
+  assert.ok(onceMsg.includes(FOLLOW_UP_LINE), onceMsg);
+  assert.ok(onceMsg.includes(ONCE_LINE), onceMsg);
+  const allowMsg = messageFor(stub.sent, allowReq.request_id);
+  assert.ok(allowMsg.includes(FOLLOW_UP_LINE), allowMsg);
+  assert.ok(allowMsg.includes(ALLOW_LINE), allowMsg);
+  const plainMsg = messageFor(stub.sent, plainReq.request_id);
+  assert.ok(!plainMsg.includes(FOLLOW_UP_LINE), plainMsg);
+  assert.ok(!plainMsg.includes('Re-entry:'), plainMsg);
+});
+
+test('F53FU1-A3 D2: the approvals waiting list shows both answers, and none when not stored', () => {
+  const onceReq = payloadOf(create({ plan_answers: ONCE, title: 'Waiting list ONCE', summary: 'Draft the follow-up.' }));
+  const plainReq = payloadOf(create({ title: 'Waiting list plain', summary: 'Draft the follow-up.' }));
+  const list = listAttention({ tenantId: TENANT, companyId: 'default', sharedHost: false });
+  const rowOf = (id: string) => list.items.find((i) => i.key === `approval:${id}`);
+
+  const onceRow = rowOf(onceReq.request_id);
+  assert.ok(onceRow, 'the waiting approval is on the list');
+  assert.ok(onceRow.text.includes(FOLLOW_UP_LINE), onceRow.text);
+  assert.ok(onceRow.text.includes(ONCE_LINE), onceRow.text);
+  assert.equal(onceRow.plain_ok, true, onceRow.plain_problems.join('; '));
+  assert.deepEqual(checkPlainMessage(onceRow.text).problems, []);
+
+  const plainRow = rowOf(plainReq.request_id);
+  assert.ok(plainRow, 'the plain waiting approval is on the list');
+  assert.ok(!plainRow.text.includes('Follow-up:'), plainRow.text);
+  assert.ok(!plainRow.text.includes('Re-entry:'), plainRow.text);
+  assert.equal(plainRow.plain_ok, true, plainRow.plain_problems.join('; '));
+});
+
 function gatePayload(approvalId: string): Record<string, any> {
   const r = getLaunchApproval(TENANT, approvalId);
   assert.equal(r.status, 200, JSON.stringify(r.payload));
@@ -219,6 +317,34 @@ test('F53FU1-A4: the gate answers the stored answers as the scope list, and rela
   assert.equal(typeof relayRec.scope, 'string');
   assert.equal(relayRec.scope, relayScope);
   assert.equal(JSON.parse(relayRec.scope).verbatim_text, relayScopeText);
+});
+
+test('F53FU1-A4 D3: a chat-ref decision record on a request with stored answers gets the two-entry list scope', () => {
+  for (const [answers, wanted] of [
+    [ONCE, ['publish:DRAFT', 'reentry:ONCE']],
+    [ALLOW, ['publish:DRAFT', 'reentry:ALLOW-MULTIPLE']],
+  ] as const) {
+    const req = payloadOf(create({ plan_answers: answers }));
+    const approvalId = crypto.randomUUID();
+    const chatScope = JSON.stringify({
+      location_id: LOCATION, action: 'follow_up.draft', object_key: req.object_key,
+      verification_class: 'authenticated_platform_record',
+      verbatim_text: 'yes', sender_ref: `telegram:${OWNER_CHAT}`, received_at: new Date().toISOString(),
+    });
+    getDb().prepare(`INSERT INTO launch_approvals (approval_id, tenant_id, client_identity_ref, kind, plan_hash, scope,
+      expires_at, revoked, source_message_ref, created_at)
+      VALUES (?, ?, ?, 'plan_build', ?, ?, ?, 0, ?, ?)`).run(
+      approvalId, TENANT, `telegram:${OWNER_CHAT}`, `sha256:${PLAN}`, chatScope,
+      new Date(Date.now() + 86_400_000).toISOString(),
+      `approval-request:${req.request_id}:chat:telegram:${OWNER_CHAT}:9001`, new Date().toISOString(),
+    );
+    const rec = gatePayload(approvalId);
+    assert.deepEqual(rec.scope, wanted);
+    assert.equal(rec.kind, 'plan_build');
+    assert.equal(rec.request_id, req.request_id);
+    assert.equal(rec.approver, `telegram:${OWNER_CHAT}`);
+    assert.equal(rec.verification_class, 'authenticated_platform_record');
+  }
 });
 
 function approvalRecordPath(): string | null {

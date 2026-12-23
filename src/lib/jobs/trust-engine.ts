@@ -84,10 +84,12 @@ import { checkPlainMessage, buildPlainMessage } from '@/lib/plain-message';
 import {
   composeApprovalExpired,
   composeApprovalReminder,
+  planAnswersLines,
   shortCodeOf,
   MAX_APPROVAL_REMINDERS,
   APPROVAL_REMINDER_AFTER_MS,
 } from '@/lib/approval-requests';
+import { parseStoredPlanAnswers } from '@/lib/launch-approvals';
 
 // ── Tunables ──────────────────────────────────────────────────────────────
 /** After ingest, wait up to this long for the triad to advance a task past
@@ -1908,17 +1910,22 @@ export function loadOpenFanoutItems(): FanoutItem[] {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; status: string; expires_at: string; tenant_id: string;
+      plan_answers: string | null;
     }>(
-      `SELECT request_id, title, summary, status, expires_at, tenant_id
+      `SELECT request_id, title, summary, status, expires_at, tenant_id, plan_answers
          FROM approval_requests WHERE status = 'pending' AND expires_at > ?
         ORDER BY created_at ASC LIMIT 50`,
       [new Date().toISOString()],
     );
     for (const r of rows) {
       const code = r.request_id.slice(0, 6);
+      const answers = parseStoredPlanAnswers(r.plan_answers);
       items.push({
         item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
-        what_happened: r.summary.trim() || `An approval is waiting: ${r.title}.`,
+        what_happened: [
+          r.summary.trim() || `An approval is waiting: ${r.title}.`,
+          ...planAnswersLines(answers),
+        ].join('\n'),
         // WS22-f: eight words, so the labelled sentence stays inside E1's 15.
         why_it_matters: 'The agent waits for your yes.',
         best_next_step: `Reply YES with code ${code} to approve.`,
@@ -1994,8 +2001,9 @@ export function sweepApprovalNotices(opts: {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; created_at: string; expires_at: string; status: string;
+      plan_answers: string | null;
     }>(
-      `SELECT request_id, title, summary, created_at, expires_at, status FROM approval_requests
+      `SELECT request_id, title, summary, created_at, expires_at, status, plan_answers FROM approval_requests
         WHERE status = 'pending' ORDER BY created_at ASC LIMIT 100`,
     );
     for (const r of rows) {
@@ -2021,7 +2029,10 @@ export function sweepApprovalNotices(opts: {
         [APPROVAL_NOTICE_EVENT, r.request_id],
       )?.at ?? null;
       if (last && now.getTime() - Date.parse(last) < APPROVAL_REMINDER_AFTER_MS) continue;
-      const message = composeApprovalReminder({ title: r.title, summary: r.summary, short_code: shortCode });
+      const message = composeApprovalReminder({
+        title: r.title, summary: r.summary, short_code: shortCode,
+        plan_answers: parseStoredPlanAnswers(r.plan_answers),
+      });
       const key = `reminder:${r.request_id}:${sent + 1}`;
       if (!claimNotice(APPROVAL_NOTICE_EVENT, key, message, { request_id: r.request_id, kind: 'reminder', n: sent + 1 }, nowIso)) continue;
       if (sendToOwner(message, opts.send)) out.reminded++;

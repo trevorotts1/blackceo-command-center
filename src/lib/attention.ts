@@ -17,7 +17,7 @@
  */
 import { queryAll } from '@/lib/db';
 import { currentAlerts, type Dict } from '@/components/funnel-runs/records';
-import { listApprovalRequests, loadApprovalRequest } from '@/lib/approval-requests';
+import { listApprovalRequests, loadApprovalRequest, planAnswersLines } from '@/lib/approval-requests';
 import { cardApprovalId, FUNNEL_CAMPAIGN_SOURCE } from '@/lib/funnel-board';
 import type { FunnelAlert } from '@/lib/funnel-runs';
 import { funnelOpenPath } from '@/lib/funnel-surfaces';
@@ -94,7 +94,8 @@ function approvalRows(tenantId: string): AttentionRow[] {
   try { items = listApprovalRequests(tenantId, 'pending', 100); } catch { return []; }
   return items.map((a) => rowOf('approval', `approval:${a.request_id}`, a.short_code,
     plainTitle(a.title, 'An approval'),
-    { happened: 'A plan is waiting for your yes.', why: 'Nothing is sent or paid until you answer.',
+    { happened: ['A plan is waiting for your yes.', ...planAnswersLines(a.plan_answers)].join('\n'),
+      why: 'Nothing is sent or paid until you answer.',
       best: { text: 'Go ahead', button: 'Approve' }, others: [{ text: 'Ask for changes', button: 'Request changes' }] },
     [{ label: 'Approve or ask for changes', href: a.path }], a.path, a.created_at));
 }
