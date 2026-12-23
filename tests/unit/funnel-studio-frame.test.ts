@@ -113,18 +113,22 @@ function stubFetch(handler: (call: FetchCall) => Response | Promise<Response>): 
   };
 }
 
-function setPhone(phone: boolean): void {
+let phoneMatches = false;
+const phoneChangeListeners = new Set<() => void>();
+function setPhone(phone: boolean, notify = false): void {
+  phoneMatches = phone;
   Object.defineProperty(dom.window, 'innerWidth', { value: phone ? 390 : 1280, configurable: true });
   dom.window.matchMedia = ((query: string) => ({
-    matches: phone && query.includes('max-width: 767px'),
+    get matches() { return phoneMatches && query.includes('max-width: 767px'); },
     media: query,
     onchange: null,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
+    addEventListener: (_event: string, listener: () => void) => { phoneChangeListeners.add(listener); },
+    removeEventListener: (_event: string, listener: () => void) => { phoneChangeListeners.delete(listener); },
     addListener: () => undefined,
     removeListener: () => undefined,
     dispatchEvent: () => false,
   })) as typeof dom.window.matchMedia;
+  if (notify) for (const listener of [...phoneChangeListeners]) listener();
 }
 
 function resetDom(pathname: string): void {
@@ -458,6 +462,80 @@ test('F118-A4 under 768 pixels the app opens as a top page with the pass posted 
   }
 });
 
+test('F118-A4 a ready desktop page that crosses under 768 pixels fetches a fresh pass and opens as a top page', async () => {
+  const submitted: Array<{ action: string; method: string; target: string; pass: string }> = [];
+  dom.window.HTMLFormElement.prototype.submit = function submit(this: HTMLFormElement) {
+    const passInput = this.querySelector<HTMLInputElement>('input[name="pass"]');
+    submitted.push({
+      action: this.getAttribute('action') ?? '',
+      method: (this.getAttribute('method') ?? '').toLowerCase(),
+      target: this.getAttribute('target') ?? '',
+      pass: passInput?.value ?? '',
+    });
+  };
+  const { createRoot } = await import('react-dom/client');
+  const React = await import('react');
+  const { default: FunnelStudioFramePage } = await import('../../src/components/funnel-studio-frame/FunnelStudioFramePage');
+  try {
+    resetDom('/funnel-studio?campaign=run-7');
+    setPhone(false);
+    const mock = frameFetch();
+    const box = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(box);
+    try {
+      await React.act(async () => { root.render(React.createElement(FunnelStudioFramePage)); });
+      const iframe = await waitFor(() => box.querySelector('iframe') ?? null, 'iframe after desktop ready');
+      assert.equal(iframe.getAttribute('src'), `${APP}/embed?campaign=run-7`);
+      assert.equal(mock.calls.filter((c) => c.url.includes('/api/funnel-studio/pass')).length, 0, 'no pass fetched on desktop');
+
+      await React.act(async () => {
+        setPhone(true, true);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+      const form = await waitFor(() => box.querySelector('form') ?? null, 'phone form after crossing under 768px');
+      await waitFor(() => (submitted.length === 1 ? true : null), 'auto-submitted form after crossing under 768px');
+
+      assert.equal(box.querySelector('iframe'), null, 'no frame after crossing to phone');
+      assert.equal(form.getAttribute('method')?.toLowerCase(), 'post');
+      assert.equal(form.getAttribute('action'), `${APP}/api/session`);
+      assert.equal(submitted[0].action, `${APP}/api/session`);
+      assert.equal(submitted[0].method, 'post');
+      assert.notEqual(submitted[0].target, '_blank');
+      assert.deepEqual(JSON.parse(submitted[0].pass), PASS);
+      assert.equal(mock.calls.filter((c) => c.url.includes('/api/funnel-studio/pass')).length, 1, 'one fresh pass fetched after crossing');
+    } finally {
+      await React.act(async () => root.unmount());
+      box.remove();
+      mock.restore();
+    }
+
+    resetDom('/funnel-studio?campaign=run-7');
+    setPhone(false);
+    submitted.length = 0;
+    const refused = frameFetch({ failPass: true });
+    const box2 = document.body.appendChild(document.createElement('div'));
+    const root2 = createRoot(box2);
+    try {
+      await React.act(async () => { root2.render(React.createElement(FunnelStudioFramePage)); });
+      await waitFor(() => box2.querySelector('iframe') ?? null, 'iframe after desktop ready');
+      await React.act(async () => {
+        setPhone(true, true);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+      const alert = await waitFor(() => box2.querySelector('[role="alert"]') ?? null, 'unreachable message after refused pass');
+      assert.equal(alert.textContent, 'Funnel Studio cannot be reached right now');
+      assert.equal(box2.querySelector('form'), null);
+      assert.equal(submitted.length, 0, 'no form submitted without a pass');
+    } finally {
+      await React.act(async () => root2.unmount());
+      box2.remove();
+      refused.restore();
+    }
+  } finally {
+    dom.window.HTMLFormElement.prototype.submit = realFormSubmit;
+  }
+});
+
 test('F118-A5 with the app unreachable the page says so and offers the campaign view', async () => {
   for (const options of [
     { failApp: true },
@@ -475,7 +553,7 @@ test('F118-A5 with the app unreachable the page says so and offers the campaign 
     try {
       await React.act(async () => { root.render(React.createElement(FunnelStudioFramePage)); });
       const alert = await waitFor(() => box.querySelector('[role="alert"]') ?? null, 'unreachable message');
-      assert.ok((alert.textContent ?? '').includes('Funnel Studio cannot be reached right now'));
+      assert.equal(alert.textContent, 'Funnel Studio cannot be reached right now');
       const campaign = [...box.querySelectorAll('a')].find((a) => a.getAttribute('href') === '/funnel-runs');
       assert.ok(campaign, 'offers the phase one campaign view');
       assert.equal(box.querySelector('iframe'), null);
@@ -485,6 +563,29 @@ test('F118-A5 with the app unreachable the page says so and offers the campaign 
       box.remove();
       mock.restore();
     }
+  }
+
+  resetDom('/funnel-studio?campaign=run-7');
+  setPhone(false);
+  const mock = frameFetch({ failApp: true });
+  const { createRoot } = await import('react-dom/client');
+  const React = await import('react');
+  const { default: FunnelStudioFramePage } = await import('../../src/components/funnel-studio-frame/FunnelStudioFramePage');
+  const box = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(box);
+  try {
+    await React.act(async () => { root.render(React.createElement(FunnelStudioFramePage)); });
+    const alert = await waitFor(() => box.querySelector('[role="alert"]') ?? null, 'unreachable message with a campaign');
+    assert.equal(alert.textContent, 'Funnel Studio cannot be reached right now');
+    const offers = [...box.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    assert.ok(offers.includes('/funnel-runs/run-7'), 'offers that campaign\'s phase one view');
+    assert.ok(!offers.includes('/funnel-runs'), 'does not offer the list page when a campaign is named');
+    assert.equal(box.querySelector('iframe'), null);
+    assert.equal(box.querySelector('form'), null);
+  } finally {
+    await React.act(async () => root.unmount());
+    box.remove();
+    mock.restore();
   }
 });
 
@@ -496,8 +597,11 @@ test('F118-A2 the pure rules: https app address, origin check, pass shape', () =
   assert.equal(appOriginOf('https://app.example.test/base'), 'https://app.example.test');
   assert.equal(appEmbedUrl('https://app.example.test', 'run-1'), 'https://app.example.test/embed?campaign=run-1');
   assert.equal(appEmbedUrl('https://app.example.test', 'bad value'), 'https://app.example.test/embed');
+  assert.equal(appEmbedUrl('https://app.example.test/base', 'run-1'), 'https://app.example.test/base/embed?campaign=run-1');
   assert.equal(appSessionUrl('https://app.example.test'), 'https://app.example.test/api/session');
+  assert.equal(appSessionUrl('https://app.example.test/base'), 'https://app.example.test/base/api/session');
   assert.equal(appOwnUrl('https://app.example.test'), 'https://app.example.test/');
+  assert.equal(appOwnUrl('https://app.example.test/base'), 'https://app.example.test/base/');
   assert.equal(isPhoneWidth(767), true);
   assert.equal(isPhoneWidth(768), false);
 
