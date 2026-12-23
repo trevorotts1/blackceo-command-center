@@ -8,6 +8,7 @@ import { NextRequest } from 'next/server';
 import { authenticate, findRunForCompany } from '@/app/api/funnel-runs/_lib';
 import {
   dictOf,
+  latestEvent,
   textOf,
   say,
   safeLine,
@@ -80,11 +81,15 @@ export async function campaignFactsFor(headers: Headers, runId: string): Promise
     'SELECT payload_json FROM funnel_runs WHERE company_id = ? AND campaign_run_id = ?',
     [viewer.companyId, run.campaign_run_id],
   );
-  const campaign = campaignOf(row?.payload_json ?? '{}');
+  const events = listFunnelEvents(scope, run.run_id);
+  const registered = campaignOf(row?.payload_json ?? '{}');
+  // The events route stores a `run` event without touching the registration, so the higher revision wins.
+  const told = dictOf(dictOf(latestEvent(events, 'run')?.body).campaign);
+  const campaign = Number(told.revision) > Number(registered.revision ?? 0) ? told : registered;
 
   // An approval is known from the stage that waits on it, from its own stored copy, or both.
   const stored = new Map(listRunApprovals(scope, run.run_id).map((a) => [a.approval_id, a]));
-  const asked = listFunnelEvents(scope, run.run_id).map((e) => textOf(e.approval_id)).filter((id) => id !== null);
+  const asked = events.map((e) => textOf(e.approval_id)).filter((id) => id !== null);
   const approvals: CampaignFacts['approvals'] = [];
   for (const id of new Set([...asked, ...Array.from(stored.keys())])) {
     const request = loadApprovalRequest(viewer.tenantId, id);

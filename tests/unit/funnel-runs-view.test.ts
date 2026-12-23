@@ -323,6 +323,15 @@ test('F54-A1 real: client, goal, ad, live address, period, freshness, three stat
   });
 });
 
+test('F54-A1 the three statuses follow a newer stored campaign record, never an older one', async () => {
+  const id = await register(A, { revision: 2, build_state: 'waiting' });
+  const campaign = (revision: number, over: Dict) => ({ event_type: 'run', body: { campaign: { revision, build_state: 'draft', ...over } } });
+  await tell(A, id, campaign(1, { build_state: 'failed' }));
+  await onCampaign(A, id, (page) => assert.match(page.panel('status'), /BuildingWaiting.*AdsNo ads yet.*TestNo test/));
+  await tell(A, id, campaign(3, { build_state: 'verified', provider_delivery_state: 'live', experiment_state: 'planned' }));
+  await onCampaign(A, id, (page) => assert.match(page.panel('status'), /BuildingBuilt and checked.*AdsRunning.*TestPlanned, not started/));
+});
+
 test('F54-A1 stale: old sources are named, and a failed re-read keeps the page but says it may be old', async () => {
   const id = await register(A, { goal: 'Fill the class' });
   await tell(A, id, {
