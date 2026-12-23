@@ -12,7 +12,7 @@
  * metadata = the Command record + its request key), the way K01 keeps its board
  * markers there: no new schema and no second queue.
  */
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { dictOf, latestEvent } from '@/components/funnel-runs/records';
 import { queryAll, queryOne, run } from '@/lib/db';
@@ -72,8 +72,9 @@ export function verifyWebhookSignature(signature: string | null, rawBody: string
   const webhookSecret = process.env.WEBHOOK_SECRET;
   if (!webhookSecret) return true;
   if (!signature) return false;
-  const expected = createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
-  return signature === expected;
+  const got = Buffer.from(signature);
+  const expected = Buffer.from(createHmac('sha256', webhookSecret).update(rawBody).digest('hex'));
+  return got.length === expected.length && timingSafeEqual(got, expected);
 }
 
 /** Deterministic JSON: object keys sorted, undefined dropped. */
@@ -200,14 +201,17 @@ export function findQueuedCommandByKey(companyId: string, requestKey: string): Q
   }
 }
 
+/** One row per company and request key, in one statement: a repeat writes nothing and the first one stays. */
 export function recordQueuedCommand(meta: QueuedCommandMeta): void {
   const now = new Date().toISOString();
-  // shortcut: lookup-then-insert is atomic enough in one Node process; a unique index
-  // on (company, request_key) would be the upgrade if Command Center ever ran twice.
   run(
     `INSERT INTO events (id, type, agent_id, task_id, message, metadata, created_at)
-     VALUES (?, 'funnel_command', NULL, NULL, ?, ?, ?)`,
-    [meta.command.command_id, `${meta.action} queued`, JSON.stringify(meta), now],
+     SELECT ?, 'funnel_command', NULL, NULL, ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM events
+         WHERE type = 'funnel_command' AND metadata IS NOT NULL AND json_valid(metadata)
+           AND json_extract(metadata, '$.company_id') = ? AND json_extract(metadata, '$.request_key') = ?)`,
+    [meta.command.command_id, `${meta.action} queued`, JSON.stringify(meta), now, meta.company_id, meta.request_key],
   );
 }
 
