@@ -10,7 +10,7 @@
 import { z } from 'zod';
 
 export const FUNNEL_STUDIO_DOOR_ROUTE = '/api/funnel-studio/door';
-export const FUNNEL_STUDIO_DOORS_APP_PATH = '/api/v1/doors';
+export { FUNNEL_STUDIO_APP_UNREACHABLE_MESSAGE, FUNNEL_STUDIO_DOORS_APP_PATH } from '@/lib/funnel-studio-door';
 
 /** The exact six calls of Design 7; no call that decides an approval is here. */
 export const FUNNEL_STUDIO_INTERFACE_CALLS = [
@@ -23,9 +23,6 @@ export const FUNNEL_STUDIO_INTERFACE_CALLS = [
 ] as const;
 
 export type FunnelStudioInterfaceCallName = (typeof FUNNEL_STUDIO_INTERFACE_CALLS)[number];
-
-export const FUNNEL_STUDIO_APP_UNREACHABLE_MESSAGE =
-  'The app cannot be reached right now. Your work is saved there. Try again in a few minutes.';
 
 const ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
 const TIME_PATTERN =

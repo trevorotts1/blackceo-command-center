@@ -88,7 +88,8 @@
  * MC_API_TOKEN bearer in-handler and is never called by the browser interface.
  * F117's POST /api/funnel-studio/pair and POST /api/funnel-studio/pass are
  * interface-called browser routes (Settings connect panel and frame page) and
- * are deliberately NOT listed. Now 56 patterns covering 60 route templates; see
+ * are deliberately NOT listed. MOVEIN adds POST /api/funnel-studio/move, the
+ * engine's move file, the same way. Now 57 patterns covering 61 route templates; see
  * the U052 lock test for the live census.
  *
  * U052: This is the single source of truth, imported by both src/middleware.ts
@@ -145,6 +146,8 @@ export const BEARER_REQUIRED_WRITE_ROUTES: RegExp[] = [
   // claude-nine forwarder; only the box's own token (MC_API_TOKEN bearer) may
   // call it and the browser interface never does.
   /^\/api\/funnel-studio\/door$/,
+  // MOVEIN: POST /api/funnel-studio/move — the box's engine hands its move file here; box token only.
+  /^\/api\/funnel-studio\/move$/,
   /^\/api\/harvest-cards\/[^/]+\/approve$/,
   // 2026-10-05 (HQ activity producer ingest): POST /api/hq/activity — signed
   // producer ingest (SPEC S5 line 182, S7 lines 287/291/295) enforcing its own
