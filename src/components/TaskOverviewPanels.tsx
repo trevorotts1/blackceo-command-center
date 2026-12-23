@@ -28,6 +28,7 @@ import { explainBlock, whoFixesText } from '@/lib/block-explanations';
 // only surface the SAME rows in the task-detail window (C+I.0 point 10 /
 // spec L1176-1179).
 import { PersonaSlotChips, PersonaScopeChips } from './kanban/TaskCard';
+import { FunnelCardLink } from './kanban/FunnelCardLink';
 // Item 19 — the engine park panel (plain-words park record + the engine's
 // own resume path), shared with the presentation parent card face.
 import { PresentationEnginePanel } from './kanban/PresentationEnginePanel';
@@ -133,6 +134,8 @@ export function WhoIsWorkingPanel({ task }: { task: Task }) {
 
   return (
     <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+      {/* K02 — the card detail's "Open campaign" link; renders nothing for any other source. */}
+      <FunnelCardLink task={task} variant="detail" />
       <div className="mb-3 flex items-center gap-2">
         <div className="rounded-full bg-indigo-100 p-1.5">
           <Bot className="h-4 w-4 text-indigo-600" />
