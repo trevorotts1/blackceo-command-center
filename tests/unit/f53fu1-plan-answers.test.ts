@@ -25,6 +25,7 @@ import {
   loadApprovalRequest,
   type ApprovalRequest,
 } from '../../src/lib/approval-requests';
+import { decideApprovalFromChat } from '../../src/lib/chat-approvals';
 import { getLaunchApproval } from '../../src/lib/launch-approvals';
 import { ApprovalCard } from '../../src/components/approvals/ApprovalCard';
 import { listAttention } from '../../src/lib/attention';
@@ -365,6 +366,25 @@ test('F53FU1-A4 D3: a chat-ref decision record on a request with stored answers 
     assert.equal(rec.request_id, req.request_id);
     assert.equal(rec.approver, `telegram:${OWNER_CHAT}`);
     assert.equal(rec.verification_class, 'authenticated_platform_record');
+  }
+});
+
+test('F53FU1-A4 D4: a relayed yes Command Center cannot verify keeps its stored string scope, never the list', () => {
+  for (const answers of [ONCE, ALLOW]) {
+    const req = payloadOf(create({ plan_answers: answers }));
+    // Through the real door: the agent alone reports a yes given over SMS.
+    const said = decideApprovalFromChat(AGENT, req.request_id, {
+      decision: 'approve', channel: 'sms', source_message_ref: `sms:owner-phone:${req.short_code}`,
+      verbatim_text: `yes ${req.short_code}`, sender_ref: 'sms:owner-phone',
+    });
+    assert.equal(said.status, 200, JSON.stringify(said.payload));
+    const approvalId = String(said.payload.approval_id);
+    const stored = (getDb().prepare('SELECT scope FROM launch_approvals WHERE approval_id = ?').get(approvalId) as { scope: string }).scope;
+    assert.equal(JSON.parse(stored).verification_class, 'recorded_consent_not_cryptographically_sealed');
+
+    const rec = gatePayload(approvalId);
+    assert.equal(rec.scope, stored);
+    assert.equal(scopeCovers(rec.scope, ['publish:DRAFT', `reentry:${answers.reentry}`]), false);
   }
 });
 

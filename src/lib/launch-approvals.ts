@@ -51,6 +51,8 @@ export interface LaunchApprovalRecord {
 
 /** The only verification class the owner decision path writes. */
 export const VERIFICATION_CLASS_OWNER = 'authenticated_platform_record';
+/** The class chat-approvals.ts stores for a yes the agent relayed and Command Center could not read back. */
+const RECORDED_CONSENT = 'recorded_consent_not_cryptographically_sealed';
 
 /** Default and maximum lifetime of an approval. */
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -227,10 +229,11 @@ function gateFields(r: Row): Record<string, unknown> {
     verification_class: VERIFICATION_CLASS_OWNER,
     request_id: requestId,
   };
-  // A plan_build decision record on a request carrying the two answers — page or
-  // chat decision ref — gets the list scope, read from the request row only.
-  // Relayed words cannot become it: the answers come only from the stored row.
-  if (r.kind === 'plan_build' && req?.kind === 'plan_build') {
+  // A plan_build decision record on a request carrying the two answers gets the
+  // list scope, read from the request row only, when the yes came from the page
+  // (no stored class) or a chat Command Center read back itself. A yes the agent
+  // relayed from any other channel is unverified and keeps its stored scope.
+  if (r.kind === 'plan_build' && req?.kind === 'plan_build' && scope.verification_class !== RECORDED_CONSENT) {
     const answers = parseStoredPlanAnswers(req.plan_answers);
     if (answers) out.scope = planAnswersScope(answers);
   }
