@@ -30,6 +30,9 @@ import { seedCompanyGuarded, resolveSeedingCompanyId } from './branding-seed';
 import { readDepartmentOptoutIds } from '../workspaces/department-optout';
 import { normalizeDepartmentsPayload } from '../departments-payload';
 import { ensureRuntimeConfigFile } from '../runtime-config';
+import { registeredIdForRow } from '../agents/roster-reconcile';
+import { runtimeRegistryEntries } from '../openclaw/runtime-registry';
+import { readOpenClawConfig } from '../openclaw/runtime-root';
 import { BLOCKED_ASK_TRIGGER_SQL } from '../blocked-ask';
 import { councilMigration } from '../council/persistence/council-migration';
 import { CAPABILITY_SNAPSHOT_SCHEMA_SQL } from '../council/persistence/capability-snapshot-schema';
@@ -3890,9 +3893,9 @@ export const migrations: Migration[] = [
       // 'specialist' departments legitimately hold many agents.
       //
       // Headless: migration 028 backfilled head_agent_id ONCE, so every workspace
-      // created afterwards was born headless and stayed that way. This materialises
-      // a head for each, and ensureWorkspaceHeadAgents() now runs on every boot so
-      // the condition cannot re-accumulate.
+      // created afterwards was born headless and stayed that way. This fills each one
+      // that has a live agent's card, and ensureWorkspaceHeadAgents() now runs on
+      // every boot for the ones created later.
       console.log('[Migration 092] De-duplicating trio agents + materialising department heads (C3)...');
 
       const d = dedupeTrioAgents(db);
@@ -3904,12 +3907,7 @@ export const migrations: Migration[] = [
           `kept ${d.groupsSkipped} duplicate(s) whose references could not be repointed`,
       );
 
-      const h = ensureWorkspaceHeadAgents(db);
-      console.log(
-        `[Migration 092] promoted ${h.promoted} existing agent(s) to head, ` +
-          `materialised ${h.created} new head agent(s), ` +
-          `${h.stillHeadless} workspace(s) still headless`,
-      );
+      ensureWorkspaceHeadAgents(db);
     },
   },
   {
@@ -8062,7 +8060,7 @@ export const migrations: Migration[] = [
       console.log('[Migration 166] Inserted the "general-task" department workspace');
       // ensureWorkspaceHeadAgents(db), already called unconditionally on every
       // boot right after runMigrations() finishes (see below), gives this row
-      // its head agent — not duplicated here.
+      // its head once it has a live agent's card — not duplicated here.
     },
   },
   // ── Migration 167 — JGT-202: retro-file agents mis-filed into General Task
@@ -10126,18 +10124,12 @@ export function runMigrations(db: Database.Database): void {
   // boot-time call tops up missing trio members without ever duplicating one.
   autoSeedTrioAgents(db);
 
-  // C3: no workspace may be headless. Migration 028's head backfill ran ONCE, so
-  // every workspace created after it (including by autoSeedFromDepartmentsJson
-  // directly above) was born with head_agent_id = NULL and nothing refilled it —
-  // 13 accumulated. Running the reaper on every boot means a headless workspace
-  // cannot survive a restart. Idempotent; non-fatal.
+  // C3: migration 028's head backfill ran ONCE, so every workspace created after
+  // it (including by autoSeedFromDepartmentsJson directly above) was born with
+  // head_agent_id = NULL. Each boot fills the ones that have a live agent's card
+  // and leaves the rest empty for the converter. Idempotent; non-fatal.
   try {
-    const heads = ensureWorkspaceHeadAgents(db);
-    if (heads.promoted + heads.created > 0) {
-      console.log(
-        `[Auto-seed Heads] Promoted ${heads.promoted} + materialised ${heads.created} department head(s)`,
-      );
-    }
+    ensureWorkspaceHeadAgents(db);
   } catch (err) {
     console.log('[Auto-seed Heads] Skipped:', (err as Error).message);
   }
@@ -10216,8 +10208,8 @@ export function autoSeedTrioAgents(db: Database.Database): void {
 // Migrations run once, so every workspace created AFTERWARDS (autoSeedFromDepartments-
 // Json, reseedWorkspacesFromConfig) was born with head_agent_id = NULL and nothing
 // ever filled it — 13 workspaces accumulated with no head, including mandatory
-// floor departments. ensureWorkspaceHeadAgents() below is the reaper/guard: it runs
-// on EVERY boot, so a headless workspace cannot survive a restart.
+// floor departments. ensureWorkspaceHeadAgents() below runs on EVERY boot and fills
+// an empty head only with an active card of an agent the gateway runs now.
 //
 // role_type vocabulary. Skill 23 writes 'deep-research'; CC writes 'research'. They
 // are the SAME role. resolveTrioAgents() matched `role_type = 'research'` exactly,
@@ -10436,14 +10428,13 @@ export function findDuplicateTrioAgents(db: Database.Database): DuplicateTrioGro
 }
 
 /**
- * LIVE workspaces with no head agent — the thing that must always be zero.
+ * LIVE workspaces with no head agent: work for `ensureWorkspaceHeadAgents()` when
+ * the workspace has a live agent's card, and for the converter when it has none.
  *
  * An ARCHIVED workspace is excluded, not reported: it is hidden from the board
- * by design, so "it has no head" is not a defect and materialising one for it is
- * exactly the leak this exclusion closes. `ensureWorkspaceHeadAgents()` — the
- * only repair path — reads this list, so the filter here is what stops a boot
- * from minting a Department Head into an archived department AND from stamping
- * `head_agent_id` on an archived row.
+ * by design, so "it has no head" is not a defect. `ensureWorkspaceHeadAgents()` —
+ * the only repair path — reads this list, so the filter here is what stops a boot
+ * from stamping `head_agent_id` on an archived row.
  */
 export function findHeadlessWorkspaces(db: Database.Database): { id: string; slug: string }[] {
   const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
@@ -10616,25 +10607,41 @@ export function dedupeTrioAgents(db: Database.Database): TrioDedupeResult {
 }
 
 export interface HeadAgentResult {
+  /** Empty heads filled with an existing card. */
   promoted: number;
+  /** Always 0: a head card is never invented. */
   created: number;
+  /** Heads left empty for the converter: no card here is a live agent's. */
   stillHeadless: number;
 }
 
 /**
- * Guarantee every workspace has a head agent.
+ * The agent ids the gateway runs now, from openclaw.json (the reader never
+ * throws). Empty when it cannot be read: then no card can be proven live.
+ */
+function liveGatewayAgentIds(): ReadonlySet<string> {
+  return new Set(runtimeRegistryEntries(readOpenClawConfig()).map((entry) => entry.id));
+}
+
+/**
+ * Fill each empty workspace head with a card of a LIVE agent already in that
+ * workspace, or leave it empty.
  *
- * Prefers promoting an existing non-trio agent (a 'leadership' row first — that is
- * what all 54 live heads are). Only when a workspace has NOTHING but trio
- * specialists — which is exactly the state the 13 headless departments were in, each
- * holding just a Research + Devil's Advocate row — does it materialise a head.
+ * A card qualifies when it is active (`agents.is_active` is not 0) and its own id
+ * or its `openclaw_agent_id` is an agent the gateway runs now. A 'leadership' row
+ * wins, then the oldest. When none qualifies the head stays empty for the
+ * converter: filling it with a retired or unbound card (or inventing one) names a
+ * head that can never take work and hides the gap.
  *
  * A trio agent is NEVER promoted to head: the Devil's Advocate is an INTERNAL role
  * that must never surface in client-facing UI, and the department head does.
  *
- * Runs on every boot, so a headless workspace cannot survive a restart. Idempotent.
+ * Runs on every boot. Idempotent.
  */
-export function ensureWorkspaceHeadAgents(db: Database.Database): HeadAgentResult {
+export function ensureWorkspaceHeadAgents(
+  db: Database.Database,
+  liveIds: ReadonlySet<string> = liveGatewayAgentIds(),
+): HeadAgentResult {
   const result: HeadAgentResult = { promoted: 0, created: 0, stillHeadless: 0 };
 
   const wsCols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
@@ -10645,55 +10652,31 @@ export function ensureWorkspaceHeadAgents(db: Database.Database): HeadAgentResul
   if (headless.length === 0) return result;
 
   const setHead = db.prepare('UPDATE workspaces SET head_agent_id = ? WHERE id = ?');
-  const insertHead = db.prepare(`
-    INSERT OR IGNORE INTO agents
-      (id, name, role, description, avatar_emoji, status, is_master, workspace_id,
-       specialist_type, role_type, created_at, updated_at)
-    VALUES (?, ?, 'Department Head', ?, '🧭', 'standby', 0, ?, 'permanent', ?, datetime('now'), datetime('now'))
-  `);
-
   const trioAliases = Object.keys(TRIO_ROLE_ALIASES);
-  const trioPlaceholders = trioAliases.map(() => '?').join(',');
+  // Migration 092 runs this before 133 and 189 add openclaw_agent_id and is_active.
+  // The active test is activeCardSql's, spelled out: its module loads the app's database.
+  const cardsOf = db.prepare(
+    `SELECT a.id${agentCols.includes('openclaw_agent_id') ? ', a.openclaw_agent_id' : ''} FROM agents a
+      WHERE a.workspace_id = ? AND ${agentCols.includes('is_active') ? 'COALESCE(a.is_active, 1) != 0' : '1 = 1'}
+        AND (a.role_type IS NULL OR lower(a.role_type) NOT IN (${trioAliases.map(() => '?').join(',')}))
+      ORDER BY CASE WHEN lower(a.role_type) = ? THEN 0 ELSE 1 END, a.created_at ASC, a.rowid ASC`,
+  );
 
   for (const ws of headless) {
-    // Promote the best existing non-trio agent: a 'leadership' row wins, then the
-    // oldest remaining non-trio agent.
-    const candidate = db
-      .prepare(
-        `SELECT id FROM agents
-          WHERE workspace_id = ?
-            AND (role_type IS NULL OR lower(role_type) NOT IN (${trioPlaceholders}))
-          ORDER BY CASE WHEN lower(role_type) = ? THEN 0 ELSE 1 END, created_at ASC, rowid ASC
-          LIMIT 1`,
-      )
-      .get(ws.id, ...trioAliases, HEAD_ROLE_TYPE) as { id: string } | undefined;
-
-    if (candidate) {
-      setHead.run(candidate.id, ws.id);
+    const cards = cardsOf.all(ws.id, ...trioAliases, HEAD_ROLE_TYPE) as { id: string; openclaw_agent_id?: string | null }[];
+    const card = cards.find((c) => registeredIdForRow(c, liveIds) !== null);
+    if (card) {
+      setHead.run(card.id, ws.id);
       result.promoted++;
-      continue;
-    }
-
-    // Nothing but trio specialists — materialise the department head.
-    const wsRow = db.prepare('SELECT name FROM workspaces WHERE id = ?').get(ws.id) as
-      | { name: string }
-      | undefined;
-    const wsName = wsRow?.name ?? ws.slug;
-    const headId = `head-agent-${ws.id}`;
-    const desc = `Department head for the ${wsName} department. Owns the department's queue: triages incoming work, assigns tasks to specialists, and is accountable for the department's deliverables.`;
-
-    insertHead.run(headId, `${wsName} Department Head`, desc, ws.id, HEAD_ROLE_TYPE);
-
-    const exists = db.prepare('SELECT id FROM agents WHERE id = ?').get(headId) as { id: string } | undefined;
-    if (!exists) {
+    } else {
       result.stillHeadless++;
-      console.warn(`[C3 heads] Could not materialise a head agent for workspace ${ws.slug}`);
-      continue;
     }
-    setHead.run(headId, ws.id);
-    result.created++;
   }
 
+  console.log(
+    `[Auto-seed Heads] Filled ${result.promoted} empty department head(s) with a live agent's card; ` +
+      `left ${result.stillHeadless} empty for the converter`,
+  );
   return result;
 }
 
@@ -11896,7 +11879,7 @@ export function reseedWorkspacesFromConfig(
     // C3: this converge path is the RE-PROVISIONING loop that used to multiply the
     // trio on every run — autoSeedTrioAgents is now role-idempotent, so re-running
     // converge converges instead of duplicating. Newly created workspaces also get
-    // a head here, so converge can never mint a headless department.
+    // a head here when they already hold a live agent's card.
     autoSeedTrioAgents(db);
     ensureWorkspaceHeadAgents(db);
     autoSeedStarterSOPs(db);
