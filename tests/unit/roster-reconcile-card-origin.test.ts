@@ -8,9 +8,17 @@
 import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { POST as createAgent } from '../../src/app/api/agents/route';
+import { POST as registerSubagent } from '../../src/app/api/tasks/[id]/subagent/route';
 import { getDb, queryAll, queryOne, run } from '../../src/lib/db';
 import { reconcileAgentRoster, isProvablyOurCard, type OriginCard } from '../../src/lib/agents/roster-reconcile';
 import { ensurePreferenceTable } from '../../src/lib/routing/owner-direct-continuation';
+
+process.env.CC_AGENTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-card-origin-')); // the create door writes a folder
 
 const TABLES = ['agents', 'workspaces', 'tasks', 'task_executions', 'task_activities', 'task_execution_preferences'];
 const PAST = '2026-01-01T00:00:00.000Z';
@@ -40,25 +48,20 @@ function board(workspaces: Workspace[]) {
   return db;
 }
 
-/** A card as POST /api/agents writes it: uuid id, specialist_type permanent in a workspace, no role_type. */
-function createAgentDoor(fields: {
-  id: string; name: string; role: string; workspace?: string; bound?: string | null; description?: string | null;
-}) {
-  run(
-    `INSERT INTO agents (id, name, role, description, avatar_emoji, is_master, workspace_id, soul_md, user_md, agents_md, tools_md, memory_md, model, specialist_type, openclaw_agent_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, '🤖', 0, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`,
-    [fields.id, fields.name, fields.role, fields.description ?? null, fields.workspace ?? 'default',
-      (fields.workspace ?? 'default') !== 'default' ? 'permanent' : 'on-call', fields.bound ?? null, NOW, NOW],
-  );
+/** A client's card, written by the REAL create-an-agent door. Returns its id. */
+async function createAgentDoor(body: Record<string, unknown>): Promise<string> {
+  const res = await createAgent(new NextRequest('http://localhost/api/agents', { method: 'POST', body: JSON.stringify(body) }));
+  assert.equal(res.status, 201);
+  return ((await res.json()) as { id: string }).id;
 }
 
-/** A card as POST /api/tasks/[id]/subagent writes it: workspace_id is not written (column default 'default'). */
-function subagentDoor(id: string, name: string) {
-  run(
-    `INSERT INTO agents (id, name, role, description, status, specialist_type)
-     VALUES (?, ?, 'Sub-Agent', 'Automatically created sub-agent', 'working', 'on-call')`,
-    [id, name],
-  );
+/** A card written by the REAL subagent door, on an existing task. Returns its id. */
+async function subagentDoor(taskId: string, name: string): Promise<string> {
+  const res = await registerSubagent(
+    new NextRequest(`http://localhost/api/tasks/${taskId}/subagent`, { method: 'POST', body: JSON.stringify({ openclaw_session_id: `session-${name}`, agent_name: name }) }),
+    { params: Promise.resolve({ id: taskId }) });
+  assert.equal(res.status, 201);
+  return ((await res.json()) as { agent_id: string }).agent_id;
 }
 
 function card(id: string, name: string, role: string, o: {
@@ -72,15 +75,14 @@ function card(id: string, name: string, role: string, o: {
   );
 }
 
-function task(id: string, assigned: string, workspace: string, status = 'assigned') {
+function task(id: string, assigned: string, workspace: string) {
   run('INSERT INTO tasks(id,title,status,assigned_agent_id,workspace_id,department,archived_at) VALUES(?,?,?,?,?,?,NULL)',
-    [id, id, status, assigned, workspace, 'video']);
+    [id, id, 'assigned', assigned, workspace, 'video']);
 }
 
-test('create-agent door card inside a shipped department stays active with its task, through two passes, and is warned', () => {
+test('create-agent door card inside a shipped department stays active with its task, through two passes, and is warned', async () => {
   const db = board([['video', 'video', 'client-co', null]]);
-  const id = UUID(11);
-  createAgentDoor({ id, name: 'Grant Writer', role: 'Grant Writer', workspace: 'video' });
+  const id = await createAgentDoor({ name: 'Grant Writer', role: 'Grant Writer', workspace_id: 'video' });
   task('t-grant', id, 'video');
 
   const first = reconcileAgentRoster(db, registry('dept-video'));
@@ -97,17 +99,16 @@ test('create-agent door card inside a shipped department stays active with its t
   assert.deepEqual(taskCard('t-grant'), { assigned_agent_id: id, workspace_id: 'video' });
 });
 
-test('subagent door card stays active with its task and is warned, in a shipped department and in the default bucket', () => {
+test('subagent door card stays active with its task and is warned, in a shipped department and in the default bucket', async () => {
   const db = board([['video', 'video', 'client-co', null], ['default', 'default', 'client-co', null]]);
-  const filed = UUID(16);
-  const kept = UUID(18);
-  subagentDoor(filed, 'spawned-helper');
-  subagentDoor(kept, 'other-helper');
+  run("INSERT INTO tasks(id,title,status,workspace_id) VALUES('t-filed','t-filed','in_progress','video'),('t-kept','t-kept','assigned','default')");
+  const filed = await subagentDoor('t-filed', 'spawned-helper');
+  const kept = await subagentDoor('t-kept', 'other-helper');
   assert.equal(queryOne<{ workspace_id: string }>('SELECT workspace_id FROM agents WHERE id = ?', [filed])!.workspace_id, 'default');
   // The door leaves the card in `default`; filed in a shipped department it is the same card.
   run("UPDATE agents SET workspace_id = 'video' WHERE id = ?", [filed]);
-  task('t-filed', filed, 'video', 'in_progress');
-  task('t-kept', kept, 'default');
+  run("UPDATE tasks SET assigned_agent_id = ? WHERE id = 't-filed'", [filed]);
+  run("UPDATE tasks SET assigned_agent_id = ? WHERE id = 't-kept'", [kept]);
 
   const first = reconcileAgentRoster(db, registry('dept-video'));
   assert.equal(isActive(filed), 1, 'the subagent-door card in a shipped department stays active');
@@ -198,20 +199,15 @@ test('client-created workspaces and rows with no workspace follow the same rules
   assert.deepEqual(second.unknownOriginCards, result.unknownOriginCards);
 });
 
-test('a missing description or openclaw_agent_id column reads unknown and leaves the card active', () => {
+test('missing evidence reads unknown: no openclaw_agent_id column, or no value to judge by, leaves the card active', () => {
   const db = board([['video', 'video', 'client-co', null]]);
-  card(UUID(3), 'Orchestrator', 'Team Lead & Orchestrator', {
-    description: 'The master orchestrator who coordinates all agents and manages the mission queue',
-  });
   card(UUID(2), 'Graphics Helper', 'Graphics Helper', { bound: 'dept-graphics' });
-  db.exec('ALTER TABLE agents DROP COLUMN description');
+  card(UUID(3), 'Orchestrator', 'Team Lead & Orchestrator'); // the seed.ts role, without its description
   db.exec('ALTER TABLE agents DROP COLUMN openclaw_agent_id');
-  assert.deepEqual(
-    (db.prepare('PRAGMA table_info(agents)').all() as { name: string }[]).filter((c) => ['description', 'openclaw_agent_id'].includes(c.name)),
-    [], 'precondition: both evidence columns are absent');
   const result = reconcileAgentRoster(db, registry('dept-video'));
-  assert.deepEqual([isActive(UUID(3)), isActive(UUID(2))], [1, 1], 'without the evidence column the card is unknown, never ours');
-  assert.deepEqual(result.unknownOriginCards, [UUID(2), UUID(3)].sort());
+  assert.deepEqual([isActive(UUID(2)), isActive(UUID(3))], [1, 1]);
+  assert.deepEqual(result.unknownOriginCards, [UUID(2), UUID(3)]);
+  assert.equal(isProvablyOurCard({ id: UUID(4) }), false);
 });
 
 /**
@@ -258,7 +254,7 @@ const ORIGIN_TABLE: Array<[writer: string, card: OriginCard, ours: boolean]> = [
   ['create-agent door, QC title no role_type', { id: UUID(15), name: 'QC Specialist', role: 'QC Specialist' }, false],
   ['subagent door', { id: UUID(16), name: 'spawned-helper', role: 'Sub-Agent', description: 'Automatically created sub-agent' }, false],
   ['subagent door, title-looking name', { id: UUID(17), name: 'QC Specialist -- Grant Writing', role: 'Sub-Agent', description: 'Automatically created sub-agent' }, false],
-  ['create-agent door, dept- prefix id', { id: 'dept-garden-club', name: 'Garden Club', role: 'Garden Club' }, true],
+  ['gateway sync, a dept- id we do not ship (the seed id pattern matches)', { id: 'dept-garden-club', name: 'Garden Club', role: 'Garden Club' }, true],
   ['client card bound to client dept- id', { id: UUID(18), name: 'Bot', role: 'Bot', openclaw_agent_id: 'dept-garden-bot' }, false],
   ['standard CEO id', { id: 'main', name: 'CEO', role: 'CEO' }, true],
   ['standard desk id', { id: 'dept-rescue-rangers', name: 'Rescue', role: 'Rescue' }, true],

@@ -33,8 +33,10 @@
  *
  * THE RULE HERE — one active row per registered agent:
  *   A row is ACTIVE when its own id (or its explicit `openclaw_agent_id`) is an id
- *   the runtime registers. Any other row is marked INACTIVE. Never deleted and
- *   never renamed from a client's choice.
+ *   the runtime registers. Any other row is marked INACTIVE only when it is
+ *   provably ours (`isProvablyOurCard`); a card of unknown origin, such as one a
+ *   client made, is left as it is and reported. Never deleted and never renamed
+ *   from a client's choice.
  *
  * WHEN ONE REGISTERED AGENT HAS SEVERAL CARDS, one stays. Best first:
  *   1. a card of the client's company that heads a live workspace of that
@@ -79,7 +81,7 @@ export interface RegistryEntry {
 }
 
 export interface ReconcileResult {
-  /** Rows flipped to is_active = 0 because no registered agent claims them. */
+  /** Rows flipped to is_active = 0: ours with no registered agent, or a second card of one. */
   markedInactive: number;
   /** Active cards with no registered agent that nothing proves ours; left as they are and reported. */
   unknownOriginCards: string[];
@@ -250,7 +252,7 @@ interface AgentRow {
   name: string;
   role: string | null;
   role_type: string | null;
-  description?: string | null;
+  description: string | null;
   is_master: number | null;
   is_active: number | null;
   workspace_id: string | null;
@@ -406,11 +408,10 @@ export function reconcileAgentRoster(
   const registered = new Set(entries.map((e) => e.id));
   const mainId = mainRegistryId(entries);
   const hasOpenClawId = hasColumn(db, 'agents', 'openclaw_agent_id');
-  const hasDescription = hasColumn(db, 'agents', 'description');
 
   const rows = db
     .prepare(
-      `SELECT id, name, role, role_type, is_master, is_active, workspace_id${hasOpenClawId ? ', openclaw_agent_id' : ''}${hasDescription ? ', description' : ''}
+      `SELECT id, name, role, role_type, description, is_master, is_active, workspace_id${hasOpenClawId ? ', openclaw_agent_id' : ''}
          FROM agents`,
     )
     .all() as AgentRow[];
@@ -487,7 +488,6 @@ export function reconcileAgentRoster(
   const setMaster = db.prepare('UPDATE agents SET is_master = 1, updated_at = ? WHERE id = ? AND is_master IS NOT 1');
 
   const activeRowFor = new Map<string, string>(); // registered id -> its active CC row
-  const unknownOriginCards: string[] = [];
 
   const tx = db.transaction(() => {
     // Heads and open tasks first: no card is switched off while either still names it.
@@ -514,20 +514,17 @@ export function reconcileAgentRoster(
       // podcast seeds, a 16-hex minted head) is active ONLY when the runtime
       // registers it — exactly what "414 records for 70 agents" means. Never
       // deleted: registering the agent again reactivates its row next pass.
-      // A card is switched off ONLY when it is provably ours; an unknown-origin
-      // card keeps its switch (an inactive one is never switched back on) and an
-      // active one is reported. The client-team and no-workspace rules are as before.
+      // In a shipped department a card is switched off ONLY when it is provably
+      // ours; one of unknown origin keeps the switch it has, on or off.
       const inClientTeam = row.workspace_id !== null && customWorkspaces.has(row.workspace_id);
       const skill23Artifact = SEED_ROLE_TYPES.has(row.role_type ?? '');
-      const clientKeep =
-        (inClientTeam && !skill23Artifact) ||
-        (row.workspace_id === null && !isShippedSeedRow(row));
-      const provenOurs = regId === null && isProvablyOurCard(row);
+      const unknownOrigin = regId === null && !isProvablyOurCard(row);
       const keep =
         regId !== null ||
-        clientKeep ||
-        (provenOurs ? false : (row.is_active ?? 1) !== 0);
-      if (regId === null && !provenOurs && keep) unknownOriginCards.push(row.id);
+        (inClientTeam && !skill23Artifact) ||
+        (row.workspace_id === null && !isShippedSeedRow(row)) ||
+        (unknownOrigin && (row.is_active ?? 1) !== 0);
+      if (unknownOrigin && keep) result.unknownOriginCards.push(row.id);
       const want = keep ? 1 : 0;
       // One active row per registered id.
       if (regId !== null && activeRowFor.get(regId) !== row.id) {
@@ -558,7 +555,7 @@ export function reconcileAgentRoster(
     }
   });
   tx();
-  result.unknownOriginCards = [...new Set(unknownOriginCards)].sort();
+  result.unknownOriginCards.sort();
   console.log(
     `[roster-reconcile] ${result.unknownOriginCards.length} active card(s) of unknown origin left active (no registered agent)` +
       (result.unknownOriginCards.length ? `: ${result.unknownOriginCards.join(', ')}` : ''),
@@ -569,9 +566,9 @@ export function reconcileAgentRoster(
   // nothing to carry is_master = 1, which is exactly the Mac's "0 of 414".
   const insert = db.prepare(`
     INSERT INTO agents
-      (id, name, role, ${hasDescription ? 'description, ' : ''}avatar_emoji, status, is_master, workspace_id,
+      (id, name, role, description, avatar_emoji, status, is_master, workspace_id,
        specialist_type, created_at, updated_at, is_active)
-    VALUES (?, ?, ?, ${hasDescription ? '?, ' : ''}'🤖', 'standby', 0, ?, 'permanent', ?, ?, 1)
+    VALUES (?, ?, ?, ?, '🤖', 'standby', 0, ?, 'permanent', ?, ?, 1)
   `);
   // The agents.workspace_id FK needs a workspace that EXISTS: a `dept-<slug>`
   // agent belongs to its own slug when that row exists, else to any real
@@ -590,8 +587,7 @@ export function reconcileAgentRoster(
     const wsId = slug && wsExists.get(slug) ? slug : fallbackWs;
     const name = canonicalHeadName(registryName(entry) ?? regId);
     try {
-      const values = [regId, name, name, ...(hasDescription ? [`Synced from the OpenClaw registry (${regId}).`] : []), wsId, now, now];
-      insert.run(...values);
+      insert.run(regId, name, name, `Synced from the OpenClaw registry (${regId}).`, wsId, now, now);
       result.created++;
       activeRowFor.set(regId, regId);
     } catch (err) {
