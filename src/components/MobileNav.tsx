@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, Kanban, BarChart3, Building2, Terminal, Settings, Landmark } from 'lucide-react';
+import { Home, Kanban, BarChart3, Building2, Terminal, Settings, Landmark, TrendingUp } from 'lucide-react';
 import type { ComponentType } from 'react';
 import {
   COUNCIL_NAV_HREF,
@@ -10,6 +10,7 @@ import {
   insertEngineNavItem,
 } from '@/lib/nav-gating';
 import { useCouncilEntry } from '@/components/council/useCouncilEntry';
+import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
 
 interface MobileNavItem {
   href: string;
@@ -56,6 +57,7 @@ const COUNCIL_NAV_ITEM: MobileNavItem = {
 export default function MobileNav() {
   const pathname = usePathname();
   const councilEntry = useCouncilEntry();
+  const funnel = useFunnelEntry();
 
   // The interview/onboarding flows are a gated, self-contained shell with
   // their own chrome — they are not part of the day-to-day dashboard nav.
@@ -64,10 +66,10 @@ export default function MobileNav() {
   }
 
   const items = insertEngineNavItem(
-    NAV_ITEMS,
+    insertEngineNavItem(NAV_ITEMS, '/ceo-board', COUNCIL_NAV_ITEM, councilEntry.show),
     '/ceo-board',
-    COUNCIL_NAV_ITEM,
-    councilEntry.show,
+    { href: funnel.href, label: funnel.label, icon: TrendingUp },
+    funnel.show,
   );
 
   return (
