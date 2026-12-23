@@ -1,3 +1,12 @@
+## [v8.0.44] - 2026-12-22 - Routing and assignment skip inactive cards; a folded specialty's work reaches its live department head
+
+- `src/lib/routing/department-router.ts` never picks a card with `agents.is_active = 0`. When a matched department has no eligible active card of its own, the work goes to that department's live head (same company), found by the existing `resolveDepartmentHead`. Before, work tagged with an old specialty name (or picked for it automatically) landed on the retired card, and the next heal pass took it off again. A department with its own active workers, an explicit General Task request, a department with no live head, and masters behave as before; two live heads stay a hold.
+- The task moves to the head's workspace so it is really dispatched, and keeps the specialty as its `department` (procedure and persona matching included). A card that stays in the specialty's lane may start on the card that lane names as its head.
+- `resolveDepartmentHead` ignores inactive cards, never answers with a head from another company or an archived workspace, and counts one head named by several workspaces once.
+- Explicit doors (create, edit, bulk assign), the two assignment commits, the "other orchestrators" suggestions and council plan readiness refuse an inactive card too. A save that repeats an old assignee still works. All of them and the phantom-assignment heal pass share one test (`src/lib/agents/active-card.ts`); a NULL `is_active` counts as active.
+- `src/lib/agents/roster-reconcile.ts`: when several rows are the same registered agent, the one a live workspace names as its head stays active instead of whichever row the table lists first, so the roster pass cannot leave a consolidated board without its heads. Still one active row per registered agent.
+- The CEO re-homing sweep (off by default) moves the card to the chosen agent's workspace, not only its department.
+
 ## [v8.0.43] - 2026-12-23 - Auto-tagged: shipped changes merged since v8.0.42
 
 - Merge pull request #1054 from trevorotts1/batch/blackceo-command-center/20261223-030109-n1

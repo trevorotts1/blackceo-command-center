@@ -238,9 +238,11 @@ export async function runCeoDelegationSweep(): Promise<{ skippedReason?: string 
       // and only flips after chat.send succeeds (mirrors createTaskCore). If
       // dispatch aborts, the task stays assigned-in-backlog and the
       // backlog-redispatch sweep retries it.
+      // The card moves to the chosen agent's workspace: an assignee in another workspace is never dispatched.
+      const workspaceId = routing.workspaceId ?? task.workspace_id;
       run(
-        `UPDATE tasks SET assigned_agent_id = ?, department = ?, updated_at = ? WHERE id = ?`,
-        [routing.agentId, resolveDeptSlugForWrite(routing.department), now, task.id],
+        `UPDATE tasks SET assigned_agent_id = ?, department = ?, workspace_id = ?, updated_at = ? WHERE id = ?`,
+        [routing.agentId, resolveDeptSlugForWrite(routing.department), workspaceId, now, task.id],
       );
       run(
         `INSERT INTO events (id, type, agent_id, task_id, message, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -257,7 +259,7 @@ export async function runCeoDelegationSweep(): Promise<{ skippedReason?: string 
       );
       // W8.4: feed the re-homed card onto its department's campaign board.
       ensureCampaignForTask(task.id, {
-        workspaceId: task.workspace_id,
+        workspaceId,
         department: routing.department,
         title: task.title,
       });
