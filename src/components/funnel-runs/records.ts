@@ -38,11 +38,19 @@ export type CampaignFactsAnswer = CampaignFacts | { ok: false; problem: ViewProb
 
 // ── Stored records ──────────────────────────────────────────────────────────
 
-/** The newest event of one type by when it happened; events can arrive out of order. */
-export function latestEvent(events: Dict[], type: string): Dict | null {
+/**
+ * The newest event of one type; events can arrive out of order. With the name of the
+ * record in its body, the highest revision wins, then the later event of that revision.
+ */
+export function latestEvent(events: Dict[], type: string, record?: string): Dict | null {
+  const revision = (e: Dict) => (record ? Number(dictOf(dictOf(e.body)[record]).revision) || 0 : 0);
   return events
     .filter((e) => e.event_type === type)
-    .reduce<Dict | null>((best, e) => (best && String(best.occurred_at) > String(e.occurred_at) ? best : e), null);
+    .reduce<Dict | null>((best, e) => {
+      if (!best) return e;
+      const ahead = revision(best) - revision(e);
+      return ahead > 0 || (ahead === 0 && String(best.occurred_at) > String(e.occurred_at)) ? best : e;
+    }, null);
 }
 
 /** One entry for each alert, its newest stored state; recovered ones are left out. */
@@ -85,10 +93,10 @@ function rulesOf(raw: unknown): string[] {
   });
 }
 
-/** Where visitors go, from the newer of the stored destination and the last routing event. */
+/** Where visitors go, from the newer of the stored destination and the newest routing event. */
 export function currentRouting(projected: unknown, events: Dict[]): Routing | null {
   const table = isFunnelObject(projected) ? projected : null;
-  const body = dictOf(latestEvent(events, 'routing')?.body);
+  const body = dictOf(latestEvent(events, 'routing', 'destination')?.body);
   const told = isFunnelObject(body.destination) ? body.destination : null;
   const record = told && (!table || Number(told.revision) >= Number(table.revision)) ? told : table;
   if (!record) return null;
