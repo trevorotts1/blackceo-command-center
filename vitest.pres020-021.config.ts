@@ -1,3 +1,4 @@
+import './tests/setup/no-real-launchctl';
 import { defineConfig } from 'vitest/config';
 import path from 'path';
 

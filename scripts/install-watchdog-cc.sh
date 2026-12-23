@@ -54,6 +54,11 @@
 #
 # TEST HOOKS (never used in production): WATCHDOG_INSTALL_PLATFORM forces the
 # darwin/linux branch, so both paths can be proved on one machine.
+# WATCHDOG_INSTALL_NO_LAUNCHCTL=1, set only by tests/setup/no-real-launchctl.*,
+# skips every launchctl call and prints each one it skipped: launchd loads into
+# gui/<uid> whatever HOME says, so a test would replace the live job of the Mac
+# it runs on. NODE_TEST_CONTEXT, which only Node's own test runner sets, does the
+# same for a new test that forgot that setup. With neither set, nothing changes.
 
 set -uo pipefail
 
@@ -89,6 +94,13 @@ _log()  { printf '[install-watchdog-cc] %s\n' "$*" >&2; }
 _ok()   { printf '[install-watchdog-cc OK] %s\n' "$*" >&2; }
 _warn() { printf '[install-watchdog-cc WARN] %s\n' "$*" >&2; }
 _err()  { printf '[install-watchdog-cc ERROR] %s\n' "$*" >&2; }
+
+# TEST HOOK (see the header). fd 3, because the callers send launchctl's own
+# output to /dev/null; non-zero, because nothing was loaded.
+if [[ -n "${WATCHDOG_INSTALL_NO_LAUNCHCTL:-}${NODE_TEST_CONTEXT:-}" ]]; then
+  exec 3>&2
+  launchctl() { printf '[install-watchdog-cc] TEST HOOK: SKIPPED launchctl %s\n' "$*" >&3; return 1; }
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

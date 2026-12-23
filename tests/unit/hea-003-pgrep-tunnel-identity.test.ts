@@ -21,6 +21,7 @@
  * Run: node --import tsx --test tests/unit/hea-003-pgrep-tunnel-identity.test.ts
  */
 
+import '../setup/no-real-launchctl';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

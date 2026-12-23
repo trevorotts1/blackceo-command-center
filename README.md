@@ -239,6 +239,10 @@ Append one entry to `PROVIDER_DISCOVERY` in **`src/lib/studio/provider-discovery
 
 Run the discovery unit test with `npm run test:unit`.
 
+> **Running tests on a Mac that runs a live Command Center.** No test reaches that Mac's real `launchctl`, so the live `com.blackceo.watchdog-cc` job is safe from `npm run test:unit`, a single test file run by hand, a `.test.sh` run with `bash`, vitest and Playwright. `tests/setup/no-real-launchctl.ts` (and its `.sh` twin) does it, and `tests/unit/launchd-isolation-guard.test.ts` fails when a test that names the deploy, the installer or the updater does not load it. **A new test file is fully covered only once it has that line, and a new `.test.sh` not at all until then, so add it before the first run.**
+>
+> Only launchd is covered. Some tests still reach the machine's real pm2 (a read-only process listing), its port 4000 (`npx playwright test` reads the live app there; two unit tests post to it for task ids it does not have) and, on Linux, the user's crontab (the deploy tests install the watchdog line).
+
 ## Operator Research — provider auto-discovery (v4.1.5)
 
 The Operator Console **Research** sub-module (`/operator/research`) runs live, grounded web search. The provider is **not hardcoded** — it is discovered at runtime from your environment and the OpenClaw secret files (same hydration contract as Studio), so a box "just works" the moment a search key exists. Results are saved to the operator vault so they show up in **Memory** and the **All Searches** bucket.

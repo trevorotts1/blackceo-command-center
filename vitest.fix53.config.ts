@@ -1,5 +1,6 @@
 // FIX 53 proof-only config: mirrors vitest.config.ts alias/env, narrows include
 // to the fix53 stage-timings GET suite so the proof run is scope-local.
+import './tests/setup/no-real-launchctl';
 import { defineConfig } from 'vitest/config';
 import path from 'path';
 

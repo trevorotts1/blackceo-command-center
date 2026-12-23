@@ -24,6 +24,7 @@
 # Run:  bash scripts/l21-remote-db-guards.test.sh
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/setup/no-real-launchctl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

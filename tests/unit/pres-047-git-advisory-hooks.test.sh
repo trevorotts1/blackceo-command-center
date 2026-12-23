@@ -39,6 +39,7 @@
 # ============================================================================
 
 set -uo pipefail   # deliberately NOT -e: several invocations exit non-zero by design
+source "$(dirname "${BASH_SOURCE[0]}")/../setup/no-real-launchctl.sh"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WT="$(cd "$HERE/../.." && pwd)"

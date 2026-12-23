@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in front of the machine's launchctl for the whole test run; see ../no-real-launchctl.ts.
+echo "[tests/setup] SKIPPED launchctl $* (no test may reach the real one)" >&2
+exit 1
