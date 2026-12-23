@@ -84,7 +84,7 @@ export async function campaignFactsFor(headers: Headers, runId: string): Promise
   const events = listFunnelEvents(scope, run.run_id);
   const registered = campaignOf(row?.payload_json ?? '{}');
   // The events route stores a `run` event without touching the registration, so the higher revision wins.
-  const told = dictOf(dictOf(latestEvent(events, 'run')?.body).campaign);
+  const told = dictOf(dictOf(latestEvent(events, 'run', 'campaign')?.body).campaign);
   const campaign = Number(told.revision) > Number(registered.revision ?? 0) ? told : registered;
 
   // An approval is known from the stage that waits on it, from its own stored copy, or both.

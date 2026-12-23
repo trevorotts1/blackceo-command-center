@@ -38,6 +38,7 @@ import { POST as eventsPOST } from '../../src/app/api/funnel-runs/[id]/events/ro
 import { POST as actionsPOST } from '../../src/app/api/funnel-runs/[id]/actions/route';
 import { GET as reportsGET } from '../../src/app/api/funnel-runs/[id]/reports/route';
 import { GET as previewGET } from '../../src/app/api/files/preview/route';
+import { resolveRouteFixture } from '../../scripts/responsive-route-inventory.mjs';
 
 const SRC = path.resolve(__dirname, '..', '..', 'src');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'f54-work-'));
@@ -332,6 +333,17 @@ test('F54-A1 the three statuses follow a newer stored campaign record, never an 
   await onCampaign(A, id, (page) => assert.match(page.panel('status'), /BuildingBuilt and checked.*AdsRunning.*TestPlanned, not started/));
 });
 
+test('F54FU1-A4 of two stored run events that arrive out of order, the statuses follow the highest revision', async () => {
+  const id = await register(A);
+  const campaign = (revision: number, build: string, at: string) =>
+    ({ event_type: 'run', occurred_at: at, body: { campaign: { revision, build_state: build, provider_delivery_state: 'absent', experiment_state: 'none' } } });
+  await tell(A, id, campaign(3, 'verified', '2026-12-22T14:00:00Z'));
+  await tell(A, id, campaign(2, 'failed', '2026-12-22T14:05:00Z'));
+  await onCampaign(A, id, (page) => assert.match(page.panel('status'), /BuildingBuilt and checked/));
+  await tell(A, id, campaign(4, 'waiting', '2026-12-22T13:00:00Z'));
+  await onCampaign(A, id, (page) => assert.match(page.panel('status'), /BuildingWaiting/));
+});
+
 test('F54-A1 stale: old sources are named, and a failed re-read keeps the page but says it may be old', async () => {
   const id = await register(A, { goal: 'Fill the class' });
   await tell(A, id, {
@@ -490,6 +502,26 @@ test('F54-A4 routing shows the stored address, pages, rules, default, versions a
   await onCampaign(A, id, (page) => assert.match(page.panel('routing'), /Main address: https:\/\/www\.example\.com\/new/));
 });
 
+test('F54FU1-A4 of two stored routing events that arrive out of order, the highest revision is shown, and the later one of the same revision', async () => {
+  const id = await register(A);
+  const routing = (revision: number, address: string, at: string, tests: Dict[] = []) => {
+    const told = destination(A, id, { revision }) as { pages: Dict[] };
+    told.pages[0].address = `https://www.example.com/${address}`;
+    return { event_type: 'routing', occurred_at: at, body: { destination: told, active_tests: tests } };
+  };
+  await tell(A, id, routing(3, 'three', '2026-12-22T14:00:00Z'));
+  await tell(A, id, routing(2, 'two', '2026-12-22T14:05:00Z'));
+  await onCampaign(A, id, (page) => {
+    assert.match(page.panel('routing'), /Main address: https:\/\/www\.example\.com\/three/);
+    assert.doesNotMatch(page.panel('routing'), /Test: Running/);
+  });
+  // A test starts on the same pages: same revision, later event.
+  await tell(A, id, routing(3, 'three', '2026-12-22T14:10:00Z', [{ page_key: 'solo', experiment_id: 'exp-1' }]));
+  await onCampaign(A, id, (page) => assert.match(page.panel('routing'), /example\.com\/three.*Test: Running/));
+  await tell(A, id, routing(4, 'four', '2026-12-22T13:00:00Z'));
+  await onCampaign(A, id, (page) => assert.match(page.panel('routing'), /Main address: https:\/\/www\.example\.com\/four/));
+});
+
 test('F54-A4 alerts come from both stores, once each, newest state, never a recovered one', async () => {
   const id = await register(A);
   const scope = { companyId: A.companyId, locationId: 'location-a' };
@@ -541,7 +573,7 @@ test('F54-A7 the rule is the one value in funnel-surfaces, and the menu files ho
   assert.equal(funnelEntryShows(FUNNEL_MENU_SHOW_RULE, true), true);
   assert.equal(funnelEntryShows(FUNNEL_MENU_SHOW_RULE, false), false);
   assert.equal(funnelEntryShows('never', true), false, 'changing the value changes the menu');
-  for (const file of ['AppShell.tsx', 'MobileNav.tsx']) {
+  for (const file of ['AppShell.tsx', 'MobileNav.tsx', 'Header.tsx']) {
     const source = fs.readFileSync(path.join(SRC, 'components', file), 'utf8');
     for (const own of [FUNNEL_OPEN_PATH_PREFIX + "'", FUNNEL_MENU_LABEL, FUNNEL_MENU_SHOW_RULE, 'funnel-surfaces']) {
       assert.ok(!source.includes(own), `${file} must not hold ${own}`);
@@ -738,4 +770,13 @@ test('F54 the terminology page tells a funnel run from a board campaign', () => 
   const lines = fs.readFileSync(path.join(SRC, '..', 'docs', 'TERMINOLOGY.md'), 'utf8').split('\n').filter((l) => l.includes('**funnel run**'));
   assert.equal(lines.length, 1);
   assert.match(lines[0], /is not a board \*\*campaign\*\*/);
+});
+
+test('F54FU1-A5 the responsive audit opens a stored campaign, and invents none when there is no database', async () => {
+  await register(A);
+  const [first] = queryAll<{ run_id: string }>('SELECT run_id FROM funnel_runs ORDER BY rowid LIMIT 1');
+  const route = (dbPaths: string[]) => resolveRouteFixture(`${FUNNEL_OPEN_PATH_PREFIX}/[id]`, { dbPaths });
+  assert.equal(route([process.env.DATABASE_PATH!]).href, funnelOpenPath(first.run_id));
+  assert.equal(route([]).unresolved, true);
+  assert.match(String(route([]).reason), /no live "funnel_runs" row found/);
 });
