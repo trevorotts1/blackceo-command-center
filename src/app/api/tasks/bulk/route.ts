@@ -31,6 +31,7 @@ import { collectCompletionEvidence, noEvidenceMessage, type CompletionEvidence }
 import { validateExecutionCompletion } from '@/lib/execution-attempts';
 import { queryOne, run } from '@/lib/db';
 import { broadcast } from '@/lib/events';
+import { activeCardSql } from '@/lib/agents/active-card';
 import { evaluatePresentationsCompletionGate } from '@/lib/presentations-cert-gate';
 import { checkTriad } from '@/lib/sops';
 import { recordStatusEvent } from '@/lib/task-lifecycle';
@@ -306,13 +307,13 @@ export async function POST(request: NextRequest) {
               continue;
             }
 
-            // Verify agent exists
+            // Verify agent exists and is a live card
             const agent = queryOne<{ id: string; name: string }>(
-              'SELECT id, name FROM agents WHERE id = ?',
+              `SELECT a.id, a.name FROM agents a WHERE a.id = ? AND ${activeCardSql('a')}`,
               [agentId],
             );
             if (!agent) {
-              results.push({ taskId, ok: false, error: `Agent ${agentId} not found` });
+              results.push({ taskId, ok: false, error: `Agent ${agentId} not found or no longer active` });
               continue;
             }
 

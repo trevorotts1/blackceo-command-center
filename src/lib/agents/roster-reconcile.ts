@@ -34,7 +34,10 @@
  * THE RULE HERE — one active row per registered agent:
  *   A row is ACTIVE when its own id (or its explicit `openclaw_agent_id`) is an id
  *   the runtime registers. Any other row is marked INACTIVE. Never deleted and
- *   never renamed from a client's choice.
+ *   never renamed from a client's choice. When several rows are the same
+ *   registered agent, the one a live workspace names as its head stays active
+ *   (table order decides between two heads, and when none is a head): retiring
+ *   it would leave every workspace it heads with no live head.
  *
  *   A registered agent with NO row gets one, because otherwise the board cannot
  *   show it and — on this Mac — the CEO (`main`) has no row to carry
@@ -242,6 +245,15 @@ export function reconcileAgentRoster(
     }[]).map((r) => r.head_agent_id),
   );
 
+  const liveHeadIds = new Set(
+    (db.prepare(`SELECT head_agent_id FROM workspaces WHERE head_agent_id IS NOT NULL${
+      hasColumn(db, 'workspaces', 'archived_at') ? ' AND archived_at IS NULL' : ''}`).all() as {
+      head_agent_id: string;
+    }[]).map((r) => r.head_agent_id),
+  );
+  // Stable sort: heads of live workspaces first, table order otherwise.
+  rows.sort((a, b) => Number(liveHeadIds.has(b.id)) - Number(liveHeadIds.has(a.id)));
+
   const now = new Date().toISOString();
   const setActive = db.prepare('UPDATE agents SET is_active = ?, updated_at = ? WHERE id = ?');
   const setName = db.prepare('UPDATE agents SET name = ?, updated_at = ? WHERE id = ?');
@@ -270,7 +282,7 @@ export function reconcileAgentRoster(
         (inClientTeam && !skill23Artifact) ||
         (row.workspace_id === null && !isShippedSeedRow(row));
       const want = keep ? 1 : 0;
-      // One active row per registered id: the first row that IS that id wins.
+      // One active row per registered id: the first row that IS that id wins (live heads were sorted first).
       if (regId !== null && activeRowFor.has(regId)) {
         if ((row.is_active ?? 1) !== 0) {
           setActive.run(0, now, row.id);

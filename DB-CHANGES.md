@@ -270,13 +270,13 @@ One additive table beside phase one's F51 tables, touching none of them. The
 read/write model is `src/lib/funnel-studio-pair.ts`; its tests are
 `tests/unit/funnel-studio-pair.test.ts`.
 
-## 1. Migration 195 `funnel_studio_pairing`
+## 1. Migration 196 `funnel_studio_pairing`
 
-**Placeholder id:** `195` is a placeholder; the integrator allocates the final
-id after the last merge of main. The body is additive (`CREATE TABLE IF NOT
-EXISTS`), so a renumber is harmless. `src/lib/db/schema.ts` and migration 195
+**Placeholder id:** `195` was a placeholder; allocated final id `196` on the
+merge with phase one (F53FU1 keeps `195`). The body is additive (`CREATE TABLE IF NOT
+EXISTS`), so a renumber is harmless. `src/lib/db/schema.ts` and migration 196
 declare the same table column-for-column (schema.ts for fresh databases,
-migration 195 for existing ones). Running it twice is a no-op.
+migration 196 for existing ones). Running it twice is a no-op.
 
 | Column | Holds |
 | --- | --- |
@@ -300,7 +300,7 @@ or company row.
 - `tests/unit/funnel-studio-pair.test.ts` checks the app's pairing wire shape,
   the pass signature and exact 60-second life, owner-only access, unpaired
   "not connected", no private half in any answer, log or database row, the
-  unreachable OpenClaw gateway case, and that migration 195 is additive and
+  unreachable OpenClaw gateway case, and that migration 196 is additive and
   safe to run twice.
 - A suite that hard-codes the composed migration count or max id (see
   `tests/unit/council-migration.test.ts`) needs its pinned number re-derived

@@ -9939,15 +9939,33 @@ export const migrations: Migration[] = [
     },
   },
 
+  {
+    id: '195',
+    name: 'approval_requests_plan_answers',
+    up: (db) => {
+      // F53FU1: a plan_build request may carry the owner's two PLAN MODE
+      // answers (publish and re-entry). Additive nullable column; a second run
+      // is a no-op and every existing row keeps NULL.
+      console.log('[Migration 195] approval_requests.plan_answers...');
+      const cols = (db.prepare('PRAGMA table_info(approval_requests)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.includes('plan_answers')) {
+        console.log('[Migration 195] approval_requests.plan_answers already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE approval_requests ADD COLUMN plan_answers TEXT');
+      console.log('[Migration 195] approval_requests.plan_answers added');
+    },
+  },
+
   // -------------------------------------------------------------------------
   // F117 — Command Center pairing with Funnel Studio (CC1). One additive table
   // beside phase one's F51 tables; nothing existing is changed. Holds the public
   // key, the app's box/company ids and the two addresses — never the private
   // half (kept in a 0600 file only this process can read). Safe to run twice.
-  // Placeholder id: the integrator allocates the final id after the last merge.
+  // Placeholder id 195 was allocated 196 on merge: phase one's F53FU1 keeps 195.
   // -------------------------------------------------------------------------
   {
-    id: '195',
+    id: '196',
     name: 'funnel_studio_pairing',
     up: (db) => {
       db.exec(`
@@ -9963,7 +9981,7 @@ export const migrations: Migration[] = [
           updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         )
       `);
-      console.log('[Migration 195] Funnel Studio pairing table ready');
+      console.log('[Migration 196] Funnel Studio pairing table ready');
     },
   },
 ];

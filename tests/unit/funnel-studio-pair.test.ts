@@ -570,7 +570,7 @@ test('a missing or mismatched private key refuses the pass instead of signing', 
   assert.equal(mismatched.json?.signature, undefined);
 });
 
-test('migration 195 is additive, idempotent, single-row and holds no private key column', () => {
+test('migration 196 is additive, idempotent, single-row and holds no private key column', () => {
   assert.match(schema, /CREATE TABLE IF NOT EXISTS funnel_studio_pairing/);
   const migration = migrations.find((candidate) => candidate.name === 'funnel_studio_pairing');
   assert.ok(migration, 'the F117 migration is registered');

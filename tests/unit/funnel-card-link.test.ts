@@ -193,13 +193,14 @@ test('K02-A1 the card face and the card detail each wire the link in exactly one
 
 test('K02-A2 the run id is read from the card campaign id in both forms K01 writes', () => {
   assert.equal(runIdFromCampaignId('ufa-run-abc'), 'run-abc');
-  assert.equal(runIdFromCampaignId('ufa-co-1:run-abc'), 'run-abc');
+  assert.equal(runIdFromCampaignId('ufa-run:2026:a'), 'run:2026:a');
+  assert.equal(runIdFromCampaignId('ufa-co-1:run-abc'), 'co-1:run-abc');
   assert.equal(runIdFromCampaignId('not-a-campaign-id'), null);
   assert.equal(runIdFromCampaignId('ufa-'), null);
   assert.equal(runIdFromCampaignId('ufa-co-1:'), null);
   assert.equal(runIdFromCampaignId(null), null);
   assert.equal(runIdFromCampaignId(undefined), null);
-  assert.equal(funnelCardHref('ufa-co-1:run-abc'), funnelOpenPath('run-abc'));
+  assert.equal(funnelCardHref('ufa-co-1:run-abc'), funnelOpenPath(encodeURIComponent('co-1:run-abc')));
   assert.equal(isFunnelCampaignCard({ source: 'funnel-campaign' }), true);
   assert.equal(isFunnelCampaignCard({ source: 'funnel' }), false);
   assert.equal(isFunnelCampaignCard(null), false);

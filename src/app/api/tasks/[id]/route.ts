@@ -1,6 +1,6 @@
 import { noteReassignment } from '@/lib/routing/corrections';
 import { validateExecutionCompletion, completeExecution, linkDeliverableToExecution } from '@/lib/execution-attempts';
-import { assignmentCompany, assertAgentCompany, assertTaskCompany, TaskAgentAccessError } from '@/lib/task-agent-assignment';
+import { assignmentCompany, assertAgentCompany, assertAssignableAgent, assertTaskCompany, TaskAgentAccessError } from '@/lib/task-agent-assignment';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext } from '@/lib/auth/tenant-context';
 import { v4 as uuidv4 } from 'uuid';
@@ -123,6 +123,10 @@ export async function PATCH(
     const existing = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [id]);
     if (!existing) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+    // Only a CHANGED assignee needs a live card: a save that repeats the old one still goes through.
+    if (agentCompanyId && validatedData.assigned_agent_id !== existing.assigned_agent_id) {
+      assertAssignableAgent(getDb(), validatedData.assigned_agent_id, agentCompanyId);
     }
 
     if (validatedData.status === 'review') {

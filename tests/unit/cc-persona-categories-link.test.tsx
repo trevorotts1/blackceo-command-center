@@ -6,6 +6,7 @@
  *
  * npx vitest run --config vitest.component.config.ts tests/unit/cc-persona-categories-link.test.tsx
  */
+import './_isolated-db';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react';
 

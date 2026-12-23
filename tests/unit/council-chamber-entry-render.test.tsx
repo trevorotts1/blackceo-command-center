@@ -30,6 +30,7 @@
  *
  * npx vitest run --config vitest.component.config.ts
  */
+import './_isolated-db';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, cleanup, within, fireEvent } from '@testing-library/react';
 import fs from 'node:fs';

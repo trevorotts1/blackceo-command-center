@@ -339,6 +339,17 @@ test('K01-A7 two companies with one run id keep separate rows and cards', async 
   assert.deepEqual(listFunnelCards(runId), [], 'an ambiguous run id never mixes companies');
 });
 
+test("K01FU1-A3 a campaign in a workspace with no company is filed under the event's company, never 'default'", async () => {
+  const workspaceId = `ws-${randomUUID()}`;
+  const now = new Date().toISOString();
+  run('INSERT INTO workspaces (id, slug, name, company_id, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)', [workspaceId, workspaceId, 'No company', now, now]);
+  const runId = newRun();
+  assert.equal((await applyStepEvent(step('acme', runId, 'plan', 'working', { workspace_id: workspaceId }))).applied, true);
+
+  assert.deepEqual(listFunnelCards(runId, 'default'), [], "nothing is filed under 'default'");
+  assert.deepEqual(listFunnelCards(runId, 'acme').map((c) => [c.stage_slug, c.company_id]), [['main', 'acme'], ['plan', 'acme']]);
+});
+
 test('a missing department board falls back to Marketing, then General', async () => {
   for (const [boards, expected] of [[['marketing', 'general-task'], 'marketing'], [['general-task'], 'general-task']] as const) {
     const co = company([...boards]);

@@ -41,7 +41,7 @@ export const FUNNEL_STUDIO_PRIVATE_KEY_FILE_ENV = 'FUNNEL_STUDIO_PRIVATE_KEY_FIL
 /** A pass is good for 60 seconds, one use (docs/CONTRACT.md section 6). */
 export const FUNNEL_STUDIO_PASS_TTL_SECONDS = 60;
 
-/** The one additive table, written by migration 195 (DB-CHANGES.md). */
+/** The one additive table, written by migration 196 (DB-CHANGES.md). */
 export const FUNNEL_STUDIO_PAIRING_TABLE = 'funnel_studio_pairing';
 
 const ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
