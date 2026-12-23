@@ -18,9 +18,9 @@
  *   cancelled          (archived)    open cards only; finished cards stay
  *
  * This file sends nothing itself and only broadcasts task_created/task_updated.
- * Two paths outside it still message the owner about a funnel card: the owner
- * fan-out in jobs/trust-engine.ts (any card blocked on the owner) and the done
- * notice inside transition(). Both need their own source exclusion.
+ * Two outer paths exclude funnel cards by source so they never message the
+ * owner about one: the owner fan-out in jobs/trust-engine.ts (a blocked card)
+ * and the done notice inside transition().
  */
 import { realpathSync } from 'fs';
 import path from 'path';

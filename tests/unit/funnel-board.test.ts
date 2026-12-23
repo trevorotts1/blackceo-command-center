@@ -1,7 +1,6 @@
 /**
  * funnel-board.test.ts (K01): campaign cards on the board. Test names carry the
- * acceptance row they prove. The one `todo` test is a real failure whose fix is
- * in a file K01 does not own; it passes once that file excludes funnel cards.
+ * acceptance row they prove.
  */
 process.env.OWNER_NOTIFY_TELEGRAM_DISABLED = '1';
 process.env.INTAKE_ADVANCE_GRACE_SECONDS = '0';
@@ -276,13 +275,36 @@ test('K01-A5 waiting_on_owner: owner audience, approval stored, no owner questio
   assert.equal(queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM owner_questions WHERE task_id LIKE ?', [`ufa-${runId}%`])!.n, 0);
 });
 
-test('K01-A4 K01-A5 the report-back job does not pick a waiting funnel card for the owner chat', {
-  todo: 'src/lib/jobs/trust-engine.ts loadOpenFanoutItems() selects every card blocked on the owner',
-}, async () => {
+test('K01-A4 K01-A5 the report-back job does not pick a waiting funnel card for the owner chat', async () => {
   const co = company();
   const runId = newRun();
   await applyStepEvent(step(co, runId, 'ads', 'waiting_on_owner', { approval_id: 'apr-4' }));
   assert.deepEqual(loadOpenFanoutItems().filter((i) => i.task_id?.startsWith(`ufa-${runId}`)).map((i) => i.task_id), []);
+});
+
+test('K01-A4 the done move sends the owner no completion notice for a funnel card', async () => {
+  const co = company();
+  const runId = newRun();
+  const noticeBase = fs.mkdtempSync(path.join(os.tmpdir(), 'funnel-notice-'));
+  const savedBase = process.env.OPENCLAW_WORKSPACE_PATH;
+  const savedGate = process.env.OWNER_NOTIFY_TELEGRAM_DISABLED;
+  process.env.OPENCLAW_WORKSPACE_PATH = noticeBase;
+  delete process.env.OWNER_NOTIFY_TELEGRAM_DISABLED;
+  try {
+    await applyStepEvent(step(co, runId, 'plan', 'done', { result_ref: 'plan.html' }));
+    await applyStepEvent(step(co, runId, 'pages', 'done', { result_ref: 'https://example.com/live' }));
+    assert.equal(lane(runId, co, 'main'), 'done', 'every stage done with a live page finishes the main card');
+    const log = path.join(noticeBase, 'notification-failures.jsonl');
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+    const notices = lines.filter((l) => l.includes('"kind":"owner_undeliverable"') && l.includes(runId));
+    assert.deepEqual(notices, [], 'a funnel card must never trigger the owner completion notice');
+  } finally {
+    if (savedBase === undefined) delete process.env.OPENCLAW_WORKSPACE_PATH;
+    else process.env.OPENCLAW_WORKSPACE_PATH = savedBase;
+    if (savedGate === undefined) delete process.env.OWNER_NOTIFY_TELEGRAM_DISABLED;
+    else process.env.OWNER_NOTIFY_TELEGRAM_DISABLED = savedGate;
+    fs.rmSync(noticeBase, { recursive: true, force: true });
+  }
 });
 
 test('K01-A6 cancelled archives the open cards with a note and leaves finished ones', async () => {
