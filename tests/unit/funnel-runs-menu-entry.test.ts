@@ -53,6 +53,8 @@ Object.assign(globalThis, {
   // The header's other reads are not part of this test.
   fetch: async () => Response.json({ error: 'not part of this test' }, { status: 404 }),
 });
+// react-dom reads it on load. Node has its own from 21 on; GitHub's Node 20 has none.
+Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
 
 interface Screen { header: HTMLElement; menu: HTMLElement; asked: () => number; settle: (work?: () => void) => Promise<void> }
 
