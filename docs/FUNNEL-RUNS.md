@@ -94,7 +94,7 @@ is a conflict (`409`).
 | `event_type` | Shape | Notes |
 | --- | --- | --- |
 | `step` | `step_event` | `step` from the fixed list (`steps.json`), `state` one of `waiting`, `now`, `done`, `failed`, `line`, optional `command_id` + `command_outcome` (`done` or `refused`, together), `stage`, `stage_state`, `approval_id`, `result_ref`, `origin`, `links`. |
-| `card` | `card_event` | `card_kind` one of `ad`, `audience_plan`, `page`, `quiz`, `report`, `question`; `record`, `title`, `state`, optional `html_file`, `pictures`, `content`, `next_actions`. A `page` card needs `html_file` and `record.revision`. |
+| `card` | `card_event` | `card_kind` one of `ad`, `audience_plan`, `page`, `quiz`, `report`, `question`, or an app kind: `picture`, `stopped`, `block_map`, `history_list`, `versions_list`, `map`, `links`, `tile_data`, `tile_request`, `quiz_steps`, `design` (its `content` is stored as sent); `record`, `title`, `state`, optional `html_file`, `pictures`, `content`, `next_actions`. A `page` card needs `html_file` and `record.revision`. |
 | `mode` | `named_event` | `body: { "working_mode": "do_it_for_me" \| "drive_it_myself" }`. The latest `mode` event is the `mode` the read route returns. |
 | `alert` | `named_event` | `body: { "alert": <alert shape> }`. |
 | `routing` | `named_event` | `body: { "destination": {...}, "active_tests": [...] }`. |

@@ -9,7 +9,7 @@
  */
 import { useEffect, useState } from 'react';
 import { funnelRunExists } from '@/app/funnel-runs/actions';
-import { FUNNEL_MENU_LABEL, FUNNEL_MENU_SHOW_RULE, FUNNEL_OPEN_PATH_PREFIX } from '@/lib/funnel-surfaces';
+import { FUNNEL_MENU_SHOW_RULE, FUNNEL_RUNS_LABEL, FUNNEL_RUNS_PATH } from '@/lib/funnel-surfaces';
 
 export function funnelEntryShows(rule: string, runExists: boolean): boolean {
   return rule === 'where a funnel run exists' && runExists;
@@ -24,7 +24,7 @@ export function useFunnelEntry(): { show: boolean; href: string; label: string }
   }, []);
   return {
     show: funnelEntryShows(FUNNEL_MENU_SHOW_RULE, runExists),
-    href: FUNNEL_OPEN_PATH_PREFIX,
-    label: FUNNEL_MENU_LABEL,
+    href: FUNNEL_RUNS_PATH,
+    label: FUNNEL_RUNS_LABEL,
   };
 }

@@ -13,7 +13,7 @@ import {
 } from '@/lib/nav-gating';
 import { useAdToTextEntry } from '@/components/AdToTextEntryProvider';
 import { useCouncilEntry } from '@/components/council/useCouncilEntry';
-import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
+import { useFunnelEntry } from '@/components/funnel-studio-frame/useFunnelEntry';
 
 interface MobileNavItem {
   href: string;
