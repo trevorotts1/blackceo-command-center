@@ -17,7 +17,26 @@ export const FUNNEL_STUDIO_DOORS_APP_PATH = '/api/v1/doors';
 export const FUNNEL_STUDIO_APP_UNREACHABLE_MESSAGE =
   'The app cannot be reached right now. Your work is saved there. Try again in a few minutes.';
 
+export const FUNNEL_STUDIO_ANSWER_LOST_MESSAGE =
+  'This was sent to the app, but its answer did not arrive. Do not send it again; read its status first.';
+
 const NO_STORE = { 'cache-control': 'no-store' };
+
+/** The connection was never made, so nothing was sent. */
+const NEVER_CONNECTED = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/** True when the call may have reached the app: it timed out, or broke off for a reason other than never connecting. */
+function mayHaveBeenSent(err: unknown): boolean {
+  const { name, cause } = (err ?? {}) as { name?: string; cause?: { code?: string } };
+  return name === 'TimeoutError' || (cause !== undefined && !NEVER_CONNECTED.has(cause?.code ?? ''));
+}
 
 export function refuse(status: number, refusal: string, message: string): NextResponse {
   return NextResponse.json({ ok: false, refusal, message }, { status, headers: NO_STORE });
@@ -89,7 +108,8 @@ export async function callFunnelStudioDoor(
       redirect: 'error',
       signal: AbortSignal.timeout(15_000),
     });
-  } catch {
+  } catch (err) {
+    if (mayHaveBeenSent(err)) return refuse(504, 'answer_lost', FUNNEL_STUDIO_ANSWER_LOST_MESSAGE);
     return refuse(503, 'app_unreachable', FUNNEL_STUDIO_APP_UNREACHABLE_MESSAGE);
   }
 
@@ -97,7 +117,7 @@ export async function callFunnelStudioDoor(
   try {
     answer = await response.text();
   } catch {
-    return refuse(502, 'door_unavailable', 'Funnel Studio could not answer this call right now.');
+    return refuse(504, 'answer_lost', FUNNEL_STUDIO_ANSWER_LOST_MESSAGE);
   }
   const headers: Record<string, string> = { 'cache-control': 'no-store' };
   const contentType = response.headers.get('content-type');

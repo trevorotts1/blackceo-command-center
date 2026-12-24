@@ -629,6 +629,23 @@ test('F120-A4: no call that decides an approval can be forwarded', async () => {
 // Failure paths and malformed input.
 // ---------------------------------------------------------------------------
 
+test('F115-A2: a call that was sent and lost its answer says so, and one that never left says the app cannot be reached', async () => {
+  await pairBox();
+  const failed = (cause?: unknown) => new TypeError('fetch failed', { cause });
+  const cases: Array<[() => Response, number, string]> = [
+    [() => { throw new DOMException('timed out', 'TimeoutError'); }, 504, 'answer_lost'],
+    [() => { throw failed({ code: 'UND_ERR_SOCKET' }); }, 504, 'answer_lost'],
+    [() => { throw failed({ code: 'ECONNRESET' }); }, 504, 'answer_lost'],
+    [() => new Response(new ReadableStream({ start: (c) => c.error(new Error('cut')) }), { status: 200 }), 504, 'answer_lost'],
+    [() => { throw failed({ code: 'ECONNREFUSED' }); }, 503, 'app_unreachable'],
+    [() => { throw failed({ code: 'UND_ERR_CONNECT_TIMEOUT' }); }, 503, 'app_unreachable'],
+  ];
+  for (const [handler, status, refusal] of cases) {
+    const out = await callDoor({ body: startChat(), handler });
+    assert.deepEqual([out.res.status, out.json?.refusal, out.calls.length], [status, refusal, 1]);
+  }
+});
+
 test('unpaired, missing key and unreachable app refuse cleanly and never resend', async () => {
   const unpaired = await callDoor({ body: startChat() });
   assert.equal(unpaired.res.status, 409);
