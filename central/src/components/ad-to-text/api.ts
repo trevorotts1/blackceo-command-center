@@ -5,6 +5,7 @@ export type Draft = { id: string; revision: number; step: number; answers: Answe
 export type KitItem = { variant: string; headline: string; body: string; url: string; imageUrl: string; width: number; height: number };
 export type Session = {
   pilotEveryMessage?: boolean;
+  inboundIssue?: {reason: 'delivery_readback_missing'; observed: number};
   handoffs?: {id:string;state:string;due:number;assignee:string;overdue:number}[];
   commandOrigin: string; installationId: string;
   companyId: string; locationId: string; workspaceId: string; companyName: string;

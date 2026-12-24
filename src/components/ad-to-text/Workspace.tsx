@@ -18,6 +18,13 @@ function shownAnswers(session: Session): Answers {
   };
 }
 
+function localChanges(session: Session, saved: Draft, current: Answers): Answers {
+  // Defaults visible in this draft are not user edits and must not overwrite
+  // newer values from another device during conflict recovery.
+  const baseline = shownAnswers({ ...session, draft: saved });
+  return Object.fromEntries(Object.entries(current).filter(([key, value]) => value !== baseline[key]));
+}
+
 export function Workspace({ initial }: { initial: Session }) {
   const [session, setSession] = useState(initial);
   function install(next: Session) {
@@ -187,7 +194,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
 
   async function reconcile() {
     await editAction(async () => {
-      const localChanged = Object.fromEntries(Object.entries(answerRef.current).filter(([key, value]) => value !== draftRef.current.answers[key]));
+      const localChanged = localChanges(session, draftRef.current, answerRef.current);
       const next = await getSession(id);
       if (next.draft.status.toLowerCase() !== 'draft') {
         setError('This campaign is no longer editable. Keep this tab open to reference your unsaved answers.');
