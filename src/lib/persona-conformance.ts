@@ -6,6 +6,7 @@ import { getDb } from '@/lib/db';
 import { latestExecution } from '@/lib/execution-attempts';
 import { personaBundleHash } from '@/lib/persona-state';
 import { shouldUsePersonaBlend } from '@/lib/tasks';
+import { ledgerDoneForTask } from '@/lib/presentations-cert-gate';
 import type Database from 'better-sqlite3';
 
 export interface PersonaConformanceResult { pass: boolean; reason: string }
@@ -161,6 +162,11 @@ export function requirePersonaConformanceForCompletion(taskId:string,db:Database
   }
   if(source==='build_deck_phase')return {pass:true,reason:'external_engine_phase_authority'};
   if(source==='build_deck'){
+   // U32a (R43): this card's own bound run ledger saying done (every unit done,
+   // its file on disk) is the completion proof — the legacy QC-row-plus-
+   // certificate clause below does not apply. Unbound or unfinished ledgers
+   // fall through to that clause unchanged.
+   if(ledgerDoneForTask(taskId))return {pass:true,reason:'external_engine_ledger_done'};
    const qc=db.prepare('SELECT passed,score FROM task_qc_results WHERE task_id=? ORDER BY scored_at DESC,rowid DESC LIMIT 1').get(taskId) as {passed:number;score:number}|undefined;
    return qc?.passed===1 && qc.score>=8 && task.process_certificate_sha ? {pass:true,reason:'external_engine_qc_authority'}:{pass:false,reason:'external_engine_qc_evidence_required'};
   }

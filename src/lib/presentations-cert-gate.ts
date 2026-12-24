@@ -143,10 +143,11 @@ function fileInsideRun(runDir: string, rel: unknown): string | null {
  * True when the run folder's ledger says the whole run is finished:
  *   1. units.json has units, and every one is state "done" with its file on disk;
  *   2. else ledger.jsonl's last line for each unit is done/skipped_done with its
- *      file on disk;
- *   3. else (no unit list at all) RUN.json's state is "done".
- * A unit list that exists and is NOT all done refuses — a stale RUN.json state
- * never overrides an unfinished ledger. Fail-soft: any unreadable input is false.
+ *      file on disk.
+ * RUN.json alone never closes a card (U32a-D2): with no unit record and no
+ * finished file on disk there is nothing to verify, whatever RUN.json claims.
+ * A unit list that exists and is NOT all done refuses. Fail-soft: any
+ * unreadable input is false.
  */
 export function ledgerSaysDone(runDir: string): boolean {
   try {
@@ -191,7 +192,7 @@ export function ledgerSaysDone(runDir: string): boolean {
       }
     }
 
-    return asRecord(readRunJson(path.join(runDir, 'RUN.json')))?.state === 'done';
+    return false;
   } catch {
     return false;
   }

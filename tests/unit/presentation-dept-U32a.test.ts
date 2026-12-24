@@ -56,6 +56,7 @@ process.on('exit', () => {
 type DbModule = typeof import('../../src/lib/db');
 type GateModule = typeof import('../../src/lib/presentations-cert-gate');
 type RunBindingsModule = typeof import('../../src/lib/presentation-run-bindings');
+type PersonaModule = typeof import('../../src/lib/persona-conformance');
 
 let run: DbModule['run'];
 let queryOne: DbModule['queryOne'];
@@ -64,6 +65,7 @@ let PATCH: (req: NextRequest, ctx: { params: Promise<{ id: string }> }) => Promi
 let ingestPOST: (req: NextRequest) => Promise<Response>;
 let bulkPOST: (req: NextRequest) => Promise<Response>;
 let gate: GateModule;
+let persona: PersonaModule;
 let registerPresentationRun: RunBindingsModule['registerPresentationRun'];
 
 let WS_ID = 'ws-u32a-presentations';
@@ -102,6 +104,7 @@ test.before(async () => {
   ingestPOST = (await import('../../src/app/api/tasks/ingest/route')).POST as typeof ingestPOST;
   bulkPOST = (await import('../../src/app/api/tasks/bulk/route')).POST as typeof bulkPOST;
   gate = await import('../../src/lib/presentations-cert-gate');
+  persona = await import('../../src/lib/persona-conformance');
   ({ registerPresentationRun } = await import('../../src/lib/presentation-run-bindings'));
 });
 
@@ -440,6 +443,67 @@ test('U32a-AT43: one PATCH sync closes a review card without a certificate; a ce
   assert.equal(rowB!.process_certificate_sha, CERT, 'the certificate present at close is recorded');
 });
 
+test('U32a-AT43/D1: one sync-shaped PATCH closes a build_deck review card; an unfinished ledger does not', async () => {
+  // The real producer shape (onboarding cc_board.sync_card -> patch_phase):
+  // card created by start_card has source build_deck; the sync PATCHes
+  // {phase_id:'LEDGER', status:'done', note} with bearer + HMAC headers only —
+  // no CF Access email, no agent id, no certificate, no QC row.
+  async function syncPatch(taskId: string): Promise<Response> {
+    const rawBody = JSON.stringify({
+      phase_id: 'LEDGER',
+      status: 'done',
+      note: 'Every piece in the run is finished.',
+    });
+    const req = new NextRequest(`http://localhost/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer u32a-sync-test-token',
+        'x-webhook-signature': createHmac('sha256', WEBHOOK_SECRET).update(rawBody).digest('hex'),
+      },
+      body: rawBody,
+    });
+    return PATCH(req, { params: Promise.resolve({ id: taskId }) });
+  }
+
+  const done = makeRun(`sync-shaped-${path.basename(ROOT)}`, { state: 'done', unitsState: 'done' });
+  const taskId = insertTask({ status: 'review', source: 'build_deck' });
+  bindRun(taskId, done.dir);
+  addDeliverable(taskId, done.file);
+  const qcRows = queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM task_qc_results WHERE task_id = ?', [taskId]);
+  assert.equal(qcRows!.n, 0, 'no QC row exists for the sync-shaped card');
+  assert.deepEqual(
+    persona.requirePersonaConformanceForCompletion(taskId),
+    { pass: true, reason: 'external_engine_ledger_done' },
+    'a ledger-done build_deck card passes the persona gate without QC row or certificate',
+  );
+
+  const res = await syncPatch(taskId);
+  const text = await res.text();
+  assert.equal(res.status, 200, `expected 200, got ${res.status}: ${text}`);
+  const row = queryOne<{ status: string; process_certificate_sha: string | null }>(
+    'SELECT status, process_certificate_sha FROM tasks WHERE id = ?',
+    [taskId],
+  );
+  assert.equal(row!.status, 'done');
+  assert.equal(row!.process_certificate_sha, null, 'no certificate was needed or invented');
+
+  // The exemption is the ledger, not a blanket build_deck bypass: a unit
+  // still started refuses at both the persona gate and the PATCH identity gate.
+  const unfinished = makeRun(`sync-unfinished-${path.basename(ROOT)}`, { state: 'done', unitsState: 'started' });
+  const blockedId = insertTask({ status: 'review', source: 'build_deck' });
+  bindRun(blockedId, unfinished.dir);
+  addDeliverable(blockedId, unfinished.file);
+  assert.deepEqual(
+    persona.requirePersonaConformanceForCompletion(blockedId),
+    { pass: false, reason: 'external_engine_qc_evidence_required' },
+  );
+  const blockedRes = await syncPatch(blockedId);
+  assert.equal(blockedRes.status, 403, `expected 403, got ${blockedRes.status}: ${await blockedRes.text()}`);
+  const blockedRow = queryOne<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [blockedId]);
+  assert.equal(blockedRow!.status, 'review');
+});
+
 test('U32a-AT43: an unfinished ledger, a missing unit file or another task\'s run never closes the card', () => {
   // (a) RUN.json says done but a unit is still started -> ledger wins, refuses.
   const started = makeRun(`not-done-${path.basename(ROOT)}`, { state: 'done', unitsState: 'started' });
@@ -478,12 +542,18 @@ test('U32a-AT43: an unfinished ledger, a missing unit file or another task\'s ru
   fs.writeFileSync(path.join(empty.dir, 'copy', 'slide-001.json'), '');
   assert.equal(gate.ledgerSaysDone(empty.dir), false);
 
-  // (c) RUN.json done with no unit list at all is accepted; a ledger last line
-  //     that says failed is not.
+  // (c) RUN.json done with no unit list at all never closes a card (U32a-D2):
+  //     no unit record and no finished file on disk means nothing to verify.
+  //     The same holds when a ledger file exists but holds no unit line.
   const runOnly = path.join(RUNS_ROOT, `run-only-${path.basename(ROOT)}`);
   fs.mkdirSync(runOnly, { recursive: true });
   fs.writeFileSync(path.join(runOnly, 'RUN.json'), JSON.stringify({ run: 'r', state: 'done' }));
-  assert.equal(gate.ledgerSaysDone(runOnly), true);
+  assert.equal(gate.ledgerSaysDone(runOnly), false);
+  const noUnitLines = path.join(RUNS_ROOT, `no-unit-lines-${path.basename(ROOT)}`);
+  fs.mkdirSync(noUnitLines, { recursive: true });
+  fs.writeFileSync(path.join(noUnitLines, 'RUN.json'), JSON.stringify({ run: 'r', state: 'done' }));
+  fs.writeFileSync(path.join(noUnitLines, 'ledger.jsonl'), '{"torn":');
+  assert.equal(gate.ledgerSaysDone(noUnitLines), false);
 
   const failed = makeRun(`ledger-failed-${path.basename(ROOT)}`, {
     writeUnits: false,

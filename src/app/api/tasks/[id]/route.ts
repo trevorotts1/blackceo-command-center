@@ -25,7 +25,7 @@ import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import { collectCompletionEvidence, noEvidenceMessage } from '@/lib/completion-evidence';
 import { notifyOwner } from '@/lib/notify';
 import { notifyOwnerAssigned, notifyOwnerDone } from '@/lib/owner-reports';
-import { evaluatePresentationsCompletionGate, PROCESS_CERTIFICATE_SHA_RE } from '@/lib/presentations-cert-gate';
+import { evaluatePresentationsCompletionGate, ledgerDoneForTask, PROCESS_CERTIFICATE_SHA_RE } from '@/lib/presentations-cert-gate';
 import { loadTaskRow } from '@/lib/board/task-row-projection';
 import { transition, TransitionError, type LifecycleState, LEGAL_TRANSITIONS, getArtifactDirLastActivity } from '@/lib/task-lifecycle';
 
@@ -195,11 +195,26 @@ export async function PATCH(
       }
     }
 
+    // U32a (R43): the signed producer's one ledger sync is the exception — a
+    // `build_deck` card bound to a run folder whose ledger says done (every
+    // unit done, its file on disk) may be closed by that sync, which carries
+    // bearer/HMAC (verified at the trust boundary) but no CF identity, no
+    // agent id, no certificate and no QC row. Any other review card still
+    // needs a verified human identity or an approving agent below.
+    const ledgerSyncOwnsCard =
+      validatedData.status === 'done' &&
+      existing.status === 'review' &&
+      !validatedData.updated_by_agent_id &&
+      !cfAccessEmail &&
+      String(existing.source ?? '').trim().toLowerCase() === 'build_deck' &&
+      ledgerDoneForTask(id);
+
     if (
       validatedData.status === 'done' &&
       existing.status === 'review' &&
       !validatedData.updated_by_agent_id &&
-      !cfAccessEmail
+      !cfAccessEmail &&
+      !ledgerSyncOwnsCard
     ) {
       return NextResponse.json(
         {
