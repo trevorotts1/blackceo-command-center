@@ -44,7 +44,7 @@ export function runIdFromCampaignId(campaignId: string | null | undefined): stri
 /** Where "Open campaign" leads, straight from funnel-surfaces.ts. */
 export function funnelCardHref(campaignId: string | null | undefined): string | null {
   const runId = runIdFromCampaignId(campaignId);
-  return runId ? funnelOpenPath(encodeURIComponent(runId)) : null;
+  return runId ? funnelOpenPath(runId) : null;
 }
 
 /** The "Run from: <door>" line K01 writes in the card's description. */

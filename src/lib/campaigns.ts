@@ -28,6 +28,7 @@
  * pre-existing boards keep working without a DDL migration in this branch.
  */
 
+import type Database from 'better-sqlite3';
 import { getDb, run } from '@/lib/db';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 
@@ -41,16 +42,16 @@ let companyColumnEnsured = false;
  * 135's publish_queue shape (TEXT DEFAULT 'default'). Best-effort: a failure
  * only degrades company scoping to legacy rows, never breaks task creation.
  */
-export function ensureCampaignCompanyColumn(): void {
-  if (companyColumnEnsured) return;
+export function ensureCampaignCompanyColumn(connection?: Database.Database): void {
+  if (!connection && companyColumnEnsured) return;
   try {
-    const db = getDb();
+    const db = connection ?? getDb();
     const info = db.prepare('PRAGMA table_info(campaigns)').all() as { name: string }[];
     if (Array.isArray(info) && info.length > 0 && !info.some((c) => c.name === 'company_id')) {
       db.exec(`ALTER TABLE campaigns ADD COLUMN company_id TEXT DEFAULT 'default'`);
       db.exec(`CREATE INDEX IF NOT EXISTS idx_campaigns_company ON campaigns(company_id)`);
     }
-    companyColumnEnsured = true;
+    if (!connection) companyColumnEnsured = true;
   } catch {
     // Pre-migration DB (no campaigns table) — retry on the next call.
   }

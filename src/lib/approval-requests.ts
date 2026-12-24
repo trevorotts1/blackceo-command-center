@@ -45,6 +45,9 @@ export const REQUEST_KINDS = [
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 
+/** `requested_by` of the rows mirrored from Funnel Studio, which alone holds their decision. */
+export const MIRROR_REQUESTED_BY = 'funnel-studio';
+
 export type RequestStatus = 'pending' | 'approved' | 'changes_requested' | 'expired';
 
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -118,7 +121,8 @@ export interface ApprovalRequest {
 
 export type ApproveChannel = 'command_center' | 'telegram' | 'chat_app';
 export const APPROVE_BY: ApproveChannel[] = ['command_center', 'telegram', 'chat_app'];
-export const shortCodeOf = (requestId: string): string => requestId.slice(0, 6);
+/** A Funnel Studio id (`apr_<hex>`) gives its hex: its first six characters are nearly the same for every one, and read as machine text. */
+export const shortCodeOf = (requestId: string): string => requestId.replace(/^.*_/, '').slice(0, 6);
 
 /** The two PLAN MODE answers in plain words, read only from the stored answers. */
 export function planAnswersLines(a: PlanAnswers | null | undefined): string[] {
@@ -137,8 +141,15 @@ export function planAnswersLines(a: PlanAnswers | null | undefined): string[] {
  * Pure: one string in, no IO, so the notices cannot drift from the request.
  */
 export function composeApprovalReminder(
-  r: Pick<ApprovalRequest, 'title' | 'summary' | 'short_code'> & { plan_answers?: PlanAnswers | null },
+  r: Pick<ApprovalRequest, 'title' | 'summary' | 'short_code'> & { plan_answers?: PlanAnswers | null; requested_by?: string },
 ): string {
+  if (r.requested_by === MIRROR_REQUESTED_BY) {
+    return [
+      `Still waiting on you: ${r.title.trim()}.`,
+      ...planAnswersLines(r.plan_answers),
+      'Open Approvals in your Command Center to read it all and answer.',
+    ].join('\n\n');
+  }
   const summary = r.summary.trim();
   return [
     `Still waiting on you: ${r.title.trim()}.`,
@@ -165,6 +176,13 @@ export interface RequestResult { status: number; payload: Record<string, unknown
 const refuse = (status: number, error: string, detail?: string): RequestResult => ({
   status, payload: detail ? { error, detail } : { error },
 });
+
+/** A mirrored row is answered through funnel-approval-mirror.ts; a yes kept only here would never reach the app. */
+export function refuseMirroredRow(row: Pick<Row, 'requested_by'>): RequestResult | null {
+  return row.requested_by === MIRROR_REQUESTED_BY
+    ? refuse(409, 'answer_on_approvals_page', 'This approval belongs to Funnel Studio. The owner answers it on the Approvals page here or in Funnel Studio.')
+    : null;
+}
 
 export const approvalRequestPath = (requestId: string): string => `/approvals/${requestId}`;
 
@@ -429,6 +447,8 @@ export function decideApprovalRequest(ctx: TenantContext, requestId: string, inp
   return transaction(() => {
     const row = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ? AND tenant_id = ?', [requestId, ctx.tenantId]);
     if (!row) return refuse(404, 'request_not_found');
+    const mirrored = refuseMirroredRow(row);
+    if (mirrored) return mirrored;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 

@@ -1,3 +1,5 @@
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
+import { visibleAdToTextWorkspace } from '@/lib/ad-to-text/board-access';
 import { noteReassignment } from '@/lib/routing/corrections';
 import { validateExecutionCompletion, completeExecution, linkDeliverableToExecution } from '@/lib/execution-attempts';
 import { assignmentCompany, assertAgentCompany, assertAssignableAgent, assertTaskCompany, TaskAgentAccessError } from '@/lib/task-agent-assignment';
@@ -51,6 +53,17 @@ export async function GET(
 
     if (!projected) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+
+    if (projected.source === AD_TO_TEXT_BOARD_SOURCE) {
+      const owner = await visibleAdToTextWorkspace(request);
+      const workspace = owner && queryOne<{ id: string }>(
+        'SELECT id FROM workspaces WHERE id = ? AND company_id = ? AND archived_at IS NULL',
+        [projected.workspace_id, owner.companyId],
+      );
+      if (!owner || !workspace || owner.workspaceId !== projected.workspace_id) {
+        return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+      }
     }
 
     // TICKET 5a (L-09): read-side heartbeat proxy — most recent mtime under
@@ -123,6 +136,9 @@ export async function PATCH(
     const existing = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [id]);
     if (!existing) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+    if (existing.source === AD_TO_TEXT_BOARD_SOURCE) {
+      return NextResponse.json({ error: 'Open Ad to Text System to manage this campaign.' }, { status: 409 });
     }
     // Only a CHANGED assignee needs a live card: a save that repeats the old one still goes through.
     if (agentCompanyId && validatedData.assigned_agent_id !== existing.assigned_agent_id) {
@@ -1088,6 +1104,10 @@ export async function DELETE(
 
     if (!existing) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+
+    if (existing.source === AD_TO_TEXT_BOARD_SOURCE) {
+      return NextResponse.json({ error: 'Open Ad to Text System to manage this campaign.' }, { status: 409 });
     }
 
     // B8 / AUD-46 — a hard DELETE is REFUSED unless a soft-archive preceded it.

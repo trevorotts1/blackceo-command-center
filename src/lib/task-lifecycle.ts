@@ -1,3 +1,4 @@
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 import { throwIfJobLeaseLost } from '@/lib/jobs/job-lease';
 /**
  * task-lifecycle.ts — AUTHORITATIVE transition funnel (THE sole status gate).
@@ -1182,6 +1183,10 @@ export function transitionWithDeclaredException(args: {
     throw new TransitionError('NOT_FOUND', `Task ${args.taskId} not found`);
   }
 
+  if (task.source === AD_TO_TEXT_BOARD_SOURCE) {
+    throw new TransitionError('ENGINE_OWNED', 'Open Ad to Text System to manage this campaign.');
+  }
+
   const from = task.status as LifecycleState;
 
   // ── Idempotent: already at target state ────────────────────────────────────────
@@ -1356,6 +1361,10 @@ export async function transition(
 
   if (!task) {
     throw new TransitionError('NOT_FOUND', `Task ${taskId} not found`);
+  }
+
+  if (task.source === AD_TO_TEXT_BOARD_SOURCE) {
+    throw new TransitionError('ENGINE_OWNED', 'Open Ad to Text System to manage this campaign.');
   }
 
   const from = task.status as LifecycleState;

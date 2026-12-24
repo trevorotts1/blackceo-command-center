@@ -2,18 +2,18 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import Link from 'next/link';
 import { CLOSED_WORDS } from '@/components/funnel-runs/records';
-import { FUNNEL_MENU_LABEL, funnelOpenPath } from '@/lib/funnel-surfaces';
+import { FUNNEL_RUNS_LABEL, funnelOpenPath } from '@/lib/funnel-surfaces';
 import { listCampaignsFor } from './_lib/server';
 
 export const dynamic = 'force-dynamic';
-export const metadata: Metadata = { title: `${FUNNEL_MENU_LABEL} | Command Center` };
+export const metadata: Metadata = { title: `${FUNNEL_RUNS_LABEL} | Command Center` };
 
 /** The client's campaigns, each with the Open address from funnel-surfaces.ts. */
 export default async function FunnelRunsPage() {
   const answer = await listCampaignsFor(new Headers(await headers()));
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-4 py-8 text-base text-gray-900">
-      <h1 className="text-3xl font-bold">{FUNNEL_MENU_LABEL}</h1>
+      <h1 className="text-3xl font-bold">{FUNNEL_RUNS_LABEL}</h1>
       {'problem' in answer ? (
         <div role="alert">
           <h2 className="text-xl font-semibold">{CLOSED_WORDS[answer.problem].title}</h2>

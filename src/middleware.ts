@@ -1,3 +1,4 @@
+import {serviceRole} from '@/lib/ad-to-text/service-actions';
 import { resolveLaunchAccess, resolveTenantContext, tenantRegistration, requestHost } from '@/lib/auth/tenant-context';
 import { NextRequest, NextResponse } from 'next/server';
 import { recordCfAccessSeen } from '@/lib/probes/cloudflare-access-probe';
@@ -604,6 +605,58 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 export async function middleware(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
 
+  // The dedicated pilot has no shared dashboard, interview or other service endpoints.
+  if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') {
+    const closed = () => new NextResponse(null, {status: 404, headers: {'cache-control': 'private, no-store'}});
+    const read = request.method === 'GET' || request.method === 'HEAD';
+    const host = request.headers.get('host');
+    if (read && pathname === '/api/health' && host === '127.0.0.1:' + process.env.PORT) return NextResponse.next();
+    if (process.env.AD_TO_TEXT_PILOT_ONLY !== '1' || process.env.AD_TO_TEXT_ENABLED !== '1' ||
+        !host || 'https://' + host !== process.env.CC_PUBLIC_URL) return closed();
+    if (request.headers.has('authorization')) {
+      // The isolated folder operator may request a decision and read a single
+      // receipt. There is no bearer route for a decision or a general API.
+      const register = request.method === 'POST' && pathname === '/api/approval-requests';
+      const receipt = request.method === 'GET' && /^\/api\/(?:approval-requests|launch-approvals)\/[a-f0-9-]{36}$/.test(pathname);
+      if ((!register && !receipt) || request.headers.has('origin') || request.headers.has('cookie') ||
+          request.headers.has('cf-connecting-ip') || request.headers.has('x-forwarded-for') &&
+          !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.headers.get('x-forwarded-for') || '')) return closed();
+      try {
+        const op = await resolveTenantContext(request);
+        if (op.kind !== 'self' || op.subject !== 'operator:api' || op.installationId !== process.env.MC_INSTALLATION_ID ||
+            op.tenantId !== process.env.MC_TENANT_ID || op.companyId !== process.env.MC_COMPANY_ID) return closed();
+        return NextResponse.next();
+      } catch { return closed(); }
+    }
+    const inbox = /^\/approvals(?:\/[a-f0-9-]{36})?$/.test(pathname);
+    const decision = inbox && request.method === 'POST' && request.headers.has('next-action') &&
+      request.headers.get('origin') === process.env.CC_PUBLIC_URL &&
+      await verifyCsrfToken(request.cookies.get(CSRF_COOKIE_NAME)?.value);
+    const page = (read && (inbox || ['/', '/tasks/all', '/ad-to-text', '/ad-to-text/board'].includes(pathname))) || decision;
+    const probe = request.method === 'GET' && pathname === '/api/ad-to-text/session' && request.nextUrl.searchParams.get('probe') === '1';
+    const start = request.method === 'POST' && pathname === '/api/ad-to-text/portal-start';
+    const service = request.method === 'POST' && pathname.startsWith('/api/ad-to-text/') &&
+      serviceRole(pathname.slice('/api/ad-to-text/'.length));
+    if (!(page || probe || start || service)) return closed();
+    if (!service) {
+      try {
+        const who = await resolveTenantContext(request);
+        const allowed = tenantRegistration(who.host).allowedEmails;
+        if (who.kind !== 'self' || who.installationId !== process.env.MC_INSTALLATION_ID ||
+            who.tenantId !== process.env.MC_TENANT_ID || who.companyId !== process.env.MC_COMPANY_ID ||
+            !who.email || allowed?.length !== 1 || allowed[0].toLowerCase() !== who.email.toLowerCase()) return closed();
+      } catch { return closed(); }
+      if (page) {
+        const response = (pathname === '/' || pathname === '/tasks/all') ? NextResponse.redirect(new URL('/ad-to-text/board', process.env.CC_PUBLIC_URL)) : NextResponse.next();
+        response.headers.set('Cache-Control', 'private, no-store');
+        response.headers.set('Referrer-Policy', 'no-referrer');
+        await setCsrfCookieIfMissing(response, request);
+        return response;
+      }
+    }
+    // API requests still pass through the standard service signature or owner CSRF gates.
+  }
+
   // Cloudflare health checks + liveness/deep probes must bypass everything.
   // NOTE: this is a SUBTREE match (`/api/health`, `/api/health/`,
   // `/api/health/deep`, …) — the CI thin-probe and CF health checks hit
@@ -758,6 +811,22 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // route-level authz is the only gate. Mutating routes additionally enforce
   // same-origin + the signed CSRF cookie in their own handlers.
   if (pathname === '/api/social-theme' || pathname.startsWith('/api/social-theme/')) return NextResponse.next();
+
+  // Only the exact service POSTs have a separate credential. The handler
+  // verifies role, signed envelope, current installation and nonce before DB work.
+  const prefix = '/api/ad-to-text/';
+  if (request.method === 'POST' && pathname.startsWith(prefix) && serviceRole(pathname.slice(prefix.length))) {
+    if (process.env.AD_TO_TEXT_ENABLED !== '1' || !request.headers.has('x-ats-signature') ||
+        request.headers.has('cookie') || request.headers.has('authorization') || request.headers.has('origin')) {
+      return NextResponse.json({error:'service_identity_required'}, {status:403});
+    }
+    try {
+      const registration = tenantRegistration(requestHost(request));
+      if (registration.kind === 'self' && registration.installationId === process.env.MC_INSTALLATION_ID)
+        return NextResponse.next();
+    } catch { /* refuse unregistered hosts */ }
+    return NextResponse.json({error:'installation_mismatch'}, {status:403});
+  }
 
   // Layer 1: Cloudflare Access.
   // When REQUIRE_CF_ACCESS is on, every non-health route must carry the CF

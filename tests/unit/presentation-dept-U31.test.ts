@@ -462,3 +462,49 @@ test('U31-AT42 clicking B on the card records B through the approvals decision d
   assert.equal(/(?:\/Users\/|\/Volumes\/|\/tmp\/|\/var\/|~\/|\/api\/)/.test(text), false, 'no path in visible text');
   assert.equal(/\b(?:AF|P\d+(?:\.\d+)?)(?:-[A-Z0-9]+)+\b/.test(text), false, 'no rule code in visible text');
 });
+
+// ---------------------------------------------------------------------------
+// cc-mainmerge-1 (a) — on the isolated Ad to Text host, a request carrying an
+// added `choices` field is refused by main's strict check before ours runs.
+// ---------------------------------------------------------------------------
+
+test('cc-mainmerge-1 isolated host: a request with choices is refused 403 and nothing is stored', async () => {
+  const t = await tenant('isolated-choices');
+  process.env.AD_TO_TEXT_ISOLATED_HOST = '1';
+  let res: Awaited<ReturnType<typeof postApproval>>;
+  try {
+    res = await postApproval(t, decisionBody({ object_key: 'isolated-choices' }));
+  } finally {
+    delete process.env.AD_TO_TEXT_ISOLATED_HOST;
+  }
+  assert.equal(res.status, 403, 'the isolated-host check refuses the extra choices field');
+  assert.equal(((await res.json()) as { error: string }).error, 'pilot_scope_required');
+  const listed = await listRequests(t, '?status=all');
+  assert.equal(listed.requests.length, 0, 'nothing was stored');
+  assert.equal(listed.pending_count, 0);
+});
+
+// ---------------------------------------------------------------------------
+// cc-mainmerge-1 (b) — a mirrored request that carries choices gets main's
+// mirror form, status words and data-mirrored, never our choice buttons.
+// ---------------------------------------------------------------------------
+
+test('cc-mainmerge-1 mirrored with choices: the mirror form shows, not our choice buttons', async () => {
+  const t = await tenant('mirror-choices');
+  const res = await postApproval(t, decisionBody({
+    object_key: 'mirror-choices',
+    preview: { text: 'Mirrored preview.', links: [{ label: 'Open in Funnel Studio', url: 'https://app.u31.test' }] },
+  }));
+  assert.equal(res.status, 201);
+  const made = (await res.json()) as ListedRequest;
+  assert.ok(made.request_id);
+  assert.ok(made.choices && made.choices.length === 3, 'the request does carry choices');
+  const html = await renderApprovalDetail(t, made.request_id);
+  assert.ok(html.includes('data-mirrored="true"'), 'the card is marked mirrored');
+  assert.ok(html.includes('data-testid="mirror-decision-form"'), "main's mirror form shows");
+  assert.ok(html.includes('data-testid="approval-status"'), 'the status label keeps its test id');
+  assert.ok(visibleText(html).includes('Waiting for you'), "main's status word shows");
+  assert.equal(html.includes('data-testid="decision-choice-'), false, 'our choice buttons do not show');
+  assert.equal(visibleText(html).includes('Needs you'), false, "our decision badge does not show");
+  assert.ok(visibleText(html).includes('Your answer goes to Funnel Studio once.'), "main's mirror line shows");
+});

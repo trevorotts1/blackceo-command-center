@@ -5,6 +5,30 @@
 - `src/app/api/approval-requests/route.ts`: POST accepts an optional `choices` list (1 to 4 choices: key, label, optional picture, optional `recommended`) and GET/POST return it; a bad list is refused `400 invalid_choices` before anything is stored.
 - `src/app/approvals/page.tsx`, `src/components/approvals/ApprovalCard.tsx`, `src/components/approvals/DecisionButtons.tsx`: a pending decision with choices shows on `/approvals` and on the card as its question, one button per choice with its picture and the `Recommended` tag, under a `Needs you` badge. Clicking a choice records that choice through the approvals decision door (first answer wins); the card then shows `Already answered: B.` and keeps the choices as tiles. Plain approvals are unchanged.
 
+## [v8.0.53] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.52
+
+- Merge pull request #1079 from trevorotts1/batch/blackceo-command-center/20261224-204049-n1
+
+## [v8.0.52] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.51
+
+- Merge pull request #1076 from trevorotts1/batch/blackceo-command-center/20261224-173529-n1
+
+## [v8.0.51] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.50
+
+- Merge pull request #1074 from trevorotts1/batch/blackceo-command-center/20261224-164941-n2
+
+## [v8.0.50] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.49
+
+- Merge pull request #1073 from trevorotts1/batch/blackceo-command-center/20261224-163449-n1
+
+## [v8.0.49] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.48
+
+- Merge pull request #1069 from trevorotts1/batch/blackceo-command-center/20261224-152453-n1
+
+## [v8.0.48] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.47
+
+- Merge pull request #1067 from trevorotts1/batch/blackceo-command-center/20261224-145154-n1
+
 ## [v8.0.47] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.46
 
 - Merge pull request #1063 from trevorotts1/batch/blackceo-command-center/20261224-021031-n1
