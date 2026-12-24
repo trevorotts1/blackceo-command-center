@@ -14,6 +14,25 @@ The server keeps a single verified immutable library index in memory per warm pr
 
 The server requests one contiguous range from storage, rounded out to 256 KiB boundaries. It authenticates whole blocks against the signed index and streams only the requested slices. It never needs to buffer a full video. The publisher computes these hashes from the same bytes used to verify each complete approved file.
 
+## Registration handoff preflight
+
+Before registering, confirm the exact signed library and the existing protected uploads without writing anything. The owner-side `guides/guide_readiness.py` helper validates the same chain from the private pre-release through the review record and prints the next operator command. The central verifier below is the exact server-side reader: it reconstructs and verifies the signed index, reads the protected upload receipt and checks its location, file IDs, URLs, digests, 13-file inventory and key-ID binding. It does not connect to PostgreSQL, upload an object or change configuration.
+
+```sh
+python3 -B "$GUIDES/guide_ghl_release.py" verify "$LIBRARY" "$SIGNING_RECEIPT" \
+  "$MEDIA/ghl/protected.json" "$MEDIA/ghl/media.key"
+```
+
+The wrapper reads the index digest and signature from the signing receipt and requires `ATS_MEDIA_MANIFEST_SHA256` and `ATS_MEDIA_PUBLIC_KEY` to be set, plus the verified `ATS_GHL_MEDIA_LOCATION_ID`. It reads the owner-only media key from the file path (never from the command line). With the central app directory as the working directory and the same local `tsx` environment, the underlying read-only command is
+
+```sh
+./node_modules/.bin/tsx tools/publish-media.ts verify "$LIBRARY" "$SIGNING_RECEIPT" "$GHL_RECEIPT"
+```
+
+It prints one `ats.guide-verify.v1` JSON line: `ok`, `clips`, `assets`, `manifestSha256`, `indexSha256`, `protectedReceiptSha256`, `uploadsReused`, `keyIdMatched` and `locationMatched`. It prints no media key, upload URL, file ID or location identifier. Any inconsistency (signature, manifest pin, receipt digest, file size/hash, file ID or URL shape, location, key ID, pending upload or unmatched inventory) stops the command.
+
+This is the way to reuse the 13 encrypted clips that already exist in the library owner's Convert and Flow Go High Level account: no new upload, no location change and no key exposure. Registration continues to use the existing receipt and owner-only key, and re-checks the same evidence inside its transaction. Re-signing a new manifest (for example after a corrected review reference) does not require uploading the clips again while the four deliverable formats and their bytes are unchanged.
+
 ## Protected media storage
 
 Use ATS_MEDIA_BACKEND=ghl for this deployment. The Convert and Flow Go High Level location belongs to the guide library owner and stays the same across clients. Client sign-in and each installation’s approved media hash remain mandatory. Do not copy guides to client accounts. Convert and Flow Go High Level returns normal file links for direct uploads. A protected upload uses an encrypted text file per clip, so Convert and Flow Go High Level does not preview it as video. The authenticated route decrypts the relevant records and serves an MP4. Each encrypted clip is limited to 4 MiB before encoding. A range-ignoring host may require a full encrypted download. The reader buffers only the selected encoded span per request and verifies each decrypted block before serving it.

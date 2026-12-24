@@ -1,11 +1,14 @@
 import {createHmac,randomBytes} from 'node:crypto'
-import {type DB,type Profile,digest,requireThat,safeHttps} from './store'
+import {type DB,type Profile,campaign,digest,requireThat,safeHttps} from './store'
 import {secretFor,scope} from './service-auth'
+import {launchTicket} from './launch'
 import {NextRequest} from 'next/server'
 const random=()=>randomBytes(32).toString('hex')
 const release=()=>digest(process.env.AD_TO_TEXT_RELEASE||'')
 const central=()=>process.env.AD_TO_TEXT_CENTRAL_ORIGIN!
 const denied='Reopen Ad to Text from your Command Center.'
+const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
+const maxPayload=15_000_000
 async function send(p:Profile,action:'authorize'|'render',data:object){
  const aud=central()
  requireThat(safeHttps(aud)&&new URL(aud).origin===aud&&aud!==p.commandOrigin,denied,503)
@@ -28,11 +31,26 @@ function grants(db:DB){
  db.prepare('DELETE FROM ats_portal_grant WHERE expires<=?').run(Date.now())
 }
 export async function start(db:DB,p:Profile,b:Record<string,unknown>){
+ // The launcher supplies a campaign hint and/or a signed launch fragment. Validate
+ // both here, before a grant is issued, and never trust an unverified campaign id.
+ const campaignId=b.campaignId??''
+ const ticket=b.ticket??''
+ requireThat(campaignId===''||(typeof campaignId==='string'&&uuid.test(campaignId)),denied,400)
+ requireThat(ticket===''||(typeof ticket==='string'&&ticket.length<=256&&!/[\x00-\x1f]/.test(ticket)),denied,400)
+ let selected=campaignId as string
+ if(ticket){
+  const claim=launchTicket(db,p,ticket as string)
+  // One-time: a redeemed ticket cannot be used again to mint a grant/session.
+  requireThat(!claim.used,'This link was already used.',410)
+  requireThat(!selected||selected===claim.campaignId,denied,400)
+  selected=claim.campaignId
+ }
+ if(selected)campaign(db,p,selected)
  const grant=random()
  grants(db)
  db.prepare('INSERT INTO ats_portal_grant VALUES(?,?,?)').run(digest(grant),release(),Date.now()+31*60000)
  try{
-  const {code}=await send(p,'authorize',{grant,campaignId:b.campaignId||'',ticket:b.ticket||''})
+  const {code}=await send(p,'authorize',{grant,campaignId:selected,ticket})
   requireThat(typeof code==='string'&&/^[a-f0-9]{64}$/.test(code),denied,503)
   return {endpoint:central()+'/api/enter',code}
  }catch(e){
@@ -45,7 +63,8 @@ export function delegate(db:DB,base:URL,b:Record<string,unknown>){
  const {grant,method,path,query,contentType,payload}=b
  requireThat(typeof grant==='string'&&db.prepare('SELECT 1 FROM ats_portal_grant WHERE id=? AND release=? AND expires>?')
   .get(digest(grant),release(),Date.now()),denied,403)
- requireThat(typeof path==='string'&&typeof query==='string'&&query.length<=4096&&typeof contentType==='string'&&typeof payload==='string'&&(
+ requireThat(typeof path==='string'&&typeof query==='string'&&query.length<=4096&&typeof contentType==='string'&&contentType.length<=256&&
+  typeof payload==='string'&&payload.length<=20_000_000&&Buffer.byteLength(payload,'base64')<=maxPayload&&(
    (method==='GET'&&/^(session|assets\/[a-f0-9-]{36}|campaigns\/[a-f0-9-]{36}\/(results|export))$/.test(path))||
    (method==='POST'&&/^(logout|exchange|ack|pending|pair|commands|submit|assets|transfer|cancel-transfer|import|accept)$/.test(path))||
    (method==='PATCH'&&path==='draft')),denied,403)
