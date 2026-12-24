@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { API, type Answers, type UploadImage } from './api';
+import { API, message, type Answers, type UploadImage } from './api';
 import { customDesign, customLimits, customOptions } from './interview';
 import s from './workspace.module.css';
 
@@ -105,12 +105,39 @@ function Phone({ design, company, answers, onText }: { design: string; company: 
   }} dangerouslySetInnerHTML={{ __html: pagePreview(design, company, answers, image, !!onText) }} />;
 }
 
+const uploadTypes = ['image/png', 'image/jpeg', 'image/webp'];
+const uploadLimit = 10 * 1024 * 1024;
+function uploadProblem(file: File) {
+  if (file.size === 0) return 'That file is empty (0 bytes). Choose a non-empty PNG, JPEG or WebP image.';
+  if (!uploadTypes.includes(file.type)) return 'Unsupported file type. Choose a PNG, JPEG or WebP image.';
+  if (file.size > uploadLimit) return 'That image is over the 10 MiB limit. Choose a smaller PNG, JPEG or WebP image.';
+  return undefined;
+}
+function useUploadFeedback(upload: UploadImage, purpose: 'photo' | 'mockup') {
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const run = async (file: File) => {
+    if (pending.current) return;
+    setError('');
+    const problem = uploadProblem(file);
+    if (problem) { setError(problem); return; }
+    pending.current = true;
+    setUploading(true);
+    try { await upload(file, purpose); }
+    catch (reason) { setError(message(reason)); }
+    finally { pending.current = false; setUploading(false); }
+  };
+  return { uploading, error, run };
+}
+
 export function DesignGallery({ company, answers, update, upload, busy }: {
   company: string; answers: Answers; update: (patch: Answers) => void; upload: UploadImage; busy: boolean;
 }) {
   const [preview, setPreview] = useState<string>();
   const [showText, setShowText] = useState(false);
   const [rights, setRights] = useState(false);
+  const feedback = useUploadFeedback(upload, 'mockup');
   const selected = answers.style;
   return <>
     <div className={s.gallery}>
@@ -125,12 +152,16 @@ export function DesignGallery({ company, answers, update, upload, busy }: {
     <div className={s.note}>
       <label className={s.check}><input type="checkbox" checked={rights} onChange={e => setRights(e.target.checked)} /> I have permission to use the image or design I upload.</label>
       <label className={s.field}>Upload my design
-        <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy} onChange={event => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = '';
-          if (file) void upload(file, 'mockup');
-        }} />
+        <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy || feedback.uploading}
+          aria-busy={feedback.uploading} aria-invalid={!!feedback.error} aria-describedby={feedback.error ? 'design-upload-error' : undefined}
+          onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) void feedback.run(file);
+          }} />
       </label>
+      {feedback.uploading && <p role="status" aria-live="polite">Uploading your design…</p>}
+      {feedback.error && <p id="design-upload-error" role="alert" className={s.error}>{feedback.error}</p>}
       <small>PNG, JPEG or WebP up to 10 MiB. Options 3 and 6 require a photo approved for publication. Your mockup stays private. Edit the suggested layout and publish only the approved page copy.</small>
       {selected === 'custom' && answers.assetId && <button type="button" onClick={() => { setShowText(false); setPreview('custom'); }}>Preview custom page</button>}
     </div>
@@ -148,17 +179,22 @@ export function PhotoUpload({ company, answers, update, upload, busy }: {
   company: string; answers: Answers; update: (patch: Answers) => void; upload: UploadImage; busy: boolean;
 }) {
   const [rights, setRights] = useState(false);
+  const feedback = useUploadFeedback(upload, 'photo');
   return <>
     <label className={s.check}><input type="checkbox" checked={rights} onChange={event => setRights(event.target.checked)} />
       I have permission to publish the photo I upload.
     </label>
     <label className={s.field}>{answers.assetId ? 'Replace photo' : 'Upload an approved photo'}
-      <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy} onChange={event => {
-        const file = event.currentTarget.files?.[0];
-        event.currentTarget.value = '';
-        if (file) void upload(file, 'photo');
-      }} />
+      <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy || feedback.uploading}
+        aria-busy={feedback.uploading} aria-invalid={!!feedback.error} aria-describedby={feedback.error ? 'design-photo-upload-error' : undefined}
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void feedback.run(file);
+        }} />
     </label>
+    {feedback.uploading && <p role="status" aria-live="polite">Uploading your photo…</p>}
+    {feedback.error && <p id="design-photo-upload-error" role="alert" className={s.error}>{feedback.error}</p>}
     <small>PNG, JPEG or WebP up to 10 MiB.</small>
     {answers.assetId && <button type="button" onClick={() => update({ assetId: '' })}>Remove photo</button>}
     <SelectedPreview {...{ company, answers }} />
