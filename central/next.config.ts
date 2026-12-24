@@ -1,6 +1,7 @@
 import type {NextConfig} from 'next'
 const config:NextConfig={
   poweredByHeader:false,
+  turbopack:{root:__dirname},
   serverExternalPackages:['pg'],
   outputFileTracingIncludes:{'/api/render':['./src/templates/**/*']},
   async headers(){
