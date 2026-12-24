@@ -1188,4 +1188,19 @@ CREATE TABLE IF NOT EXISTS funnel_experiments (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (company_id, experiment_id, revision)
 );
+
+-- F117 — Command Center pairing with Funnel Studio (CC1). One row per box,
+-- written only after the app accepts the pairing code. Holds the public key,
+-- the app's box/company ids and the two addresses — never the private half.
+CREATE TABLE IF NOT EXISTS funnel_studio_pairing (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  box_id TEXT NOT NULL,
+  company_id TEXT NOT NULL,
+  app_address TEXT NOT NULL,
+  box_address TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  paired_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
