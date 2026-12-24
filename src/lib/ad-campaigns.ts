@@ -445,7 +445,7 @@ const answeredWith = (answer: string): string => `Answered: ${answer}.`;
 /** The engine knows best; a press on the board counts until the engine has looked. */
 function closingWords(d: RunDecision, pressed: string | undefined, ended: boolean): string | null {
   if (d.status !== 'open') return d.status === 'answered' && d.answer ? answeredWith(d.answer) : NOTHING_NEEDED;
-  if (pressed) return answeredWith(pressed);
+  if (pressed) return answeredWith(d.options.find((o) => pressed.startsWith(`${o.label}: `))?.label ?? pressed); // without the change words
   return ended ? NOTHING_NEEDED : null;
 }
 
@@ -495,12 +495,18 @@ async function moveRunCard(jobId: string, card: RunTask, input: MoveAdStageInput
   if (input.status === 'done' && input.stage_slug !== last) {
     throw new AdCampaignError(400, 'RUN_NOT_DELIVERED', `a run is done in the ${last} column only`);
   }
-  await transition(card.id, input.status, { actor, reason: input.reason ?? undefined, operatorOverride: true });
-
-  // The furthest step that has started: a post that comes in late never moves the card back.
-  const forward = runColumnIndex(input.stage_slug) > runColumnIndex(card.stage_slug);
-  run('UPDATE tasks SET stage_slug = ?, last_progress_at = ? WHERE id = ?', [forward ? input.stage_slug : card.stage_slug, now, card.id]);
-  if (forward) recordStatusEvent(card.id, input.status, input.status, { actor, reason: `${card.stage_slug} to ${input.stage_slug}` });
+  // The engine sends the furthest column, so a post from further back is an old one that comes in late.
+  if (runColumnIndex(input.stage_slug) < runColumnIndex(card.stage_slug)) return card;
+  const move = { actor, reason: input.reason ?? undefined, operatorOverride: true };
+  if (card.status === 'done' && input.status !== 'done') { // the client asked for a change after all
+    await transition(card.id, 'backlog', move); // the only way out of done
+    run('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?', ['active', now, jobId]);
+  }
+  await transition(card.id, input.status, move);
+  run('UPDATE tasks SET stage_slug = ?, last_progress_at = ? WHERE id = ?', [input.stage_slug, now, card.id]);
+  if (input.stage_slug !== card.stage_slug) {
+    recordStatusEvent(card.id, input.status, input.status, { actor, reason: `${card.stage_slug} to ${input.stage_slug}` });
+  }
   const summary = parseRunSummary(input.evidence);
   if (summary) {
     run(
@@ -545,9 +551,9 @@ export function answerRunDecision(jobId: string, input: RunAnswerInput): RunAnsw
   });
   const decision = card && readRunCard(card).decisions.find((d) => d.id === input.decision_id);
   if (!card || !decision) return reply(404, 'Nothing is waiting for an answer there.');
-  const over = (closing: string) =>
-    reply(409, closing === NOTHING_NEEDED ? closing : `This was already answered. ${closing}`);
-  if (decision.closing) return over(decision.closing);
+  if (decision.closing) {
+    return reply(409, decision.closing === NOTHING_NEEDED ? NOTHING_NEEDED : `This was already answered. ${decision.closing}`);
+  }
 
   const option = decision.options.find((o) => o.label === input.answer);
   if (!option) return reply(400, 'I did not catch that. Tap one of the answers on the card.');
@@ -558,21 +564,19 @@ export function answerRunDecision(jobId: string, input: RunAnswerInput): RunAnsw
     answer = `${option.label}: ${words}`;
   }
 
+  // Asked and answered in one row, so nothing is sent or reminded. There is no `await` between the
+  // look above and here, so no other press can get in between.
   const id = uuidv4();
   const now = new Date().toISOString();
-  const kept = run(
+  run(
     `INSERT INTO owner_questions (id, task_id, kind, target_ref, short_code, question, recommendation, recommended_value,
                                   asked_at, pushed_at, push_delivery, answered_at, answer, answer_source)
-     SELECT ?, ?, 'owner_block', ?, ?, ?, ?, ?, ?, ?, 'asked_in_chat', ?, ?, 'board'
-      WHERE NOT EXISTS (SELECT 1 FROM owner_questions WHERE task_id = ? AND target_ref = ?)`,
+     VALUES (?, ?, 'owner_block', ?, ?, ?, ?, ?, ?, ?, 'asked_in_chat', ?, ?, 'board')`,
     [id, card.id, decision.id, id, decision.ask, decision.recommended ?? 'Only you can say yes or no.', decision.recommended,
-      now, now, now, answer, card.id, decision.id],
+      now, now, now, answer],
   );
-  if (!kept.changes) { // another press got in between
-    return over(readRunCard(card).decisions.find((d) => d.id === decision.id)?.closing ?? NOTHING_NEEDED);
-  }
   announceRunCard(card.id, now);
-  return reply(200, `Thank you. ${answeredWith(answer)}`);
+  return reply(200, `Thank you. ${answeredWith(option.label)}`);
 }
 
 const EPIC_SLUG = 'epic';
