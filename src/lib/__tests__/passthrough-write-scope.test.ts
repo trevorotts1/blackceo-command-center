@@ -264,6 +264,19 @@
  * it as unexpected until F54's view is folded in. That is expected in F52's own
  * worktree and is recorded as "waits for F54", never turned green by adding the
  * route to the residual list.
+ *
+ * re-derived 2026-12-24 for U23 (Drama Studio one card per run): POST
+ * /api/ad-campaigns/{id}/decision — the "Needs you" button on a run card
+ * (DramaRunCard.tsx presses it with the session cookie). Verified guard:
+ * not a webhook-secret route and deliberately NOT bearer-listed (bearer-
+ * listing would 401 the owner's own browser); middleware's same-origin
+ * passthrough requires a verified tenant identity (403 without one) plus
+ * the signed CSRF cookie for a mutating call (src/middleware.ts:954-975),
+ * and the handler re-resolves the tenant context before answering
+ * (decision/route.ts:29-34). The interface scanner sees the card's literal
+ * fetch, so it is interface-classified and bearer totals stand (55
+ * patterns, 59 templates, 58 bearer-ONLY): 175 mutating, 7
+ * webhook-protected (unchanged), 168 non-webhook.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -541,16 +554,24 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // the first two (55 patterns / 59 templates / 58 bearer-ONLY); the actions
   // route is the browser route and waits for F54's view in the classification
   // test below.
-  it('API routes exporting a mutating method: 174 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(174);
+  // re-derived 2026-12-24 for U23: POST /api/ad-campaigns/{id}/decision adds
+  // one mutating, non-webhook route: 175 mutating, 7 webhook-protected
+  // (unchanged), 168 non-webhook. It is the run card's "Needs you" press —
+  // interface-classified (DramaRunCard.tsx fetches it literally with the
+  // session cookie), guarded by middleware's verified-tenant + signed-CSRF
+  // passthrough (src/middleware.ts:954-975) and the handler's own tenant
+  // recheck, so it must NOT join BEARER_REQUIRED_WRITE_ROUTES and bearer
+  // totals stand (55 patterns / 59 templates / 58 bearer-ONLY).
+  it('API routes exporting a mutating method: 175 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(175);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 167 (174 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(167);
+  it('non-webhook write routes: 168 (175 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(168);
   });
 
   it('interface call templates found by multi-line scanner', () => {
