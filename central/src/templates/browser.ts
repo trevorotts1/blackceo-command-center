@@ -100,6 +100,23 @@ function eventId() {
   const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
+function atsSelect(text) {
+  try {
+    const selection = window.getSelection ? window.getSelection() : null;
+    if (!selection) return false;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    try {
+      if (!text.hasAttribute('tabindex')) text.setAttribute('tabindex', '-1');
+      text.focus({ preventScroll: true });
+    } catch { /* Focus is a convenience only. */ }
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return selection.toString() === text.textContent;
+  } catch { return false; }
+}
+
+const viewed = new Set();
 function prepare() {
   if (!root.isConnected) return;
   // A scan opens the same creative on the phone. Only that phone issues a code.
@@ -115,22 +132,37 @@ function prepare() {
   const link = root.querySelector('.ats-link');
   const copy = root.querySelector('button');
   const draft = wireTextLink(link, text, config);
-  copy.hidden = !navigator.clipboard?.writeText;
+  copy.hidden = false;
+  const note = root.querySelector('[role="status"]');
+  note.setAttribute('aria-live', 'polite');
+  note.textContent = '';
   copy.onclick = async () => {
-    const note = root.querySelector('[role="status"]');
-    try { await navigator.clipboard.writeText(draft.body); note.textContent = ' Copied.'; }
-    catch { note.textContent = ' Select and copy the text above.'; }
+    try {
+      await navigator.clipboard.writeText(draft.body);
+      if (text.textContent === draft.body) note.textContent = ' Copied. Paste into Messages to review and send.';
+    } catch {
+      if (text.textContent !== draft.body) return;
+      note.textContent = atsSelect(text)
+        ? ' Text selected. Choose Copy, then paste into Messages.'
+        : ' Press and hold the message, choose Select All, then Copy.';
+    }
   };
   function record(kind) {
-    const body = JSON.stringify({visitScope:config.visitScope, code:draft.code, kind, eventId:eventId()});
-    fetch(config.endpoint, {
-      method:'POST', credentials:'omit', mode:'cors', redirect:'error',
-      referrerPolicy:'no-referrer', keepalive:true, body
-    }).catch(() => {});
+    try {
+      const body = JSON.stringify({visitScope:config.visitScope, code:draft.code, kind, eventId:eventId()});
+      fetch(config.endpoint, {
+        method:'POST', credentials:'omit', mode:'cors', redirect:'error',
+        referrerPolicy:'no-referrer', keepalive:true, body
+      }).catch(() => {});
+    } catch { /* Analytics is optional. The native link stays usable. */ }
   }
-  record('view');
   link.onclick = () => { record('tap'); };
+  if (!viewed.has(draft.code)) {
+    viewed.add(draft.code);
+    record('view');
+  }
 }
+
 prepare();
 desktop.addEventListener?.('change', prepare);
 window.addEventListener('pageshow', event => { if (event.persisted) prepare(); });
