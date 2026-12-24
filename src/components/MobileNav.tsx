@@ -2,13 +2,16 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, Kanban, BarChart3, Building2, Terminal, Settings, Landmark, TrendingUp } from 'lucide-react';
+import { Home, Kanban, BarChart3, Building2, Terminal, Settings, Landmark, TrendingUp, MessagesSquare } from 'lucide-react';
 import type { ComponentType } from 'react';
 import {
+  AD_TO_TEXT_NAV_HREF,
+  AD_TO_TEXT_NAV_LABEL,
   COUNCIL_NAV_HREF,
   COUNCIL_NAV_SHORT_LABEL,
   insertEngineNavItem,
 } from '@/lib/nav-gating';
+import { useAdToTextEntry } from '@/components/AdToTextEntryProvider';
 import { useCouncilEntry } from '@/components/council/useCouncilEntry';
 import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
 
@@ -58,6 +61,7 @@ export default function MobileNav() {
   const pathname = usePathname();
   const councilEntry = useCouncilEntry();
   const funnel = useFunnelEntry();
+  const showAdToText = useAdToTextEntry();
 
   // The interview/onboarding flows are a gated, self-contained shell with
   // their own chrome — they are not part of the day-to-day dashboard nav.
@@ -65,11 +69,17 @@ export default function MobileNav() {
     return null;
   }
 
-  const items = insertEngineNavItem(
+  const councilItems = insertEngineNavItem(
     insertEngineNavItem(NAV_ITEMS, '/ceo-board', COUNCIL_NAV_ITEM, councilEntry.show),
     '/ceo-board',
     { href: funnel.href, label: funnel.label, icon: TrendingUp },
     funnel.show,
+  );
+  const items = insertEngineNavItem(
+    councilItems,
+    '/tasks/all',
+    { href: AD_TO_TEXT_NAV_HREF, label: AD_TO_TEXT_NAV_LABEL, icon: MessagesSquare },
+    showAdToText,
   );
 
   return (

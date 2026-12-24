@@ -10114,6 +10114,11 @@ export function runMigrations(db: Database.Database): void {
     console.error('[DB] SCHEMA-INTEGRITY check errored (non-fatal):', (verifyErr as Error).message);
   }
 
+  // The isolated pilot owns a prepared workspace and must not create or change
+  // agents, departments, or SOPs during ordinary database initialization.
+  // Schema migrations and the integrity check above still run.
+  if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') return;
+
   // Auto-seed from departments.json if workspaces table is empty
   autoSeedFromDepartmentsJson(db);
 

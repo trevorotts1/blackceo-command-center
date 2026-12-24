@@ -1,0 +1,61 @@
+import {scope,secretFor} from './service-auth';
+import { createHmac } from 'node:crypto';
+import {type DB,type Profile,campaign,create,requireThat,digest,uid} from './store';
+import {type Body} from './jobs';
+import {field} from './events';
+
+type Ticket={company:string;eventId:string;campaign:string;expires:number;used:number|null;ack:number|null;device:string;owner:string;nonce:string;hash:string;redeemer:string|null};
+
+export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
+ const now=Date.now(),owner=digest(JSON.stringify([scope(p),p.ownerSubject,p.ownerChatId]));
+ const secret=secretFor(p,'LAUNCH');
+ requireThat(secret && secret.length>=32,'Ask your assistant to connect private links.',409);
+ const device=()=>digest(field(b.device));
+ const sign=(t:Ticket)=>t.nonce+'.'+createHmac('sha256',secret).update(JSON.stringify([
+   p.installationId,p.companyId,p.locationId,p.workspaceId,origin,'/ad-to-text',owner,t.eventId,t.campaign,t.device,t.nonce,t.expires
+ ])).digest('base64url');
+ db.prepare('DELETE FROM ats_pair WHERE expires<=?').run(now);
+ db.prepare('DELETE FROM ats_launch WHERE expires<?').run(now-7*86400000);
+ if(action==='pair'){
+  db.prepare("UPDATE ats_launch SET expires=? WHERE company=? AND owner=? AND used IS NULL AND expires>?").run(now,p.companyId,owner,now);
+  if(b.enabled===true)db.prepare('INSERT OR REPLACE INTO ats_pair VALUES(?,?,?,?)').run(p.companyId,owner,device(),now+30*86400000);
+  else db.prepare('DELETE FROM ats_pair WHERE company=? AND owner=? AND device=?').run(p.companyId,owner,device());
+  return {ok:true};
+ }
+ const pair=db.prepare('SELECT device FROM ats_pair WHERE company=? AND owner=? AND expires>?').get(p.companyId,owner,now) as {device:string}|undefined;
+ if(action==='pending'){
+  if(device()!==pair?.device)return {paired:false};
+  const t=db.prepare('SELECT * FROM ats_launch WHERE company=? AND owner=? AND device=? AND used IS NULL AND expires>? ORDER BY expires DESC LIMIT 1').get(p.companyId,owner,pair.device,now) as Ticket|undefined;
+  return {paired:true,ticket:t?sign(t):undefined};
+ }
+ if(action==='exchange'){
+  const token=field(b.ticket),hash=digest(token);
+  const t=db.prepare("SELECT * FROM ats_launch WHERE company=? AND hash=? AND owner=? AND expires>?").get(p.companyId,hash,owner,now) as Ticket|undefined;
+  requireThat(t && token===sign(t) && (!t.device||(t.device===device()&&t.device===pair?.device)),'Open this on your linked device or use the dashboard.',410);
+  const redeemer=digest(device()+field(b.exchangeId));
+  requireThat(!t.used||t.redeemer===redeemer,'This link was already used.',410);
+  if(!t.used)db.prepare('UPDATE ats_launch SET used=?,redeemer=? WHERE hash=?').run(now,redeemer,hash);
+  return {campaignId:campaign(db,p,t.campaign).id,receipt:t.nonce};
+ }
+ if(action==='ack'){
+  const c=campaign(db,p,field(b.campaignId));
+  if(b.step===c.step&&b.receipt)db.prepare("UPDATE ats_launch SET ack=? WHERE company=? AND owner=? AND campaign=? AND nonce=? AND used IS NOT NULL AND ack IS NULL AND expires>?").run(now,p.companyId,owner,c.id,field(b.receipt),now);
+  return {ok:true};
+ }
+ if(action!=="ceo")requireThat(p.ownerChatId && field(b.chatId)===p.ownerChatId && b.private===true,'Use the private owner chat.',403);
+ const event=digest(JSON.stringify([owner,action==="ceo"?"ceo":"dispatch",field(b.eventId)]));
+ let t=db.prepare('SELECT * FROM ats_launch WHERE company=? AND owner=? AND eventId=?').get(p.companyId,owner,event) as Ticket|undefined;
+ if(action==='opened')return {campaignId:t?.campaign,opened:!!t?.ack,expired:!!t&&t.expires<=now};
+ if(!t){
+  const latest=b.resumeLatest===true&&!b.campaignId?db.prepare(
+    "SELECT id FROM ats_campaign WHERE company=? AND location=? AND workspace=? AND status!='Archived' ORDER BY updated DESC,id DESC LIMIT 1"
+  ).get(p.companyId,p.locationId,p.workspaceId) as {id:string}|undefined:undefined;
+  if(b.resumeLatest===true&&!b.campaignId&&!latest)return {url:origin+'/ad-to-text',opened:false,paired:false};
+  const c=b.campaignId?campaign(db,p,field(b.campaignId)):latest?campaign(db,p,latest.id):create(db,p);
+  t={company:p.companyId,owner,eventId:event,campaign:c.id,device:pair?.device||'',expires:now+120000,used:null,ack:null,nonce:uid(),hash:'',redeemer:null};
+  t.hash=digest(sign(t));
+  db.prepare('INSERT INTO ats_launch(company,eventId,campaign,hash,expires,owner,nonce,device) VALUES(?,?,?,?,?,?,?,?)').run(t.company,event,c.id,t.hash,t.expires,owner,t.nonce,t.device);
+ }
+ const fallback=origin+'/ad-to-text?campaignId='+encodeURIComponent(t.campaign);
+ return {url:t.used||t.expires<=now||t.device?fallback:origin+'/ad-to-text#ticket='+sign(t),campaignId:t.campaign,opened:!!t.ack,paired:!!t.device};
+}

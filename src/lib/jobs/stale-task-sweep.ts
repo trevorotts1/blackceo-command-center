@@ -607,15 +607,18 @@ export async function runStaleTaskSweep(): Promise<StaleSweepResult> {
   // leaves behaviour identical to the pre-077 board (no accounting exists there,
   // so there is no budget to preserve).
   let hasDispatchAttempts = false;
+  let hasSource = false;
   try {
     const cols = queryAll<{ name: string }>('PRAGMA table_info(tasks)', []);
     hasKilledAt = cols.some((c) => c.name === 'killed_at');
     hasDispatchAttempts = cols.some((c) => c.name === 'dispatch_attempts');
+    hasSource = cols.some((c) => c.name === 'source');
   } catch {
     hasKilledAt = false;
     hasDispatchAttempts = false;
   }
 
+  const sourceExclusion = hasSource ? "AND COALESCE(source, '') <> 'ad-to-text-system'" : '';
   const progressCol = 'COALESCE(last_progress_at, updated_at)';
   const killedAtCol = hasKilledAt ? ', killed_at' : '';
   const dispatchAttemptsCol = hasDispatchAttempts ? 'dispatch_attempts' : 'NULL AS dispatch_attempts';
@@ -658,6 +661,7 @@ export async function runStaleTaskSweep(): Promise<StaleSweepResult> {
               ${dispatchAttemptsCol}${killedAtCol}
        FROM tasks
        WHERE archived_at IS NULL
+         ${sourceExclusion}
          AND status NOT IN ('done')
          AND ${sqlTime(progressCol)} < ${sqlTime('?')}
          AND status != 'backlog'

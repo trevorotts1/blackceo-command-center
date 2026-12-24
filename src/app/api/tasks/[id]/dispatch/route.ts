@@ -1,3 +1,4 @@
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 import { capturePersonaSnapshot } from '@/lib/persona-state';
 import { renderPersonaConformanceInstructions } from '@/lib/persona-conformance';
 import { captureExecutionLoadEvidence } from '@/lib/execution-load-evidence';
@@ -99,6 +100,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
     }
 
+    if (task.source === AD_TO_TEXT_BOARD_SOURCE) {
+      return NextResponse.json({ error: 'Open Ad to Text System to manage this campaign.' }, { status: 409 });
+    }
     if (!task.assigned_agent_id) {
       return NextResponse.json(
         { error: 'Task has no assigned agent' },

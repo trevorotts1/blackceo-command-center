@@ -137,7 +137,8 @@ export function archiveDoneTasks(): WeeklyDoneClearResult {
       `UPDATE tasks
           SET archived_at = datetime('now')
         WHERE status = 'done'
-          AND archived_at IS NULL`,
+          AND archived_at IS NULL
+          AND COALESCE(source, '') <> 'ad-to-text-system'`,
     )
     .run();
 

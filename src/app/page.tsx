@@ -18,6 +18,8 @@ import {
   type EngineDbPresence,
 } from '@/lib/dashboard-workspaces';
 import { shouldShowRescueEntry, type RescueProbeStatus } from '@/lib/rescue/severity';
+import { useAdToTextEntry } from '@/components/AdToTextEntryProvider';
+import { AD_TO_TEXT_NAV_HREF, AD_TO_TEXT_NAV_LABEL } from '@/lib/nav-gating';
 import { useCouncilEntry } from '@/components/council/useCouncilEntry';
 
 const cardVariants = {
@@ -83,6 +85,7 @@ export default function HomePage() {
   // probe as the nav entry (useCouncilEntry): the card renders only
   // when the council API answers the current principal successfully.
   const councilEntry = useCouncilEntry();
+  const showAdToText = useAdToTextEntry();
 
   const hasBrand = brand.primaryColor && brand.secondaryColor;
   const cardBackground = hasBrand
@@ -436,7 +439,17 @@ export default function HomePage() {
     route: '/council',
     cta: 'Open the Council',
   };
+  const adToTextCard: EntryCard = {
+    title: AD_TO_TEXT_NAV_LABEL,
+    description: 'Ad-to-text campaigns',
+    detail: 'Set up a campaign, follow its build, and see which ads started conversations.',
+    icon: <MessagesSquare className="w-7 h-7 text-white" />,
+    gradient: 'from-blue-600 via-indigo-600 to-violet-700',
+    route: AD_TO_TEXT_NAV_HREF,
+    cta: 'Open Campaigns',
+  };
   const visibleCards: EntryCard[] = [
+    ...(showAdToText ? [adToTextCard] : []),
     ...(ceoBetaEnabled ? [ceoCard] : []),
     ...(councilEntry.show ? [councilCard] : []),
     ...coreCards,
