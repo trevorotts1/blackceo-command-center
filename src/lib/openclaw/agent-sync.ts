@@ -367,8 +367,9 @@ export async function syncSpecialistAgentsFromOpenClaw(): Promise<SyncResult> {
   // the runtime stopped registering, and nothing guaranteed a single master row
   // (measured: 414 rows for 70 registered agents, 0 marked master). The registry
   // this call just read is the authority: rows that ARE a registered id stay
-  // active, every other row is marked inactive (never deleted), the CEO's own row
-  // carries is_master = 1, and a head's row carries the runtime's spelling.
+  // active, every other row that is provably ours is marked inactive (never
+  // deleted; a client-made card is left as it is), the CEO's own row carries
+  // is_master = 1, and a head's row carries the runtime's spelling.
   try {
     const roster = reconcileAgentRoster(
       db,
@@ -383,6 +384,8 @@ export async function syncSpecialistAgentsFromOpenClaw(): Promise<SyncResult> {
       `Ingested ${result.inserted} new + updated ${result.updated} Skill-23 specialist agent(s) ` +
       `from OpenClaw gateway (${result.skipped} agent(s) skipped). ` +
       `Roster: ${roster.active}/${roster.total} active, ${roster.markedInactive} marked inactive, ` +
+      `${roster.movedTasks} open task(s) moved to the card that stays, ` +
+      `${roster.unknownOriginCards.length} unknown-origin card(s) left active, ` +
       `master row=${roster.masterRowId ?? 'none'}, ${roster.missingRegistered.length} registered with no row.`;
   } catch (err) {
     // A reconcile failure is non-fatal to the ingest and vice versa: both are

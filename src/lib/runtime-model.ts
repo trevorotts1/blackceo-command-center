@@ -1,7 +1,11 @@
 import { runtimeRegistryEntries } from '@/lib/openclaw/runtime-registry';
 import { successorModelId } from '@/lib/retired-models';
-import path from 'path';
-import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
+import {
+  readOpenClawConfig,
+  type OpenClawAgentConfigEntry,
+  type OpenClawConfigShape,
+  type OpenClawModelConfig,
+} from '@/lib/openclaw/runtime-root';
 /**
  * runtime-model.ts — Resolve the ACTUAL model an agent will run on.
  *
@@ -36,13 +40,13 @@ import { resolveOpenClawRuntimeRoot } from '@/lib/openclaw/runtime-root';
  * config, and never touches credentials — it only READS `openclaw.json`.
  */
 
-import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import { run, queryAll } from '@/lib/db';
-import { openclawConfigPath } from '@/lib/platform';
 import { getOpenClawClient } from '@/lib/openclaw/client';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
 import type { Agent } from '@/lib/types';
+
+export { readOpenClawConfig };
 
 /** Where the resolved runtime model came from. */
 export type RuntimeModelSource =
@@ -66,25 +70,6 @@ export interface RuntimeModelResolution {
   gatewayModel: string | null;
 }
 
-/** Maximum bytes of `openclaw.json` we will read — mirrors `/api/openclaw/models`. */
-const MAX_CONFIG_SIZE_BYTES = 1024 * 1024;
-
-/** The runtime accepts either a bare model id or `{primary, fallbacks}`. */
-type OpenClawModelConfig = string | { primary?: string; fallbacks?: string[] };
-
-interface OpenClawAgentConfigEntry {
-  id?: string;
-  model?: OpenClawModelConfig;
-}
-
-interface OpenClawConfigShape {
-  agents?: {
-    defaults?: { model?: OpenClawModelConfig };
-    list?: OpenClawAgentConfigEntry[];
-    entries?: Record<string, OpenClawAgentConfigEntry>;
-  };
-}
-
 /** The primary model id out of either accepted shape. */
 function primaryOf(model: OpenClawModelConfig | undefined): string | null {
   // Retired Ollama deepseek-v4-flash ids heal to their live successor at read time.
@@ -105,26 +90,6 @@ function fallbacksOf(model: OpenClawModelConfig | undefined): string[] {
   if (typeof model === 'string' || !model) return [];
   const list = model.fallbacks;
   return Array.isArray(list) ? list.filter((m): m is string => typeof m === 'string' && !!m.trim()).map((m) => successorModelId(m.trim())) : [];
-}
-
-/**
- * Read `openclaw.json` once, tolerantly. Returns null on any failure (missing
- * file, unparseable JSON, oversized file) — never throws.
- *
- * `configPathOverride` exists for tests / maintenance scripts that want a
- * deterministic fixture instead of the live box config.
- */
-export function readOpenClawConfig(configPathOverride?: string): OpenClawConfigShape | null {
-  try {
-    const p = configPathOverride || (process.env.OPENCLAW_ROOT !== undefined ? path.join(resolveOpenClawRuntimeRoot(),'openclaw.json') : openclawConfigPath());
-    if (!fs.existsSync(p)) return null;
-    const stat = fs.statSync(p);
-    if (stat.size > MAX_CONFIG_SIZE_BYTES) return null;
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-    return parsed as OpenClawConfigShape;
-  } catch {
-    return null;
-  }
 }
 
 /**

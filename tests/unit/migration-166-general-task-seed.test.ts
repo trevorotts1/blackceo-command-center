@@ -224,7 +224,7 @@ test('migration 166 (f): only a "default" row -> no row (never anchor to the def
   }
 });
 
-test('migration 166 (g): after migrations plus ensureWorkspaceHeadAgents, general-task has a head agent', () => {
+test('migration 166 (g): after migrations plus ensureWorkspaceHeadAgents, general-task is headed by its live agent', () => {
   const dbPath = freshDbPath('head-agent');
   const db = seedDb(dbPath, [{ id: 'acme', slug: 'acme' }], [
     { id: 'master-orchestrator', name: 'CEO / COM', slug: 'master-orchestrator', companyId: 'acme', sortOrder: 0 },
@@ -232,13 +232,15 @@ test('migration 166 (g): after migrations plus ensureWorkspaceHeadAgents, genera
   ]);
   try {
     withIsolatedHome(() => runMigrations(db)); // already calls ensureWorkspaceHeadAgents internally
-    ensureWorkspaceHeadAgents(db); // idempotent — explicit call per the contract's own wording
+    // The gateway sync files the live agent's card here; the next boot makes it the head.
+    db.prepare("INSERT INTO agents (id, name, role, workspace_id) VALUES ('dept-general-task', 'Head Of General Task', 'Head Of General Task', 'general-task')").run();
+    ensureWorkspaceHeadAgents(db, new Set(['dept-general-task']));
 
     const row = db.prepare(`SELECT head_agent_id FROM workspaces WHERE lower(slug) = 'general-task'`).get() as
       | { head_agent_id: string | null }
       | undefined;
     assert.ok(row, 'general-task workspace must exist');
-    assert.ok(row!.head_agent_id, 'general-task must have a head agent, never headless');
+    assert.ok(row!.head_agent_id, 'general-task must have a head agent once its agent is live');
     const head = db.prepare('SELECT id FROM agents WHERE id = ?').get(row!.head_agent_id) as { id: string } | undefined;
     assert.ok(head, 'the stamped head_agent_id must resolve to a real agent row');
   } finally {
