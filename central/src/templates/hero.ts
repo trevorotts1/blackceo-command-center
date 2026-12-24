@@ -120,22 +120,27 @@ function section(design: string, name: string, a: Answers, image: string, mode: 
       if (a.customSupporting?.trim()) text = escape(a.customSupporting.trim());
   }
 
-  let copy = `${pre}<span class="ats-kicker">${company}</span><h1>${title}</h1>${by}<p>${text}</p>`;
   const recipient = escape(number);
-  let action = live ? `<a class="ats-link" href="sms:${recipient}">Text Me Now</a>` :
-    mode === 'preview' ? '<button type="button" class="ats-link">Text Me Now</button>' :
-    '<span class="ats-link">Text Me Now</span>';
-  action += '<small class="ats-help">Review your message, then tap Send. Message and data rates may apply.</small>';
+  // Deterministic ids include the design and mode so gallery thumbnails and a
+  // preview of the same design never share references.
+  const id = `ats-${mode}-${design}`;
+  let copy = `${pre}<span class="ats-kicker">${company}</span><h1 id="${id}-title">${title}</h1>${by}<p>${text}</p>`;
+  const helpId = `${id}-help`;
+  const help = 'Text Me Now opens your messaging app. You must review the message, then tap Send yourself. No message is sent automatically. Message and data rates may apply.';
+  let action = live ? `<a class="ats-link" href="sms:${recipient}" aria-label="Text Me Now — opens your messaging app" aria-describedby="${helpId}">Text Me Now</a>` :
+    mode === 'preview' ? `<button type="button" class="ats-link" aria-describedby="${helpId}">Text Me Now</button>` :
+    `<span class="ats-link" aria-describedby="${helpId}">Text Me Now</span>`;
+  action += `<small class="ats-help" id="${helpId}">${help}</small>`;
   if (mode !== 'thumbnail') {
     action += `<details><summary>Need help texting?</summary>
-<p>Copy this text and send it to ${recipient}.</p>
+<p>Copy this text, then send it to ${recipient} from your messaging app.</p>
 <pre>${draft}</pre>${live ? '<button type="button" hidden>Copy text</button><span role="status"></span>' : ''}</details>`;
   }
   if (design === 'custom') {
     copy = `<div class="ats-custom-copy">${copy}</div>`;
   }
   action = `<div class="ats-action${design === 'custom' ? ' ats-custom-action' : ''}">${action}</div>`;
-  return `<section class="ats-hero ats-${design}" style="${style}"${attributes}>
+  return `<section class="ats-hero ats-${design}" style="${style}"${attributes} aria-labelledby="${id}-title">
 ${copy}${action}
 </section>`;
 }

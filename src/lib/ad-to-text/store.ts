@@ -119,6 +119,7 @@ export function setup(db:DB=getDb()){
   );
   CREATE TABLE IF NOT EXISTS ats_notice(id TEXT PRIMARY KEY,campaign TEXT,handoff TEXT,role TEXT,receipt TEXT);
   CREATE TABLE IF NOT EXISTS ats_routes (subject TEXT PRIMARY KEY, observed INTEGER NOT NULL, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS ats_inbound_issue (subject TEXT NOT NULL,campaign TEXT NOT NULL,revision INTEGER NOT NULL,reason TEXT NOT NULL,observed INTEGER NOT NULL,PRIMARY KEY(subject,campaign,revision,reason));
   CREATE TABLE IF NOT EXISTS ats_nonce (id TEXT PRIMARY KEY, expires INTEGER);
   CREATE TABLE IF NOT EXISTS ats_limits (bucket TEXT PRIMARY KEY,count INTEGER, expires INTEGER);
   `);

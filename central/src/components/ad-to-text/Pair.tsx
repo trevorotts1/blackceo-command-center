@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { write } from './api';
 
 const temporary = new Map<string, string>();
@@ -20,62 +20,91 @@ export function deviceKey(installationId: string) {
   return key;
 }
 
-export function Pair({ installationId, csrf, id, safe }: {
-  installationId: string; csrf: string; id: string; safe: boolean;
-}) {
+export function Pair({ installationId, csrf, id, safe }: { installationId: string; csrf: string; id: string; safe: boolean }) {
   const [paired, setPaired] = useState(false);
-  const [changing, setChanging] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const mounted = useRef(false);
+  const epoch = useRef(0);
+  const actionBusy = useRef(false);
+
   useEffect(() => {
-    if (!safe || changing) return;
-    let mounted = true;
-    let busy = false;
-    function idle() {
-      return document.visibilityState === 'visible' &&
-        !document.querySelector('dialog[open]') &&
-        !document.activeElement?.matches('input,textarea,select,[contenteditable=true]') &&
-        !Array.from(document.querySelectorAll('video')).some(player => !player.paused && !player.ended);
-    }
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let polling = false;
+    // Keep checking until an idle tab can discover a previously linked device.
+    let discovered = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stop = () => { if (timer !== undefined) { clearInterval(timer); timer = undefined; } };
+    const idle = () => safe && document.visibilityState === 'visible' &&
+      !document.querySelector('dialog[open]') &&
+      !document.activeElement?.matches('input,textarea,select,[contenteditable]:not([contenteditable="false"])') &&
+      !(document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable) &&
+      !Array.from(document.querySelectorAll('video')).some(player => !player.paused && !player.ended);
+    const current = (n: number) => active && mounted.current && epoch.current === n;
+
     async function receive() {
-      if (busy || document.visibilityState !== 'visible' || (paired && !idle())) return;
-      busy = true;
+      if (!active || polling || actionBusy.current || !idle()) return;
+      polling = true;
+      const n = ++epoch.current;
       try {
         const next = await write<{ paired: boolean; ticket?: string }>('/pending', csrf, { device: deviceKey(installationId) });
-        if (!mounted) return;
-        setPaired(next.paired);
-        if (!next.ticket || !idle()) return;
+        if (!current(n) || actionBusy.current) return;
+        discovered = true;
+        if (next.paired !== true) stop();
+        setPaired(next.paired === true);
+        if (next.paired !== true || typeof next.ticket !== 'string' || !next.ticket || !idle()) return;
         const url = new URL('/ad-to-text', location.origin);
         url.hash = new URLSearchParams({ ticket: next.ticket }).toString();
-        // A hash-only navigation would leave the previous campaign mounted.
+        // Hash-only history changes do not remount the campaign.
         history.replaceState({}, '', url);
         window.location.reload();
       } catch { /* The owner's private chat link remains available. */ }
-      finally { busy = false; }
+      finally { polling = false; }
     }
-    void receive();
-    const timer = paired ? setInterval(() => void receive(), 5000) : undefined;
-    const onVisibilityChange = () => { void receive(); };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      mounted = false;
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [installationId, csrf, id, safe, paired, changing]);
+    function schedule() {
+      stop();
+      if (active && safe && (!discovered || paired) && document.visibilityState === 'visible') {
+        timer = setInterval(() => void receive(), 5000);
+      }
+    }
+    function visibilityChanged() {
+      if (document.visibilityState !== 'visible') { if (!actionBusy.current) ++epoch.current; stop(); return; }
+      void receive();
+      schedule();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    if (safe) void receive();
+    schedule();
+    return () => { active = false; if (!actionBusy.current) ++epoch.current; stop(); document.removeEventListener('visibilitychange', visibilityChanged); };
+  }, [installationId, csrf, id, safe, paired]);
 
   async function toggle() {
-    setChanging(true);
+    if (actionBusy.current || !safe) return;
+    actionBusy.current = true;
+    const enabled = !paired;
+    const n = ++epoch.current;
+    setBusy(true);
+    setMessage(enabled ? 'Linking this device…' : 'Unlinking this device…');
     try {
-      await write('/pair', csrf, { enabled: !paired, device: deviceKey(installationId) });
-      setPaired(!paired);
-      setMessage(paired ? 'Device unlinked.' : 'Keep this page open to receive campaigns from your assistant.');
+      await write('/pair', csrf, { enabled, device: deviceKey(installationId) });
+      if (!mounted.current || epoch.current !== n) return;
+      setPaired(enabled);
+      setMessage(enabled ? 'Keep this page open to receive campaigns from your assistant.' : 'Device unlinked.');
     } catch {
-      setMessage('Private links are unavailable. Use your campaign list.');
-    } finally { setChanging(false); }
+      if (mounted.current && epoch.current === n) setMessage('Private links are unavailable. Use your campaign list.');
+    } finally {
+      actionBusy.current = false;
+      if (mounted.current) setBusy(false);
+    }
   }
 
   return <>
-    <button type="button" disabled={changing || !safe} onClick={() => void toggle()}>
+    <button type="button" disabled={busy || !safe} aria-busy={busy} onClick={() => void toggle()}>
       {paired ? 'Unlink this device' : 'Link this device'}
     </button>
     <span role="status">{message}</span>

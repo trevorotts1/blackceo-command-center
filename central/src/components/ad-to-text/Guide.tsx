@@ -10,9 +10,15 @@ function cueText(cue: TextTrackCue) {
   return (cue as VTTCue).getCueAsHTML().textContent ?? '';
 }
 
-export function Guide({ base, clip, title, transcript, compact }: {
+type GuideProps = {
   base: string; clip: string; title: string; transcript: string; compact?: boolean;
-}) {
+};
+
+export function Guide(props: GuideProps) {
+  return <GuidePlayer key={JSON.stringify([props.base, props.clip])} {...props} />;
+}
+
+function GuidePlayer({ base, clip, title, transcript, compact }: GuideProps) {
   const video = useRef<HTMLVideoElement>(null);
   const updateCaptions = useRef<() => void>(() => {});
   const fallbackCaptions = useRef<(forceOn?: boolean) => void>(() => {});
@@ -24,6 +30,16 @@ export function Guide({ base, clip, title, transcript, compact }: {
   const [mode, setMode] = useState<TextTrackMode>('disabled');
   const [caption, setCaption] = useState('');
   const media = base === API + '/guides' ? base + '/' + encodeURIComponent(clip) : '';
+
+  function resetAttempt() {
+    setFailed(false);
+    setStarted(false);
+    setEnded(false);
+    setNoCaptions(false);
+    setCustomCaptions(false);
+    setMode('disabled');
+    setCaption('');
+  }
 
   useEffect(() => {
     const player = video.current;
@@ -100,7 +116,7 @@ export function Guide({ base, clip, title, transcript, compact }: {
     if (!player) return;
     if (player.ended) player.currentTime = 0;
     player.focus();
-    void player.play().catch(error => { if (error.name !== 'AbortError') setFailed(true); });
+    void player.play().catch(error => { if (player === video.current && error.name !== 'AbortError') setFailed(true); });
   }
   function toggleCaptions() {
     const track = video.current?.textTracks[0];
@@ -126,7 +142,10 @@ export function Guide({ base, clip, title, transcript, compact }: {
         <div className={s.captions} aria-label="Video captions" aria-live="off" hidden={mode !== 'hidden'}>{caption || '\u00a0'}</div>
         <button type="button" className={s.captionToggle} aria-pressed={mode !== 'disabled'} onClick={toggleCaptions}>{mode === 'disabled' ? 'Turn captions on' : 'Turn captions off'}</button>
       </>}
-    </> : <p className={s.muted} role="status">Video unavailable. You can continue with the written guide.</p>}
+    </> : <>
+      <p className={s.muted} role="status">Video unavailable. You can continue with the written guide.</p>
+      {failed && <div className={s.actions}><button type="button" onClick={resetAttempt}>Retry video</button></div>}
+    </>}
     {noCaptions && !failed && <p role="status" className={s.muted}>Captions are unavailable. Read the transcript below.</p>}
     <details className={s.transcript} open={failed || noCaptions || undefined}><summary>Guide transcript</summary><p>{transcript}</p></details>
   </aside>;
