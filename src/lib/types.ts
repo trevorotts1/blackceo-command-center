@@ -248,6 +248,7 @@ export interface Task {
   // surface (absent from UpdateTaskSchema). Authoritative scope key for
   // /api/tasks/[id]/status — see resolveBoardSource() there.
   source?: string | null;
+  result_location?: string | null;
   // FIX C — Presentations no-skip proof certificate sha (migration 080). Set when
   // a deck run registers its prove-deck.py PROCESS-CERTIFICATE; the done/delivered
   // gate in PATCH /api/tasks/[id] requires a presentations task to carry/match it.

@@ -1,3 +1,5 @@
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
+import { visibleAdToTextWorkspace } from '@/lib/ad-to-text/board-access';
 import { TaskContextError } from '@/lib/task-request-identity';
 import { assignmentCompany, TaskAgentAccessError } from '@/lib/task-agent-assignment';
 import { NextRequest, NextResponse } from 'next/server';
@@ -44,6 +46,14 @@ export async function GET(request: NextRequest) {
       WHERE 1=1
     `;
     const params: unknown[] = [];
+    const campaignOwner = await visibleAdToTextWorkspace(request);
+    sql += " AND (COALESCE(t.source, '') <> ?";
+    params.push(AD_TO_TEXT_BOARD_SOURCE);
+    if (campaignOwner) {
+      sql += ' OR (t.workspace_id = ? AND EXISTS (SELECT 1 FROM workspaces ats_w WHERE ats_w.id = t.workspace_id AND ats_w.company_id = ? AND ats_w.archived_at IS NULL))';
+      params.push(campaignOwner.workspaceId, campaignOwner.companyId);
+    }
+    sql += ')';
 
     // Default board fetch hides soft-archived tasks; ?includeArchived=true opts in.
     if (!includeArchived) {

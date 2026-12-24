@@ -74,6 +74,7 @@ import { REQUESTER_SESSION_CHANNEL } from '@/lib/requester-session';
 import { v4 as uuidv4 } from 'uuid';
 import { createHash } from 'node:crypto';
 import { BACKLOG_COLUMN_SUBTITLE } from '@/lib/board-labels';
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 import { CEO_CHAT_CHANNEL } from '@/lib/ceo-chat/config';
 import { appendTrustMessage } from '@/lib/ceo-chat/store';
 import { broadcast } from '@/lib/events';
@@ -84,6 +85,7 @@ import { checkPlainMessage, buildPlainMessage } from '@/lib/plain-message';
 import {
   composeApprovalExpired,
   composeApprovalReminder,
+  MIRROR_REQUESTED_BY,
   planAnswersLines,
   shortCodeOf,
   MAX_APPROVAL_REMINDERS,
@@ -1459,6 +1461,8 @@ function candidateSql(): string {
           -- pre-existing row changes lane.
           OR t.requester_channel = '${HQ_CHAT_CHANNEL}')
      AND t.archived_at IS NULL
+     -- Ad to Text projections have their own private handoff ledger.
+     AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
      AND (
        (t.ack_sent_at IS NULL AND t.status != 'done')
        OR (t.status = 'in_progress' AND t.progress_last_sent_at IS NULL)
@@ -1780,7 +1784,8 @@ export function announceHandledElsewhere(
   } else {
     try {
       const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
-        'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [taskId],
+        `SELECT requester_chat_id, requester_session_key FROM tasks
+          WHERE id = ? AND COALESCE(source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'`, [taskId],
       );
       if (task) targets = resolveFanoutChannels(task);
     } catch { targets = []; }
@@ -1814,7 +1819,8 @@ export function fanOutOpenItems(
     } else {
       try {
         const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
-          'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [item.task_id],
+          `SELECT requester_chat_id, requester_session_key FROM tasks
+            WHERE id = ? AND COALESCE(source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'`, [item.task_id],
         );
         if (task) channels = resolveFanoutChannels(task);
       } catch { channels = []; }
@@ -1849,6 +1855,7 @@ export function loadOpenFanoutItems(): FanoutItem[] {
               q.pushed_at, q.push_delivery, t.requester_chat_id, t.requester_session_key
          FROM owner_questions q JOIN tasks t ON t.id = q.task_id
         WHERE q.answered_at IS NULL AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
           AND COALESCE(t.blocked_on_human, '') != 'operator'
           AND COALESCE(t.block_audience, '') != 'SYSTEM'
         ORDER BY q.asked_at ASC LIMIT 50`,
@@ -1883,6 +1890,7 @@ export function loadOpenFanoutItems(): FanoutItem[] {
       `SELECT t.id, t.title, t.block_needs, t.block_reason
          FROM tasks t
         WHERE t.status = 'blocked' AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
           AND t.block_audience = 'OWNER'
           -- K01: funnel campaign cards have their own board writer and never message the owner from here.
           AND COALESCE(t.source, '') <> 'funnel-campaign'
@@ -1912,24 +1920,25 @@ export function loadOpenFanoutItems(): FanoutItem[] {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; status: string; expires_at: string; tenant_id: string;
-      plan_answers: string | null;
+      plan_answers: string | null; requested_by: string;
     }>(
-      `SELECT request_id, title, summary, status, expires_at, tenant_id, plan_answers
+      `SELECT request_id, title, summary, status, expires_at, tenant_id, plan_answers, requested_by
          FROM approval_requests WHERE status = 'pending' AND expires_at > ?
         ORDER BY created_at ASC LIMIT 50`,
       [new Date().toISOString()],
     );
     for (const r of rows) {
-      const code = r.request_id.slice(0, 6);
+      const code = shortCodeOf(r.request_id);
       const planLines = planAnswersLines(parseStoredPlanAnswers(r.plan_answers));
+      const mirrored = r.requested_by === MIRROR_REQUESTED_BY; // answered on the page, never by a chat reply
       items.push({
         item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
         plan_lines: planLines,
-        what_happened: [r.summary.trim() || `An approval is waiting: ${r.title}.`, ...planLines].join('\n'),
+        what_happened: [mirrored ? 'A plan is waiting for your yes.' : r.summary.trim() || `An approval is waiting: ${r.title}.`, ...planLines].join('\n'),
         // WS22-f: eight words, so the labelled sentence stays inside E1's 15.
         why_it_matters: 'The agent waits for your yes.',
-        best_next_step: `Reply YES with code ${code} to approve.`,
-        other_choices: `Or reply with code ${code} and say what to change.`,
+        best_next_step: mirrored ? 'Open Approvals and read it all.' : `Reply YES with code ${code} to approve.`,
+        other_choices: mirrored ? 'Answer it in Funnel Studio.' : `Or reply with code ${code} and say what to change.`,
       });
     }
   } catch { /* table absent */ }
@@ -2001,9 +2010,9 @@ export function sweepApprovalNotices(opts: {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; created_at: string; expires_at: string; status: string;
-      plan_answers: string | null;
+      plan_answers: string | null; requested_by: string;
     }>(
-      `SELECT request_id, title, summary, created_at, expires_at, status, plan_answers FROM approval_requests
+      `SELECT request_id, title, summary, created_at, expires_at, status, plan_answers, requested_by FROM approval_requests
         WHERE status = 'pending' ORDER BY created_at ASC LIMIT 100`,
     );
     for (const r of rows) {
@@ -2030,7 +2039,7 @@ export function sweepApprovalNotices(opts: {
       )?.at ?? null;
       if (last && now.getTime() - Date.parse(last) < APPROVAL_REMINDER_AFTER_MS) continue;
       const message = composeApprovalReminder({
-        title: r.title, summary: r.summary, short_code: shortCode,
+        title: r.title, summary: r.summary, short_code: shortCode, requested_by: r.requested_by,
         plan_answers: parseStoredPlanAnswers(r.plan_answers),
       });
       const key = `reminder:${r.request_id}:${sent + 1}`;
@@ -2044,7 +2053,9 @@ export function sweepApprovalNotices(opts: {
   try {
     const rows = queryAll<{ id: string; title: string | null }>(
       `SELECT q.id, t.title FROM owner_questions q LEFT JOIN tasks t ON t.id = q.task_id
-        WHERE q.answered_at IS NOT NULL AND q.answer LIKE '(expired%' ORDER BY q.answered_at ASC LIMIT 100`,
+        WHERE q.answered_at IS NOT NULL AND q.answer LIKE '(expired%'
+          AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
+        ORDER BY q.answered_at ASC LIMIT 100`,
     );
     for (const r of rows) {
       const title = (r.title ?? '').trim() || 'that question';

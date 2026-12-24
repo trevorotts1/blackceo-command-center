@@ -19,7 +19,7 @@ import {
 import { useLogoUrl } from '@/hooks/useLogoUrl';
 import { parseWorkspaceSlugs, type WorkspacesStatus } from '@/lib/dashboard-workspaces';
 import { insertEngineNavItem, shouldShowEngineNavItem } from '@/lib/nav-gating';
-import { useFunnelEntry } from '@/components/funnel-runs/useFunnelEntry';
+import { useFunnelEntry } from '@/components/funnel-studio-frame/useFunnelEntry';
 
 interface NavItem {
   label: string;

@@ -111,6 +111,23 @@ export async function POST(request: NextRequest) {
   }
   let body: unknown;
   try { body = await request.json(); } catch { body = null; }
+  if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') {
+    const {profile, boundOrigin} = await import('@/lib/ad-to-text/store');
+    try {
+      const p = profile(ctx.companyId);
+      boundOrigin(p, ctx);
+      const b = body as Record<string,unknown>;
+      const keys = ['kind','action','location_id','object_key','plan_sha256','title','summary'];
+      if (!p.pilotOnly || ctx.subject !== 'operator:api' || !b || Object.keys(b).length !== keys.length ||
+          !keys.every(k => typeof b[k] === 'string') || b.kind !== 'automation_write' ||
+          b.action !== 'workflow-folder-create' || b.location_id !== p.locationId || b.object_key !== 'ZHC Ad to Text' ||
+          b.title !== 'Create the Ad to Text workflow folder' ||
+          b.summary !== 'Create one empty folder named ZHC Ad to Text in Automations for ' + p.locationName +
+            ' in Convert and Flow Go High Level. This leaves workflows and phone settings unchanged and sends no messages.') {
+        return NextResponse.json({error:'pilot_scope_required'}, {status:403});
+      }
+    } catch { return NextResponse.json({error:'pilot_scope_required'}, {status:403}); }
+  }
   let choices: ApprovalChoice[] | undefined;
   if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'choices')) {
     const parsed = parseChoices((body as Record<string, unknown>).choices);

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link';
 import { readCampaignFacts } from '@/app/funnel-runs/actions';
 import { StatusPill } from '@/components/kanban/StatusPill';
-import { FUNNEL_MENU_LABEL, FUNNEL_OPEN_PATH_PREFIX } from '@/lib/funnel-surfaces';
+import { FUNNEL_RUNS_LABEL, FUNNEL_RUNS_PATH } from '@/lib/funnel-surfaces';
 import type { FunnelAlert, FunnelFigure } from '@/lib/funnel-runs';
 import {
   ALERT_STATE_WORDS,
@@ -178,7 +178,7 @@ export function FunnelRunView({ runId }: { runId: string }) {
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-4 py-8 text-base text-gray-900">
       <nav aria-label="Back">
-        <Link href={FUNNEL_OPEN_PATH_PREFIX} className={LINK}>Back to {FUNNEL_MENU_LABEL}</Link>
+        <Link href={FUNNEL_RUNS_PATH} className={LINK}>Back to {FUNNEL_RUNS_LABEL}</Link>
       </nav>
       {view.state === 'loading' ? <p role="status">Loading your campaign…</p> : null}
       {view.state === 'closed' ? (

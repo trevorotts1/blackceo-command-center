@@ -19,7 +19,8 @@
  */
 import { NextRequest } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
-import { insertCeoChatMessage } from '@/lib/ceo-chat/store';
+import { getCeoChatHistory, insertCeoChatMessage } from '@/lib/ceo-chat/store';
+import { parseAdToTextIntent } from '@/lib/ad-to-text/intent.mjs';
 import { isMyAiCeoBetaEnabled, CEO_CHAT_CHANNEL } from '@/lib/ceo-chat/config';
 import { forwardToAgent, type ChatChunk } from '@/lib/ceo-chat/gateway';
 import { isForbidden } from '@/lib/model-selector';
@@ -71,6 +72,26 @@ function resolveThinkingLevel(raw: unknown, resolvedModel: string | undefined): 
   if (fromLabel) return fromLabel;
   if (isValidGatewayThinkingLevel(raw)) return raw;
   return undefined;
+}
+
+// A short follow-up requires the immediately preceding server-tagged reply.
+// Do not infer context from a pasted link, the client body or a model response.
+function campaignIntent(message: string, sessionId: string, messageId: string) {
+  if (process.env.AD_TO_TEXT_ENABLED !== '1') return null;
+  const direct = parseAdToTextIntent(message);
+  if (direct) return direct;
+  const contextual = parseAdToTextIntent(message, true);
+  if (!contextual) return null;
+  try {
+    const [previous, current] = getCeoChatHistory(sessionId, 2);
+    if (current?.id === messageId && previous?.role === 'assistant' && previous.kind === 'ad_to_text' &&
+        Date.now() - Date.parse(previous.created_at) <= 600_000 && previous.created_at <= current.created_at) {
+      return contextual;
+    }
+  } catch {
+    // Unavailable history leaves ambiguous requests on the regular chat path.
+  }
+  return null;
 }
 
 export async function POST(request: NextRequest) {
@@ -126,8 +147,9 @@ export async function POST(request: NextRequest) {
 
   // Persist the client's message FIRST — before any forward — so it can never be
   // lost even if the gateway is down or the stream aborts mid-flight.
+  let messageId: string;
   try {
-    insertCeoChatMessage({ sessionId, role: 'user', content: message, kind: 'message' });
+    messageId = insertCeoChatMessage({ sessionId, role: 'user', content: message, kind: 'message' }).id;
   } catch (err) {
     console.error('[/api/ceo-chat/message] persist failed:', err);
     return new Response(JSON.stringify({ error: 'Failed to persist message' }), {
@@ -153,6 +175,20 @@ export async function POST(request: NextRequest) {
       let assistantText = '';
       let gatewayDown = false;
 
+      const intent = campaignIntent(message, sessionId, messageId);
+      let campaignReply = false;
+      if (intent) {
+        try {
+          const { campaignCommand } = await import('@/lib/ad-to-text/chat');
+          assistantText = await campaignCommand(request, intent, sessionId);
+          campaignReply = intent.verb !== 'help';
+        } catch {
+          assistantText = 'Open Ad to Text from your signed-in Command Center to continue.';
+        }
+        safeEnqueue(sse('token', { text: assistantText }));
+        safeEnqueue(sse('routed', { agentId: 'ad-to-text-system' }));
+      }
+
       // CWE-045 council intent surface binding: a message that
       // classifies as one of the seven registered Council of Wise
       // Elders intents is dispatched through the council's intent
@@ -163,7 +199,7 @@ export async function POST(request: NextRequest) {
       // or the binding itself fails, the message follows the normal
       // forward path below, unchanged.
       let councilHandled = false;
-      try {
+      if (!intent) try {
         const { resolveCouncilPrincipal } = await import('@/lib/council/auth');
         const { handleCouncilSurfaceMessage } = await import('@/lib/council/intent-surface');
         const principal = await resolveCouncilPrincipal(request);
@@ -188,7 +224,7 @@ export async function POST(request: NextRequest) {
       let capturedUsage: { input: number; output: number; total: number } | null = null;
 
       try {
-        for await (const chunk of councilHandled
+        for await (const chunk of (intent || councilHandled)
           ? []
           : forwardToAgent({
           sessionId,
@@ -227,7 +263,7 @@ export async function POST(request: NextRequest) {
             sessionId,
             role: 'assistant',
             content: assistantText,
-            kind: 'message',
+            kind: campaignReply ? 'ad_to_text' : 'message',
             usageInput: capturedUsage?.input ?? null,
             usageOutput: capturedUsage?.output ?? null,
             usageTotal: capturedUsage?.total ?? null,
