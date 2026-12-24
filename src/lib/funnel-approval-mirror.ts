@@ -134,7 +134,7 @@ export interface AppApprovalPublishDetail {
   pages: Array<{
     page_id: string;
     page_name: string;
-    address: string;
+    address: string | null; // the page's live address; null while it is not known yet
     split: string | null;
     versions: AppApprovalVersion[];
   }>;
@@ -239,8 +239,8 @@ function validatePublishDetail(raw: unknown): string | null {
     const pageWrong = onlyKeys(page, ['page_id', 'page_name', 'address', 'split', 'versions']);
     if (pageWrong) return `publish_detail page: ${pageWrong}`;
     if (!isId(page.page_id) || !isLine(page.page_name)) return 'publish_detail page needs page_id and page_name';
-    if (typeof page.address !== 'string' || !HTTPS_PATTERN.test(page.address)) {
-      return 'publish_detail page.address must be an https address';
+    if (page.address !== null && (typeof page.address !== 'string' || !HTTPS_PATTERN.test(page.address))) {
+      return 'publish_detail page.address must be an https address or null';
     }
     if (page.split !== null && !isLine(page.split)) return 'publish_detail page.split must be one plain line or null';
     if (!Array.isArray(page.versions) || page.versions.length < 1 || page.versions.length > 2) {
@@ -406,7 +406,7 @@ export function appApprovalSummary(approval: AppApproval): string {
   lines.push(`Expires: ${request.expires_at}`, `Undo: ${request.undo}`);
   if (approval.publish_detail) {
     for (const page of approval.publish_detail.pages) {
-      lines.push(`Goes live: ${page.page_name} (${page.page_id}) at ${page.address}. Split: ${page.split ?? 'none'}.`);
+      lines.push(`Goes live: ${page.page_name} (${page.page_id}) at ${page.address ?? 'a live address that is not known yet'}. Split: ${page.split ?? 'none'}.`);
       for (const version of page.versions) {
         const look = version.look_lines.length ? `${version.look} - ${version.look_lines.join(' ')}` : version.look;
         lines.push(

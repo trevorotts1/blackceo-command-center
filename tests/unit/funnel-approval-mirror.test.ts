@@ -736,6 +736,16 @@ test('bad shapes, another company and an unpaired box are refused and write noth
   if (validBase.ok) assert.match(appApprovalSummary(validBase.value), /Goes live: Solo owners page/);
 });
 
+test('F107-A4: a page whose live address is not known yet is mirrored, and the owner reads that', () => {
+  const approval = baseApproval();
+  approval.publish_detail.pages[0].address = null;
+  const checked = validateAppApproval(approval);
+  assert.equal(checked.ok, true);
+  if (checked.ok) assert.match(appApprovalSummary(checked.value), /Goes live: Solo owners page \(run_f121:solo\) at a live address that is not known yet\. Split:/);
+  approval.publish_detail.pages[0].address = 'not-an-address';
+  assert.equal(validateAppApproval(approval).ok, false);
+});
+
 test('a Command Center approval keeps its own Approve and Request changes buttons and never reads as mirrored', () => {
   const ctx: TenantContext = {
     tenantId: TENANT,
