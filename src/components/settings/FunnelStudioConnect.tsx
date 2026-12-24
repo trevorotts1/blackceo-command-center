@@ -70,8 +70,11 @@ function BringCafSignIn() {
           <p>
             {found.ready
               ? 'These will be sent to Funnel Studio once. Only the names are shown here.'
-              : 'This box does not hold everything Funnel Studio needs. Sign in from Connections in Funnel Studio instead.'}
+              : "This box does not hold the Convert & Flow account's location id and private token, so nothing can be sent. Add them on this box first."}
           </p>
+          {found.ready && found.values?.some((value) => !value.found) ? (
+            <p>Funnel Studio will ask you to sign in to Convert &amp; Flow before it puts the first page there.</p>
+          ) : null}
           <ul className="list-disc pl-5">
             {(found.values ?? []).map((value) => (
               <li key={value.name}>

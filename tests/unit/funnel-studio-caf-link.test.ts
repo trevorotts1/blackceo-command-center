@@ -243,6 +243,16 @@ test('CCLINK: values are found where Skill 6 finds them; a missing or placeholde
   assert.equal((await say()).json.error, 'values_missing');
 });
 
+test('CCLINK: a box with no page builder sign-in links with the account id and key alone', async () => {
+  const { signin_token: _none, ...account } = VALUES;
+  writeStore({ ...account, signin_token: 'your-token-here' });
+  const names = await request('GET', { subject: OWNER });
+  assert.deepEqual((names.json.values as { found: boolean }[]).map((value) => value.found), [true, true, false]);
+  assert.equal(names.json.ready, true);
+  assert.equal((await say()).status, 201);
+  assert.deepEqual(calls[1].body.request.values, account);
+});
+
 test('CCLINK: the panel shows names, sends only on the yes, and is mounted in Settings', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', { url: `${BOX}/settings` });
   Object.assign(globalThis, { window: dom.window, self: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
@@ -256,7 +266,7 @@ test('CCLINK: the panel shows names, sends only on the yes, and is mounted in Se
     seen.push({ method: init?.method ?? 'GET', body: init?.body });
     return init?.method === 'POST'
       ? json({ linked: true }, 201)
-      : json({ values: [{ name: 'Location id', found: true }, { name: 'Private token', found: true }, { name: 'Sign-in token', found: true }], ready: true }, 200);
+      : json({ values: [{ name: 'Location id', found: true }, { name: 'Private token', found: true }, { name: 'Sign-in token', found: false }], ready: true }, 200);
   }) as typeof fetch;
   const box = dom.window.document.body.appendChild(dom.window.document.createElement('div'));
   const root = createRoot(box);
@@ -268,7 +278,7 @@ test('CCLINK: the panel shows names, sends only on the yes, and is mounted in Se
 
   await React.act(async () => { root.render(React.createElement(FunnelStudioConnect, { initialStatus: { connected: true } })); });
   await press('Bring my Convert & Flow sign-in from this box');
-  assert.match(box.textContent ?? '', /Location id.*Private token.*Sign-in token/);
+  assert.match(box.textContent ?? '', /will ask you to sign in.*Location id.*Private token.*Sign-in token \(not on this box\)/);
   await press('Cancel');
   assert.deepEqual(seen.map((call) => call.method), ['GET'], 'Cancel sends nothing');
   await press('Bring my Convert & Flow sign-in from this box');
