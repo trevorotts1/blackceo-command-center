@@ -11,6 +11,9 @@
  * waiting-on-you list (F121). The new point is stored only after the event is
  * stored and mirrored.
  *
+ * A finished stage's run file comes with its event (`result_files`) and is put
+ * where K01 opens a result, so the board and the app's strip (F113) agree.
+ *
  * One event for another company is refused and logged, and the point stops
  * before it so it is never passed over silently. A kill switch
  * (DISABLE_FUNNEL_CLOUD_SYNC=1) makes the job do nothing and say "disabled".
@@ -20,9 +23,12 @@
  * K01's board markers and F52's queued commands: no new table, no migration.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { queryOne, run } from '@/lib/db';
 import { tenantRegistration } from '@/lib/auth/tenant-context';
 import { mirrorAppApproval } from '@/lib/funnel-approval-mirror';
+import { workspaceBase } from '@/lib/funnel-board';
 import { storeFunnelEvent } from '@/lib/funnel-events';
 import { FUNNEL_ORIGIN_DOORS, registerFunnelRun } from '@/lib/funnel-runs';
 import {
@@ -326,6 +332,28 @@ function ensureCampaignRecord(
   return { ok: true };
 }
 
+/**
+ * Puts the run file a finished stage names into the workspace folder, only inside
+ * this company's own run folder and never over a file the box already has.
+ */
+function keepResultFile(companyId: string, runId: string, raw: Dict, files: unknown): void {
+  const ref = text(raw.result_ref);
+  const content = isObj(files) ? files[ref] : null;
+  const folder = `runs/${companyId}/${runId}/`.replace(/:/g, '+');
+  if (typeof content !== 'string' || !ref.startsWith(folder) || ref.includes('\\')) return;
+  if (ref.split('/').some((part) => part === '' || part === '.' || part === '..')) return;
+  try {
+    const base = path.resolve(workspaceBase());
+    const file = path.join(base, ref);
+    mkdirSync(path.dirname(file), { recursive: true });
+    if (!realpathSync(path.dirname(file)).startsWith(realpathSync(base) + path.sep)) return;
+    if (!statSync(file, { throwIfNoEntry: false })?.size) writeFileSync(file, Buffer.from(content, 'base64'));
+  } catch (err) {
+    // Without the file K01 keeps the card In Progress; the event itself is still stored.
+    console.warn(`[funnel-cloud-sync] could not keep ${ref}: ${(err as Error).message}`);
+  }
+}
+
 function emptyResult(trigger: FunnelCloudSyncTrigger, after: string | null): FunnelCloudSyncResult {
   return {
     ok: true,
@@ -477,6 +505,7 @@ export async function syncFunnelCloudEvents(input: FunnelCloudSyncInput = {}): P
       return result;
     }
 
+    keepResultFile(companyId, runId, raw, answer.result_files);
     const stored = await storeFunnelEvent({ companyId, locationId, runId }, raw);
     if (!stored.ok) {
       result.ok = false;

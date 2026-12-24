@@ -583,6 +583,59 @@ test('F121-A1 an approval event the mirror refuses is logged and the point does 
 });
 
 // ---------------------------------------------------------------------------
+// F113-A1 — a finished stage's run file comes with its event, so the board and
+// the app's strip say Done for the same event, and only when the file is there.
+// ---------------------------------------------------------------------------
+
+test("F113-A1 an app campaign's stage is Done when its run file came along, In Progress when it did not", async () => {
+  const workspace = fs.mkdtempSync(path.join(fixtureRoot(), 'f113-'));
+  const before = process.env.WORKSPACE_BASE_PATH;
+  process.env.WORKSPACE_BASE_PATH = workspace;
+  const co = company();
+  pairBox(co);
+  const runId = `run-${randomUUID()}`;
+  const loc = `loc-${randomUUID()}`;
+  const base = baseFor(co, runId, loc);
+  const folder = `runs/${co}/${runId}`;
+  const refs = { plan: `${folder}/plan/page-plan.json`, ads: `${folder}/ads/missing.json`, pictures: `runs/another-co/${runId}/x.json` };
+  const own = path.join(workspace, folder, 'follow-up/own.json');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, 'the box');
+  const events = [
+    runEvent(base, campaignRecord(co, runId, loc)),
+    stepEvent(base, 'plan', 'done', { result_ref: refs.plan }),
+    stepEvent(base, 'ads', 'done', { result_ref: refs.ads }),
+    stepEvent(base, 'pictures', 'done', { result_ref: refs.pictures }),
+    stepEvent(base, 'follow-up', 'done', { result_ref: `${folder}/follow-up/own.json` }),
+  ];
+  const b64 = (words: string) => Buffer.from(words).toString('base64');
+  const mock = mockFetch(async (call) => {
+    const answer = await answerFor(call, co, events, String(events[events.length - 1].event_id)).json();
+    return Response.json({
+      ...answer,
+      result_files: { [refs.plan]: b64('{"plan":1}'), [refs.pictures]: b64('x'), [`${folder}/follow-up/own.json`]: b64('the app') },
+    });
+  });
+  try {
+    const res = await syncFunnelCloudEvents({ nowMs: T0 });
+    assert.equal(res.status, 'synced');
+    const status = new Map(listFunnelCards(runId, co).map((card) => [card.stage_slug, card.status]));
+    assert.equal(status.get('plan'), 'done');
+    assert.equal(fs.readFileSync(path.join(workspace, refs.plan), 'utf8'), '{"plan":1}');
+    assert.equal(status.get('ads'), 'in_progress', 'a result that is not there is never Done');
+    assert.equal(status.get('pictures'), 'in_progress', "a file outside the company's own run folder is not kept");
+    assert.equal(fs.existsSync(path.join(workspace, refs.pictures)), false);
+    assert.equal(status.get('follow-up'), 'done');
+    assert.equal(fs.readFileSync(own, 'utf8'), 'the box', "the box's own file is never written over");
+  } finally {
+    mock.restore();
+    if (before === undefined) delete process.env.WORKSPACE_BASE_PATH;
+    else process.env.WORKSPACE_BASE_PATH = before;
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // F119-A3 — after an hour unreachable, the cards catch up in order.
 // ---------------------------------------------------------------------------
 

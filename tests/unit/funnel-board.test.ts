@@ -408,9 +408,13 @@ test('F113-A1 the sample shared with the Funnel Studio board strip gives the sam
   const bytes = fs.readFileSync(path.join(__dirname, '../fixtures/board-strip-events.sample.json'));
   assert.equal(
     createHash('sha256').update(bytes).digest('hex'),
-    'b3564ba4693c39dbdcbdaa14b44cf7502967ed5666b172535496c11af28276c5',
+    'c281507970bec2adcb80f32ebc73583051e374a0508b37273b003cb545f5e95a',
     "change Funnel Studio's copy of the sample too",
   );
+  // The sample names one run file that exists and one (follow-up/missing.html) that does not.
+  const planFile = path.join(workspaceFolder, 'runs/company_placeholder/run_demo_1/plan/page-plan.json');
+  fs.mkdirSync(path.dirname(planFile), { recursive: true });
+  fs.writeFileSync(planFile, '{}');
   const co = company();
   const events = (JSON.parse(bytes.toString('utf8')) as FunnelStepEvent[]).map((e) => ({
     ...e,
