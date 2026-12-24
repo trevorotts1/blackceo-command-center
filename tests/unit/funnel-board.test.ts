@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { getDb, queryAll, queryOne, run } from '../../src/lib/db';
 import { taskToColumnId } from '../../src/lib/board-projection';
 import { ENGINE_OWNED_SOURCES, engineOwnedWaitingLabel, normalizeBoardSource } from '../../src/lib/board-sources';
@@ -400,4 +400,34 @@ test('K01-A9 the switch stops every card write', async () => {
   assert.equal(trace(ids), before);
   assert.equal(listFunnelCards(runId, co).length, 2, 'the campaign view still reads');
   assert.equal((await applyStepEvent(later)).applied, true, 'the event was not marked as used');
+});
+
+test('F113-A1 the sample shared with the Funnel Studio board strip gives the same stages and lanes', async () => {
+  // Byte-identical to funnel-studio apps/web/src/components/board-strip/board-strip-events.sample.json,
+  // whose tests/unit/board-strip.test.ts expects the same five lanes and the same checksum.
+  const bytes = fs.readFileSync(path.join(__dirname, '../fixtures/board-strip-events.sample.json'));
+  assert.equal(
+    createHash('sha256').update(bytes).digest('hex'),
+    'b3564ba4693c39dbdcbdaa14b44cf7502967ed5666b172535496c11af28276c5',
+    "change Funnel Studio's copy of the sample too",
+  );
+  const co = company();
+  const events = (JSON.parse(bytes.toString('utf8')) as FunnelStepEvent[]).map((e) => ({
+    ...e,
+    client_id: co, // the board files cards under a real company row
+    workspace_id: `${co}-marketing`,
+  }));
+  for (const e of events) assert.equal((await applyStepEvent(e)).applied, true);
+  const runId = String(events[0].run_id);
+  const stages = listFunnelCards(runId, co).filter((c) => c.stage_slug !== 'main');
+  assert.deepEqual(
+    stages.map((c) => [c.stage_slug, c.title, lane(runId, co, c.stage_slug), card(runId, co, c.stage_slug).block_reason?.split(':')[0] ?? null]),
+    [
+      ['plan', 'Plan', 'done', null],
+      ['ads', 'Ads', 'review', null],
+      ['pictures', 'Pictures', 'blocked', 'we need something from you'],
+      ['pages', 'Pages', 'blocked', 'our side'],
+      ['follow-up', 'Follow-up and tracking', 'in_progress', null],
+    ],
+  );
 });
