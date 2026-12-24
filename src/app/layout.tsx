@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import localFont from 'next/font/local';
 import CommandPalette from '@/components/CommandPalette';
+import { AdToTextEntryProvider } from '@/components/AdToTextEntryProvider';
 import MobileNav from '@/components/MobileNav';
 import AppWalkthrough from '@/components/walkthrough/AppWalkthrough';
 import BrandTheme from '@/components/BrandTheme';
@@ -43,6 +44,7 @@ const jetbrainsMono = localFont({
 // (commandCenterName) instead of a build-time env var, so a white-labeled
 // deployment gets the right browser-tab title without a rebuild.
 export async function generateMetadata(): Promise<Metadata> {
+  if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') return {title: 'Ad to Text | Command Center', robots: 'noindex,nofollow'};
   const config = loadCompanyConfig();
   const title =
     config.commandCenterName ||
@@ -70,6 +72,9 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') {
+    return <html lang="en"><body className={inter.className}>{children}</body></html>;
+  }
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
       {/* min-h-dvh (not 100vh): on mobile Safari 100vh includes the space
@@ -79,6 +84,7 @@ export default function RootLayout({
         {/* D2: per-client brand theme — re-themes brand-* utilities + --bcc-*
             variables from the selected client's primary color (BlackCEO green
             fallback). Mounted first so its :root vars are in the cascade. */}
+        <AdToTextEntryProvider enabled={process.env.AD_TO_TEXT_ENABLED === '1'}>
         <BrandTheme />
         {/* P0-5: keeps the Edge-readable mc_interview_complete cookie warm so
             the middleware shell lock (WG-9) can gate the dashboard without
@@ -96,6 +102,7 @@ export default function RootLayout({
         {/* App-wide interactive walkthrough; mounts once and selects the deck
             for the current route (B3). */}
         <AppWalkthrough />
+        </AdToTextEntryProvider>
       </body>
     </html>
   );

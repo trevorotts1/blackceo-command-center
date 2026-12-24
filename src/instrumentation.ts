@@ -66,12 +66,24 @@ export async function register(): Promise<void> {
   // (operator escape hatch for emergency debugging).
   const { claimStartupLock } = await import('@/lib/startup-lock');
   const { dirname } = await import('path');
+  const isolatedPilot = process.env.AD_TO_TEXT_ISOLATED_HOST === '1';
+  if (isolatedPilot && (process.env.AD_TO_TEXT_PILOT_ONLY !== '1' || !process.env.DATABASE_PATH)) {
+    throw new Error('Dedicated pilot requires a separate database and pilot profile');
+  }
   const lockDbDir = process.env.DATABASE_PATH
     ? dirname(process.env.DATABASE_PATH)
     : process.cwd();
   if (!claimStartupLock(lockDbDir)) {
     console.error('[instrumentation] FATAL: startup lock denied — another CC process holds the lock. See log above for recovery instructions.');
     process.exit(1);
+  }
+
+  if (isolatedPilot) {
+    const { readFileSync } = await import('fs');
+    const { join } = await import('path');
+    if (readFileSync(join(lockDbDir, 'mission-control.lock'), 'utf8').trim() !== String(process.pid)) {
+      throw new Error('Dedicated pilot requires an exclusive database lock');
+    }
   }
 
   // 1. DB init — migrations + first-boot auto-seed (workspaces + starter SOPs).
@@ -99,6 +111,9 @@ export async function register(): Promise<void> {
     );
     return;
   }
+
+  // The isolated Skill 87 host uses its own DB and no shared boot services.
+  if (isolatedPilot) return;
 
   // 2. v4.1.2: hydrate provider API keys from the OpenClaw secret files BEFORE
   // anything reads them. `process.env` (container/host env) is authoritative

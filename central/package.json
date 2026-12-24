@@ -1,0 +1,29 @@
+{
+  "name": "ad-to-text",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "next build",
+    "start": "next start",
+    "dev": "next dev",
+    "register": "tsx tools/register.ts",
+    "publish-media": "tsx tools/publish-media.ts"
+  },
+  "dependencies": {
+    "next": "16.4.5",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "pg": "^8.16.3",
+    "qrcode": "^1.5.4",
+    "@aws-sdk/client-s3": "^3.850.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2",
+    "@types/pg": "^8.15.5",
+    "@types/node": "^22.18.0",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/qrcode": "^1.5.5",
+    "tsx": "^4.20.5"
+  }
+}

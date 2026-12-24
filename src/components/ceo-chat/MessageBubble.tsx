@@ -12,6 +12,28 @@
 import { Bot, Paperclip, User } from 'lucide-react';
 import type { ChatMessage } from './types';
 
+// Only turn server-tagged replies into links to this Command Center.
+function campaignLink(m: ChatMessage) {
+  if (m.role !== 'assistant' || m.kind !== 'ad_to_text' || typeof window === 'undefined') {
+    return m.content;
+  }
+  const at = m.content.lastIndexOf(' ');
+  const href = m.content.slice(at + 1);
+  const path = href.slice(window.location.origin.length);
+  if (at < 0 || !href.startsWith(window.location.origin) ||
+      !/^\/ad-to-text(?:\?campaignId=[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})?$/.test(path)) {
+    return m.content;
+  }
+  return (
+    <>
+      {m.content.slice(0, at)}
+      <a href={path} className="mt-2 block w-fit rounded-lg bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-700">
+        {path.includes('?') ? 'Open campaign' : 'Open Ad to Text'}
+      </a>
+    </>
+  );
+}
+
 interface MessageBubbleProps {
   m: ChatMessage;
   onJumpToTask?: (taskId: string) => void;
@@ -59,7 +81,7 @@ export default function MessageBubble({ m, onJumpToTask }: MessageBubbleProps) {
             <Paperclip className="w-3.5 h-3.5" /> {m.attachment_name}
           </span>
         ) : (
-          m.content
+          campaignLink(m)
         )}
       </div>
       {isUser && (

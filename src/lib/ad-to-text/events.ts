@@ -1,0 +1,414 @@
+import { evaluateInbound, parseCode } from './sms.mjs';
+import { type DB, type Profile, type Run, type Campaign, campaign, requireThat } from './store';
+
+import {jobAuthorized,gateKey,bindingDigest} from './jobs';
+
+type Input = Record<string,unknown>;
+export function field(v:unknown){
+ requireThat(typeof v==='string' && v.length>0 && v===v.trim() && v.length<256 && !/[\x00-\x1f]/.test(v),'Missing reference.');
+ return v;
+}
+const DAY = 86_400_000;
+const ATTRIBUTION_WINDOW = 30 * DAY;
+const VARIANTS = ['A','B','C','D','U'] as const;
+const APPOINTMENTS = ['appointment-pending','booked','rescheduled','canceled','attended','no-show'];
+const HANDOFFS = ['handoff','handoff-accepted','handoff-resolved'];
+const OUTCOMES = [
+  'qualified','assisted',...APPOINTMENTS,'paid','refunded',...HANDOFFS,'closed','released','opted-in',
+];
+function providerName(value: unknown): string {
+  const provider = value === undefined ? 'ghl' : field(value);
+  requireThat(/^[a-z][a-z0-9_-]{0,31}$/.test(provider), 'Invalid provider.');
+  return provider;
+}
+function providerTime(value: unknown, observed: number): number {
+  requireThat(typeof value === 'number' && Number.isSafeInteger(value) &&
+    value > 0 && value <= observed + 60_000, 'Missing provider evidence.');
+  return value;
+}
+function cohort(value: unknown): number {
+  requireThat(typeof value === 'boolean', 'Identify production or pilot evidence.');
+  return value ? 1 : 0;
+}
+function active(db:DB,p:Profile,where:"c.prefix"|"json_extract(r.job,'$.visitScope')",v:string) {
+ const r=db.prepare(`SELECT r.* FROM ats_campaign c JOIN ats_run r ON c.live=r.id AND r.campaign=c.id AND r.status IN ('Published','Verified')
+ WHERE c.company=? AND c.location=? AND c.workspace=? AND ${where}=?`)
+ .get(p.companyId,p.locationId,p.workspaceId,v) as Run|undefined;
+ if(!r||!jobAuthorized(p,campaign(db,p,r.campaign),r))return;
+ if(!db.prepare('SELECT 1 FROM ats_events WHERE runId=? AND eventId=?').get(r.id,gateKey(r,'deployment-open')))return;
+ return r;
+}
+export function register(db:DB,p:Profile,b:Input){
+ const now=Date.now(),scope=field(b.visitScope);
+ const r=active(db,p,"json_extract(r.job,'$.visitScope')",scope);
+ requireThat(r,'Unknown campaign.',404);
+ const job=JSON.parse(r.job), code=parseCode(field(b.code),job.prefix);
+ requireThat(code && code===b.code && b.origin==='https://'+job.answers.domain,'Invalid visit.',403);
+ const key=scope+':'+Math.floor(now/60000);
+ db.prepare('DELETE FROM ats_limits WHERE expires<?').run(now);
+ const limit=db.prepare(`INSERT INTO ats_limits VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count`).get(key,now+120000) as {count:number};
+ if(limit.count>600)return {accepted:false};
+ const pilot=job.pilotOnly===true?1:0;
+ const kind = b.kind === 'tap' ? 'tap' : 'view';
+ requireThat(b.kind === undefined || b.kind === 'view' || b.kind === 'tap', 'Invalid traffic event.');
+ const eventId = b.eventId === undefined ? kind + ':' + code : field(b.eventId);
+ db.transaction(() => {
+  db.prepare('INSERT OR IGNORE INTO ats_visit (campaign,revision,code,created,contact,pilot) VALUES(?,?,?,?,NULL,?)')
+    .run(r.campaign,job.revision,code,now,pilot);
+  db.prepare(`INSERT INTO ats_traffic (campaign,revision,code,kind,observed,pilot,eventId)
+    SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (
+      SELECT 1 FROM ats_traffic WHERE campaign=? AND revision=? AND pilot=? AND eventId=?
+    )`).run(r.campaign,job.revision,code,kind,now,pilot,eventId,r.campaign,job.revision,pilot,eventId);
+ }).immediate();
+ return {accepted:true};
+}
+// Shared by live, observation-only, opt-out, and historical ingestion.
+// Reject before looking up a conversation or changing even a review record.
+export function requirePilotContact(p:Profile,b:Input){
+ if(p.pilotOnly!==true)return;
+ const contact=field(b.contactId);
+ requireThat(b.pilot===true&&Array.isArray(p.pilotContactIds)&&p.pilotContactIds.includes(contact),
+   'This contact is outside the approved pilot.',403);
+}
+export function incoming(db:DB,p:Profile,b:Input) {
+ requirePilotContact(p,b);
+ const now=Date.now(),location=p.locationId, contact=field(b.contactId), thread=field(b.conversationId), id=field(b.messageId);
+ const provider = providerName(b.provider);
+ const historical = b.historical === true || b.recordOnly === true || b.reconciled === true;
+ const at = providerTime(b.atMs ?? b.receivedAtMs, now);
+ requireThat(['historical','recordOnly','reconciled','observationOnly'].every(k=>b[k]===undefined||typeof b[k]==='boolean'),
+  'Invalid message scope.');
+ requireThat(b.locationId===location && typeof b.body==='string' && b.body.length<16000,'Invalid message.');
+ const ignore={decision:'ignore'};
+ if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||at<now-120000||at>now+5000)))return ignore;
+ if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
+ const target=campaign(db,p,b.campaignId);
+ const original=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(target.id,b.revision) as Run|undefined;
+ if(!original||!jobAuthorized(p,target,original))return ignore;
+ const plan=JSON.parse(original.job);
+ if(plan.command!=='install'||b.to!==plan.number)return ignore;
+ if(b.direction!=='inbound'||b.channel!=='SMS'||!p.lines.includes(String(b.to)))return ignore;
+ if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
+  if (!historical) db.prepare("UPDATE ats_owner SET owner='suppressed',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?").run(at,location,contact,target.id,thread,at);
+  return ignore;
+ }
+ const pilot = cohort(b.pilot);
+ const duplicate = db.prepare('SELECT campaign,revision,contact,thread,pilot,atMs FROM ats_message WHERE location=? AND provider=? AND message=?')
+   .get(location,provider,id) as {campaign:string;revision:number;contact:string;thread:string;pilot:number;atMs:number}|undefined;
+ if (duplicate) {
+  requireThat(duplicate.campaign===target.id && duplicate.revision===b.revision &&
+   duplicate.contact===contact && duplicate.thread===thread && duplicate.pilot===pilot && duplicate.atMs===at,
+   'Conflicting message reference.',409);
+  return {...ignore,accepted:false,duplicate:true};
+ }
+ const prior = db.prepare('SELECT * FROM ats_owner WHERE location=? AND contact=?').get(location,contact) as {owner:string;campaign:string;thread:string;acquired:number}|undefined;
+ const references=Array.from(b.body.matchAll(/\b([A-Z0-9]{4})-/gi),m=>m[1].toUpperCase());
+ const matches=[...new Set(references)].map(prefix=>active(db,p,'c.prefix',prefix)).filter((x):x is Run=>!!x);
+ const r = historical && references.length ? original : (matches.length === 1 ? matches[0] : undefined);
+ const saveInbound = (run: Run, variant: string, decision: string, code: string | null, attribution: string) =>
+   db.prepare(`INSERT OR IGNORE INTO ats_message
+     (location,provider,message,campaign,revision,contact,thread,code,variant,decision,atMs,observedAtMs,pilot,attribution)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(location,provider,id,run.campaign,JSON.parse(run.job).revision,contact,thread,
+       code,variant,decision,at,now,pilot,attribution).changes;
+ if (!r) {
+  const ambiguous = matches.length > 1;
+  if (ambiguous) {
+   const chosen = matches.find(candidate => candidate.campaign === b.campaignId);
+   if (chosen && JSON.parse(chosen.job).revision===b.revision) saveInbound(chosen,'U','review',null,'none');
+   return {decision:'review',reason:'ambiguous'};
+  }
+  // A code-free continuation is counted independently of acquisition.
+  if (!references.length && prior?.thread === thread && prior.campaign===target.id && prior.owner !== 'suppressed') {
+   const entry = db.prepare(`SELECT revision FROM ats_message
+     WHERE location=? AND campaign=? AND contact=? AND thread=? AND pilot=? AND decision='claimed'
+       AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1`)
+     .get(location,prior.campaign,contact,thread,pilot,at) as {revision:number}|undefined;
+   if(entry?.revision===original.revision)saveInbound(original,'U','follow-up',null,'none');
+  }
+  return ignore;
+ }
+ const job=JSON.parse(r.job);
+ if(b.campaignId!==r.campaign||b.observationOnly===true)return ignore;
+ // Publication is the start of a new eligibility window, including resume.
+ // A delayed webhook must not claim a text from the previous window.
+ if(!historical&&at<r.updated)return ignore;
+ if(!historical && (b.revision!==job.revision || b.campaignId!==job.campaignId))return ignore;
+ requireThat(['replyPermitted','suppressed','optOut'].every(k=>typeof b[k]==='boolean'),'Missing messaging permissions.');
+ const code=parseCode(b.body,job.prefix);
+ const visit = code && db.prepare('SELECT created,contact FROM ats_visit WHERE campaign=? AND revision=? AND code=? AND pilot=?')
+   .get(r.campaign,job.revision,code,pilot) as {created:number;contact:string|null}|undefined;
+ const last=db.prepare("SELECT MAX(atMs) AS atMs FROM ats_message WHERE campaign=? AND contact=? AND decision='claimed' AND pilot=?")
+   .get(r.campaign,contact,pilot) as {atMs:number|null};
+ // The approved deployment receipt binds the bot to this campaign. Never infer
+ // the live bot identity from a generic native_ghl ownership label.
+ let approvedAgent:string|undefined;
+ try {
+  const bindings=JSON.parse(r.bindings), opened=db.prepare('SELECT data FROM ats_events WHERE runId=? AND eventId=?').get(r.id,gateKey(r,'deployment-open')) as {data:string}|undefined;
+  const proof=opened && JSON.parse(opened.data);
+  if(proof?.enrollmentOpen===true && proof.bindingDigest===bindingDigest(bindings) && typeof bindings.agentId==='string') approvedAgent=bindings.agentId;
+ } catch { /* Missing or inconsistent deployment proof must never allow a restart. */ }
+ const pilotRestart = p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true && job.answers.reentry==='pilot-every-message' &&
+   !!prior && prior.owner==='native_ghl' && prior.campaign===r.campaign && prior.thread===thread &&
+   b.owner==='native_ghl' && typeof b.activeAgentId==='string' && !!approvedAgent && b.activeAgentId===approvedAgent && at>=prior.acquired;
+ const state={
+   authenticated:true,campaignActive:true,replyPermitted:historical||b.replyPermitted,suppressed:b.suppressed,optOut:b.optOut,duplicate:false,
+   owner:pilotRestart ? 'none' : prior?.owner||b.owner,
+   entryAllowed:!historical && (pilotRestart || (!prior && b.owner==='none' && (!last.atMs ||
+     (job.answers.reentry==='repeat' && at-last.atMs>=DAY) || (p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true && job.answers.reentry==='pilot-every-message')))),
+   visitStatus:!visit?'absent':visit.created<(historical?at:now)-DAY?'expired':
+     visit.created>at+30_000 || (visit.contact&&visit.contact!==contact)?'conflict':'matched'
+ };
+ if(!historical && code && !visit && job.requireRegisteredVisit!==false){
+   const bucket=JSON.stringify(['late',location,target.id,provider,pilot,id]);
+   const first=db.prepare('INSERT INTO ats_limits VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING expires').get(bucket,now+86400000) as {expires:number};
+   if(now-first.expires+86400000<30000)return {decision:'review',reason:'registration-pending',retryAfter:5};
+ }
+ const result=evaluateInbound({...b,companyId:p.companyId},job,state);
+ if(result.decision==='ignore')return ignore;
+ const decision=result.decision==='eligible'?'claimed':result.decision;
+ const matched=result.attribution==='registered' && (!prior || (prior.campaign===r.campaign && prior.thread===thread));
+ const variant=matched ? result.variant || 'U' : 'U';
+ const recorded = saveInbound(r,variant,decision,result.code,matched?'registered':result.attribution==='none'?'none':'unverified');
+ if (!recorded) return ignore;
+ if(matched && !historical)db.prepare('UPDATE ats_visit SET contact=? WHERE campaign=? AND revision=? AND code=? AND pilot=? AND contact IS NULL')
+   .run(contact,r.campaign,job.revision,result.code,pilot);
+ if(decision==='claimed' && pilotRestart)db.prepare("UPDATE ats_owner SET acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND owner='native_ghl'").run(at,location,contact,r.campaign,thread);
+ else if(decision==='claimed')db.prepare('INSERT INTO ats_owner VALUES(?,?,?,?,?,?)').run(location,contact,r.campaign,thread,'native_ghl',at);
+ return {decision,code:result.code,variant,reason:result.reason,campaignId:r.campaign,revision:job.revision,...(decision==='claimed' && pilotRestart?{pilotRestart:true,restartAgentId:approvedAgent}:{})};
+}
+
+function eventObject(kind: string, value: unknown): string {
+ if (value !== undefined) {
+  const type = field(value);
+  if(APPOINTMENTS.includes(kind)||HANDOFFS.includes(kind)||kind==='paid'||kind==='refunded'){
+   requireThat(type===eventObject(kind,undefined),'Conflicting provider object type.');
+  }
+  requireThat(/^[a-z][a-z0-9_-]{0,40}$/.test(type), 'Invalid outcome type.');
+  return type;
+ }
+ if (APPOINTMENTS.includes(kind)) return 'appointment';
+ if (HANDOFFS.includes(kind)) return 'handoff';
+ if (kind === 'paid') return 'payment';
+ if (kind === 'refunded') return 'refund';
+ return kind;
+}
+
+export function outcome(db:DB,p:Profile,b:Input){
+ requirePilotContact(p,b);
+ const contact=field(b.contactId),location=p.locationId,kind=field(b.kind),event=field(b.eventId),object=field(b.objectId);
+ const now = Date.now(), at = providerTime(b.atMs,now), pilot = cohort(b.pilot), provider = providerName(b.provider);
+ requireThat(b.locationId===location && b.pilot===(p.pilotOnly===true) && b.confirmed===true,'Missing provider evidence.');
+ requireThat(OUTCOMES.includes(kind),'Unknown outcome.');
+ requireThat(['historical','recordOnly','reconciled'].every(k=>b[k]===undefined||typeof b[k]==='boolean'),'Invalid event scope.');
+ const lifecycle=[...HANDOFFS,'closed','released','opted-in'].includes(kind);
+ requireThat(!lifecycle||provider==='ghl','Unsupported conversation owner.',403);
+ const c=db.prepare('SELECT * FROM ats_campaign WHERE company=? AND workspace=? AND location=? AND id=?')
+   .get(p.companyId,p.workspaceId,location,field(b.campaignId)) as Campaign|undefined;
+ requireThat(c,'Unknown campaign.',404);
+ const thread=field(b.conversationId);
+ const objectType=eventObject(kind,b.objectType);
+ const relatedObjectId=b.relatedObjectId===undefined?null:field(b.relatedObjectId);
+ const eventVersion=b.eventVersion===undefined?null:b.eventVersion;
+ requireThat(eventVersion===null || (typeof eventVersion==='number' && Number.isSafeInteger(eventVersion) && eventVersion>=0),
+   'Invalid provider evidence version.');
+ if(kind==='paid'||kind==='refunded') requireThat(Number.isSafeInteger(b.amount)&&Number(b.amount)>0&&/^[A-Z]{3}$/.test(field(b.currency)),'Expected a confirmed amount and currency.');
+ const amount = kind==='paid'||kind==='refunded' ? Number(b.amount) : 0;
+ const currency = amount ? String(b.currency) : '';
+ const duplicate=db.prepare('SELECT * FROM ats_outcome WHERE location=? AND provider=? AND event=?').get(location,provider,event) as Input|undefined;
+ if(duplicate){
+  requireThat(b.revision===undefined||duplicate.revision===b.revision,'Conflicting provider revision.',409);
+  const expected={campaign:c.id,thread,contact,kind,objectId:object,objectType,relatedObjectId,atMs:at,pilot,amount,currency,eventVersion};
+  requireThat(Object.entries(expected).every(([k,v])=>duplicate[k]===v),'Conflicting provider event.',409);
+  return {accepted:false,duplicate:true};
+ }
+ const pending=db.prepare('SELECT * FROM ats_outcome_review WHERE location=? AND provider=? AND event=?').get(location,provider,event) as Input|undefined;
+ requireThat(!pending||(pending.campaign===c.id&&pending.kind===kind&&pending.pilot===pilot&&pending.atMs===at),
+   'Conflicting review event.',409);
+
+ const entry=db.prepare(`SELECT revision,atMs,variant FROM ats_message
+   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND decision='claimed' AND pilot=?
+   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot) as {revision:number;atMs:number;variant:string}|undefined;
+ const prior = db.prepare(`SELECT revision,variant,contact,campaign,thread,currency FROM ats_outcome
+   WHERE location=? AND provider=? AND objectType=? AND objectId=? AND pilot=?
+   ORDER BY atMs,event LIMIT 1`).get(location,provider,objectType,object,pilot) as {revision:number|null;variant:string;contact:string;campaign:string;thread:string;currency:string}|undefined;
+ const relatedPayment = relatedObjectId && kind==='refunded'
+   ? db.prepare(`SELECT revision,variant,contact,campaign,thread,currency FROM ats_outcome
+       WHERE location=? AND provider=? AND objectId=? AND kind='paid' AND pilot=? ORDER BY atMs,event LIMIT 1`)
+       .get(location,provider,relatedObjectId,pilot) as typeof prior : undefined;
+ const owned = prior ?? relatedPayment;
+ const revisionHint = entry?.revision ?? null;
+ function review(reason: string) {
+  db.prepare(`INSERT OR IGNORE INTO ats_outcome_review
+    (location,provider,event,campaign,revision,kind,reason,atMs,observedAtMs,pilot,resolvedAtMs)
+    VALUES(?,?,?,?,?,?,?,?,?,?,NULL)`).run(location,provider,event,c!.id,revisionHint,kind,reason,at,now,pilot);
+  return {accepted:false,review:true};
+ }
+ if ([prior,relatedPayment].some(o=>o && (o.campaign!==c.id || o.contact!==contact || o.thread!==thread ||
+    (amount>0&&o.currency!==currency)))) return review('conflicting-object');
+ if (lifecycle && entry && !b.historical && !b.recordOnly && !b.reconciled){
+  const deployment=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(c.id,entry.revision) as Run|undefined;
+  if(!deployment||!jobAuthorized(p,c,deployment))return review('account-changed');
+ }
+ if (lifecycle && (!entry || (b.revision!==undefined&&b.revision!==entry.revision)))return review('unmatched-conversation');
+ if(kind==='refunded'&&!relatedObjectId)return review('payment-pending');
+ if (!entry && !owned) return review('unmatched-conversation');
+ if (kind==='refunded' && relatedObjectId && !relatedPayment) return review('payment-pending');
+ const latest=entry && db.prepare(`SELECT revision,variant FROM ats_message
+   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs BETWEEN ? AND ?
+     AND decision IN ('claimed','record-only') AND attribution='registered' AND pilot=? AND revision=?
+   ORDER BY atMs DESC,message DESC LIMIT 1`)
+   .get(location,c.id,contact,thread,Math.max(entry.atMs,at-ATTRIBUTION_WINDOW),at,pilot,entry.revision) as {revision:number;variant:string}|undefined;
+ const variant=owned?.variant ?? latest?.variant ?? 'U';
+ const revision=owned?.revision ?? latest?.revision ?? entry?.revision ?? null;
+ if(b.revision!==undefined&&b.revision!==revision)return review('conflicting-revision');
+ const inserted=db.prepare(`INSERT OR IGNORE INTO ats_outcome
+   (location,provider,event,objectType,objectId,relatedObjectId,campaign,revision,contact,thread,kind,variant,
+    atMs,observedAtMs,amount,currency,pilot,eventVersion) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+   .run(location,provider,event,objectType,object,relatedObjectId,c.id,revision,contact,thread,
+     kind,variant,at,now,amount,currency,pilot,eventVersion).changes;
+ if(inserted) {
+  db.prepare('UPDATE ats_outcome_review SET resolvedAtMs=? WHERE location=? AND provider=? AND event=? AND campaign=? AND pilot=? AND resolvedAtMs IS NULL')
+    .run(now,location,provider,event,c.id,pilot);
+ }
+ if(inserted && pilot===(p.pilotOnly===true?1:0) && b.historical!==true && b.recordOnly!==true && b.reconciled!==true){
+  const args=[location,contact,c.id,thread,at];
+  if(kind==='handoff')db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner!='suppressed'").run(at,...args);
+  const end:Record<string,string>={closed:'native_ghl',released:'human','opted-in':'suppressed'};
+  const unresolved=db.prepare("SELECT 1 FROM ats_handoff WHERE campaign=? AND contact=? AND thread=? AND state!='resolved' AND (id<>? OR changed>?)")
+    .get(c.id,contact,thread,object,at);
+  if(Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
+ }
+ return {accepted:!!inserted};
+}
+
+function dayStart(value: string, timeZone: string, after = false): number {
+ requireThat(/^\d{4}-\d{2}-\d{2}$/.test(value),'Choose a valid date.');
+ const parsed = Date.parse(value + 'T00:00:00Z');
+ requireThat(Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0,10)===value,'Choose a valid date.');
+ const target = after ? new Date(parsed+DAY).toISOString().slice(0,10) : value;
+ const local = new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',calendar:'iso8601',numberingSystem:'latn'});
+ function inZone(stamp: number) {
+  const entries=Object.fromEntries(local.formatToParts(stamp).map(part=>[part.type,part.value]));
+  return entries.year.padStart(4,'0') + '-' + entries.month + '-' + entries.day;
+ }
+ // Resolve local midnight across offsets and DST, including days without midnight.
+ let low = parsed - 2 * DAY, high = parsed + 3 * DAY;
+ while (low < high) {
+  const mid = Math.floor((low+high)/2);
+  if (inZone(mid)<target) low=mid+1;
+  else high=mid;
+ }
+ return low;
+}
+
+function reportTimeZone(value: unknown): string {
+ if (typeof value !== 'string' || !value) return 'UTC';
+ try { return new Intl.DateTimeFormat('en',{timeZone:value}).resolvedOptions().timeZone; }
+ catch { return 'UTC'; }
+}
+
+export function results(db:DB,c:Campaign,q:URLSearchParams){
+ const revisions=db.prepare(`SELECT revision,json_extract(job,'$.answers.timeZone') AS timeZone
+   FROM ats_run WHERE campaign=? AND json_extract(job,'$.command')='install' ORDER BY revision DESC`).all(c.id) as {revision:number;timeZone:string|null}[];
+ const rawRevision=q.get('revision');
+ const revision=rawRevision?Number(rawRevision):null;
+ requireThat(revision===null || (/^[1-9][0-9]*$/.test(rawRevision!) && revisions.some(row=>row.revision===revision)),
+   'Choose a saved revision.');
+ const variant=q.get('variant')||null;
+ requireThat(!variant || VARIANTS.some(value=>value===variant),'Choose a creative.');
+ const selectedOutcome=q.get('outcome')||null;
+ requireThat(!selectedOutcome || OUTCOMES.includes(selectedOutcome),'Choose an outcome status.');
+ const cohortFilter=q.get('pilot');
+ requireThat(cohortFilter===null || cohortFilter==='0' || cohortFilter==='1','Choose production or pilot results.');
+ const pilot=cohortFilter==='1'?1:0;
+ const current=db.prepare(`SELECT json_extract(job,'$.answers.timeZone') AS timeZone FROM ats_run
+   WHERE campaign=? AND id=COALESCE(?,?)`).get(c.id,c.live,c.runId) as {timeZone:string|null}|undefined;
+ const timeZone=reportTimeZone(revisions.find(row=>row.revision===revision)?.timeZone ??
+   current?.timeZone ?? JSON.parse(c.answers).timeZone);
+ const rawFrom=q.get('from'),rawTo=q.get('to');
+ const from=rawFrom?dayStart(rawFrom,timeZone):0;
+ const to=rawTo?dayStart(rawTo,timeZone,true):Date.now()+1;
+ requireThat(from<to,'Choose a valid date range.');
+
+ const args={campaign:c.id,location:c.location,revision,pilot,from,to,variant,outcome:selectedOutcome};
+ const inbound=db.prepare(`SELECT
+   COUNT(CASE WHEN attribution='registered' AND decision IN ('claimed','record-only') THEN 1 END) texts,
+   COUNT(DISTINCT CASE WHEN attribution='registered' AND decision IN ('claimed','record-only') THEN contact END) leads,
+   COUNT(CASE WHEN decision IN ('claimed','record-only') AND attribution IS NOT 'registered' THEN 1 END) unverified,
+   COUNT(CASE WHEN decision='review' THEN 1 END) inboundReview,
+   COUNT(CASE WHEN decision='follow-up' THEN 1 END) followUps,
+   MAX(observedAtMs) lastReceived
+   FROM ats_message WHERE campaign=@campaign AND location=@location AND pilot=@pilot AND atMs>=@from AND atMs<@to
+     AND (@revision IS NULL OR revision=@revision) AND (@variant IS NULL OR variant=@variant)`);
+ const traffic=db.prepare(`SELECT
+   COUNT(CASE WHEN kind='view' THEN 1 END) pageViews,
+   COUNT(CASE WHEN kind='tap' THEN 1 END) taps,
+   COUNT(DISTINCT CASE WHEN kind='view' OR kind='tap' THEN revision||':'||code END) registeredVisits
+   FROM ats_traffic WHERE campaign=@campaign AND pilot=@pilot AND observed>=@from AND observed<@to
+     AND (@revision IS NULL OR revision=@revision) AND (@variant IS NULL OR substr(code,6,1)=@variant)`);
+
+ // Pick the latest known state at the end of the selected reporting window.
+ // Keep payment and refund objects separate, and deduplicate within a provider.
+ const currentOutcomes=`WITH history AS (
+   SELECT *,ROW_NUMBER() OVER (PARTITION BY provider,objectType,objectId
+     ORDER BY eventVersion DESC,atMs DESC,event DESC) AS latest
+   FROM ats_outcome WHERE location=@location AND campaign=@campaign AND pilot=@pilot AND atMs<@to
+ ), windowed AS (
+   SELECT * FROM history WHERE latest=1 AND atMs>=@from AND (@revision IS NULL OR revision=@revision)
+     AND (@variant IS NULL OR variant=@variant) AND (@outcome IS NULL OR kind=@outcome)
+ )`;
+ const outcomes=db.prepare(currentOutcomes+`SELECT
+   COUNT(DISTINCT CASE WHEN kind='qualified' THEN contact END) qualified,
+   COUNT(CASE WHEN kind='assisted' THEN 1 END) assisted,
+   COUNT(CASE WHEN kind IN ('booked','rescheduled','attended','no-show') THEN 1 END) bookings,
+   COUNT(CASE WHEN kind='appointment-pending' THEN 1 END) pendingAppointments,
+   COUNT(CASE WHEN kind='rescheduled' THEN 1 END) rescheduled,
+   COUNT(CASE WHEN kind='canceled' THEN 1 END) canceled,
+   COUNT(CASE WHEN kind='attended' THEN 1 END) attended,
+   COUNT(CASE WHEN kind='no-show' THEN 1 END) noShows,
+   COUNT(CASE WHEN kind='paid' THEN 1 END) sales,
+   COUNT(CASE WHEN kind='refunded' THEN 1 END) refunds,
+   COUNT(CASE WHEN kind IN ('handoff','handoff-accepted','handoff-resolved') THEN 1 END) handoffs,
+   COUNT(CASE WHEN kind='handoff' THEN 1 END) pendingHandoffs,
+   COUNT(CASE WHEN kind='handoff-accepted' THEN 1 END) acceptedHandoffs,
+   COUNT(CASE WHEN kind='handoff-resolved' THEN 1 END) resolvedHandoffs,
+   MAX(observedAtMs) lastReceived FROM windowed`);
+ const money=db.prepare(currentOutcomes+`SELECT currency,
+   SUM(CASE WHEN kind='paid' THEN amount ELSE 0 END) grossMinor,
+   SUM(CASE WHEN kind='refunded' THEN amount ELSE 0 END) refundsMinor,
+   SUM(CASE WHEN kind='paid' THEN amount ELSE -amount END) netMinor
+   FROM windowed WHERE kind IN ('paid','refunded') AND currency<>'' GROUP BY currency ORDER BY currency`).all(args);
+ const review=db.prepare(`SELECT reason,COUNT(*) count FROM ats_outcome_review
+   WHERE campaign=@campaign AND location=@location AND pilot=@pilot AND resolvedAtMs IS NULL AND atMs>=@from AND atMs<@to
+     AND (@revision IS NULL OR revision=@revision) AND (@outcome IS NULL OR kind=@outcome)
+   GROUP BY reason ORDER BY reason`).all(args);
+ const sync=db.prepare('SELECT provider,observedAtMs,state FROM ats_sync WHERE campaign=? AND pilot=? ORDER BY provider')
+   .all(c.id,pilot) as {provider:string;observedAtMs:number;state:string}[];
+
+ function count(creative:string|null) {
+  const bindings={...args,variant:creative};
+  const {lastReceived:lastInbound,...messages}=inbound.get(bindings) as Record<string,number|null>;
+  const {lastReceived:lastOutcome,...counts}=outcomes.get(bindings) as Record<string,number|null>;
+  return {
+   counts:{...messages,...counts,...(traffic.get(bindings) as Record<string,number|null>)},
+   lastReceived:Math.max(lastInbound||0,lastOutcome||0),
+  };
+ }
+ const total=count(variant);
+ const lastSync=Math.max(0,...sync.map(row=>row.observedAtMs||0));
+ const iso=(stamp:number)=>stamp?new Date(stamp).toISOString():null;
+ const observedTraffic=db.prepare('SELECT 1 FROM ats_traffic WHERE campaign=? AND pilot=? LIMIT 1').get(c.id,pilot);
+ const approved=db.prepare(`SELECT json_extract(job,'$.answers.owner') AS owner FROM ats_run
+   WHERE campaign=? AND (revision=? OR (? IS NULL AND id=COALESCE(?,?)))`)
+   .get(c.id,revision,revision,c.live,c.runId) as {owner:string|null}|undefined;
+ const handoffOwner=approved?.owner;
+ return {
+   totals:total.counts,
+   rows:VARIANTS.filter(value=>!variant||value===variant).map(value=>({variant:value,...count(value).counts})),
+   lastSync:iso(lastSync),lastEventReceived:iso(total.lastReceived),
+   timeZone,revisions:revisions.map(row=>row.revision),pilot:!!pilot,money,review,
+   trafficObserved:!!observedTraffic,
+   handoffOwner:typeof handoffOwner==='string'?handoffOwner:'',
+   sources:sync.map(row=>({provider:row.provider,state:row.state,observedAt:iso(row.observedAtMs)})),
+ };
+}

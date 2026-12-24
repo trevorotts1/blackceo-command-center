@@ -89,7 +89,7 @@ const ADVANCEABLE_STATUSES = ['inbox', 'backlog', 'planning', 'pending_dispatch'
 // pre-089 rows are all NULL-source legacy tasks, which are ordinary board tasks
 // and remain advanceable, exactly as before). This is a SELECT-scope exclusion
 // only: the engine keeps full ownership of the card and no state changes here.
-const ENGINE_OWNED_SOURCES = ['build_deck', 'build_deck_phase', 'podcast-engine', 'ad-campaign', 'funnel-campaign'] as const;
+const ENGINE_OWNED_SOURCES = ['build_deck', 'build_deck_phase', 'podcast-engine', 'ad-campaign', 'funnel-campaign', 'ad-to-text-system'] as const;
 /** The one list above, as a SQL literal, for the guard clauses in this file. */
 const ENGINE_OWNED_SOURCE_SQL = ENGINE_OWNED_SOURCES.map((s) => `'${s}'`).join(',');
 

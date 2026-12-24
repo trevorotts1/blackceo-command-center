@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Plus, GripVertical, Eye, AlertTriangle, ChevronLeft, ChevronRight, Search, Inbox as InboxIcon, CheckSquare, Square, Archive, ArrowRight, UserPlus, XCircle } from 'lucide-react';
 import { useMissionControl } from '@/lib/store';
@@ -20,7 +21,7 @@ import { BoardToastStack, type BoardToastMessage } from './kanban/BoardToast';
 import { BlockTaskModal, type BlockTaskDetails } from './kanban/BlockTaskModal';
 import { MoveTaskMenu } from './kanban/MoveTaskMenu';
 import { StatusPill } from './kanban/StatusPill';
-import { engineOwnedWaitingLabel } from '@/lib/board-sources';
+import { AD_TO_TEXT_BOARD_SOURCE, engineOwnedWaitingLabel } from '@/lib/board-sources';
 import { BlockedPanel } from './kanban/BlockedPanel';
 // WI-15b (D1 Option B — NESTED subtasks): the parent+children card replaces
 // flat TaskCard rendering for the presentations department.
@@ -1982,6 +1983,26 @@ export function getAgentStatusDot(status: string | undefined): string {
 export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isCompleted, columns, currentColumnId, onMove, columnTaskCounts }: TaskCardProps) {
   const isSelected = useMissionControl((s) => s.selectedTaskIds.has(task.id));
   const toggleSelection = useMissionControl((s) => s.toggleTaskSelection);
+
+  if (task.source === AD_TO_TEXT_BOARD_SOURCE) {
+    const href = task.result_location?.startsWith('/ad-to-text?campaignId=') ? task.result_location : '/ad-to-text';
+    const [status, role] = task.description?.split('\n') ?? [];
+    return (
+      <article className="bg-white rounded-xl border border-gray-100 p-4 w-full shadow-sm">
+        <div className="flex flex-wrap items-center gap-2 mb-2">
+          <StatusPill status={task.status} />
+          <LifecycleChip lifecycle={task.lifecycle} />
+        </div>
+        <h3 className="text-base font-semibold text-gray-900 leading-snug">{task.title}</h3>
+        {status && <p className="mt-1 text-sm text-gray-700">{status}</p>}
+        {role && <p className="mt-1 text-xs text-gray-600">{role}</p>}
+        {task.block_reason && <p className="mt-2 text-sm text-amber-900">{task.block_reason}</p>}
+        <Link href={href} className="mt-2 inline-flex items-center gap-2 min-h-11 text-sm font-semibold text-brand-700 hover:underline">
+          Open campaign <ArrowRight className="h-4 w-4" aria-hidden="true" />
+        </Link>
+      </article>
+    );
+  }
 
   // UI-06 — parent department label shown next to the specialty chip.
   const departmentLabel = departmentLabelOf(task.department);
