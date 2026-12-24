@@ -560,7 +560,9 @@ except Exception:
   # with nothing (or with everything but the Command Center). Bring back the
   # saved list when pm2 is empty, then start the Command Center from its own
   # ecosystem if it is still missing, and save. Never during a deploy: an open
-  # atomic-deploy transaction owns the service.
+  # atomic-deploy transaction owns the service. A deploy rewrites that record at
+  # every phase, so one untouched for two hours belongs to a deploy that was
+  # killed, and waiting for it would leave the box down until the next deploy.
   if [[ "$WATCHDOG_SELF_HEAL" == "1" && "$KEY" == "no-pm2-app" ]]; then
     CC_DIR="${WATCHDOG_CANONICAL_DIR:-}"
     if [[ -z "$CC_DIR" ]]; then
@@ -570,7 +572,7 @@ except Exception:
     fi
     if [[ -z "$CC_DIR" || ! -f "$CC_DIR/ecosystem.config.cjs" ]]; then
       printf '[watchdog-cc] START skipped: cannot locate ecosystem.config.cjs\n' >&2
-    elif [[ -f "$CC_DIR/.atomic-deploy-transaction.json" ]]; then
+    elif [[ -n "$(find "$CC_DIR/.atomic-deploy-transaction.json" -mmin -120 2>/dev/null)" ]]; then
       printf '[watchdog-cc] START skipped: an atomic-deploy transaction is open in %s\n' "$CC_DIR" >&2
     else
       if [[ -z "$(pm2 ls -m 2>/dev/null | grep '^+--- ')" ]]; then

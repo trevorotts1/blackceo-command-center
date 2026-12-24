@@ -598,7 +598,7 @@ const file = process.argv[2];
 const key = process.argv[3];
 try {
   const value = JSON.parse(fs.readFileSync(file, 'utf8'))[key];
-  process.stdout.write(typeof value === 'string' ? value : '');
+  process.stdout.write(['string', 'number'].includes(typeof value) ? String(value) : '');
 } catch {}
 NODEFIELD
 }
@@ -620,12 +620,47 @@ _ccbi_finish_verified_rollback() {
   _ccbi_archive_transaction_receipt "rollback-complete" || return 1
 }
 
+# What a green deploy leaves behind. Run by the deploy itself, or by the next run
+# when the deploy was ended after its build went live. $1 = the live build's content digest.
+_ccbi_clean_green_leftovers() {
+  local live_inventory="$1" rollback_dir="${APP_DIR}/.next.rollback" rs_target
+  # ── Cleanup rollback + parked build artefacts ──────────────────────────
+  # MR-40: On a green deploy the rollback snapshot and any parked
+  # .next.old.* directories are stale — the just-deployed build IS the new
+  # known-good. Leaving these inside the app tree inflates the deploy,
+  # leaks into backups, and confuses audits. The rollback lives in the git
+  # history via atomic-deploy.sh's own code; disk snapshot is only needed
+  # for immediate rollback within this deploy window. Non-fatal: cleanup
+  # failures do not fail an otherwise-green deploy.
+  _log "[5] Cleaning up rollback snapshot + parked build artefacts ..."
+  if [[ -d "$rollback_dir" ]]; then
+    rm -rf "$rollback_dir" 2>/dev/null \
+      && _ok "  Rollback snapshot removed: ${rollback_dir}" \
+      || _warn "  Could not remove rollback snapshot: ${rollback_dir}"
+  fi
+  find "$APP_DIR" -maxdepth 1 -type d -name '.next.old.*' -exec rm -rf {} + 2>/dev/null || true
+  if [[ -d "${APP_DIR}/.next.PREDEPLOY" ]]; then
+    rm -rf "${APP_DIR}/.next.PREDEPLOY" 2>/dev/null || true
+  fi
+
+  if [[ -f "${APP_DIR}/.deploy-rollback-state.json" ]]; then
+    rs_target="$(_ccbi_transaction_field "${APP_DIR}/.deploy-rollback-state.json" failed_target_inventory_digest)"
+    if [[ -n "$rs_target" && "$rs_target" == "$live_inventory" ]]; then
+      rm -f "${APP_DIR}/.deploy-rollback-state.json" \
+        && _ok "  Rollback receipt cleared — verified GREEN deploy of the exact failed-target content (${live_inventory})." \
+        || _warn "  Could not remove .deploy-rollback-state.json — remove it manually after verifying this deploy."
+    else
+      _warn "  Rollback receipt NOT cleared: its failed_target (${rs_target:-unknown}) does not match this deploy's content (${live_inventory:-unknown}). Pending-repair state stays open."
+    fi
+  fi
+}
+
 # Reconcile a receipt left by an earlier process. This uses only receipt-recorded
 # paths and observed filesystem state; it never assumes the current process owns
 # the old in-memory variables.
 _ccbi_reconcile_abandoned_transaction() {
   [[ -f "$TRANSACTION_RECEIPT" ]] || return 0
-  local phase revision release_dir previous_deps previous_next candidate_next candidate_deps build_id live_build_id candidate_is_live
+  local phase revision release_dir previous_deps previous_next candidate_next candidate_deps build_id live_build_id candidate_is_live _hc_json=""
   phase="$(_ccbi_transaction_field "$TRANSACTION_RECEIPT" phase)"
   revision="$(_ccbi_transaction_field "$TRANSACTION_RECEIPT" revision)"
   release_dir="$(_ccbi_transaction_field "$TRANSACTION_RECEIPT" release_dir)"
@@ -711,6 +746,22 @@ _ccbi_reconcile_abandoned_transaction() {
       ;;
 
     CANDIDATE_LIVE|UNKNOWN|HEALTH_CHECK)
+      # A deploy that ended in HEALTH_CHECK had switched pm2 onto its build. When
+      # that build is the live one, its process is gone and it is healthy now, all
+      # that is missing is the end of its own Phase 5: do that.
+      if [[ "$phase" == "HEALTH_CHECK" && "$candidate_is_live" -eq 1 ]] \
+         && ! ps -ww -p "$(_ccbi_transaction_field "$TRANSACTION_RECEIPT" pid)" -o args= 2>/dev/null | grep -q 'atomic-deploy' \
+         && _run_health_check _hc_json; then
+        # Receipts get hand-edited: only the directory name this script gives that backup.
+        if [[ "$previous_deps" == "${APP_DIR%/}"/.node_modules.rollback.* && "${previous_deps#"${APP_DIR%/}"/}" != */* ]]; then
+          rm -rf "$previous_deps" || return 1
+        fi
+        if [[ -n "$release_dir" && -d "$release_dir" ]]; then rm -rf "$release_dir" || return 1; fi
+        _ccbi_clean_green_leftovers "$(_ccbi_transaction_field "${APP_DIR}/.next/build-inventory.json" inventory_digest)"
+        _ccbi_archive_transaction_receipt "green" || return 1
+        _ok "  Build ${build_id} of the interrupted deploy is live and healthy; that deploy is finished now."
+        return 0
+      fi
       # The complete candidate is already live. Preserve it and all rollback
       # material; only the private preparation copy is stale.
       if [[ -n "$release_dir" && -d "$release_dir" ]]; then
@@ -748,7 +799,7 @@ _ccbi_reconcile_abandoned_transaction() {
       # the rollback uses: green on the prior release (not the candidate) is
       # exactly what ROLLED_BACK_VERIFIED means, so finish that bookkeeping.
       # Only deploy-made candidate dirs are removed; app data is never touched.
-      local _hc_json="" _hc_exit=0
+      local _hc_exit=0
       if [[ "$candidate_is_live" -eq 1 ]]; then
         _err "Refusing automatic reconciliation: the candidate build ${build_id} is still the live build (phase ${phase})."
         _err "Verify PM2 and health manually, then resolve the transaction receipt at ${TRANSACTION_RECEIPT}."
@@ -1177,7 +1228,15 @@ _log "[1c] Snapshotting .next as rollback artifact"
 NEXT_DIR="${APP_DIR}/.next"
 ROLLBACK_DIR="${APP_DIR}/.next.rollback"
 
-if [[ -d "$NEXT_DIR" && -f "$NEXT_DIR/BUILD_ID" ]]; then
+# A rollback of ANOTHER build is still here only when the deploy that made it never
+# ended green. Replace it only when the live build is healthy; otherwise it can be
+# the only good copy.
+if [[ -f "$NEXT_DIR/BUILD_ID" && -f "$ROLLBACK_DIR/BUILD_ID" ]] \
+   && ! cmp -s "$NEXT_DIR/BUILD_ID" "$ROLLBACK_DIR/BUILD_ID" \
+   && ! _run_health_check _LIVE_HEALTH_JSON; then
+  _warn "  The live build is not healthy — keeping the earlier rollback artifact: ${ROLLBACK_DIR}"
+  ROLLBACK_EXISTS=1
+elif [[ -d "$NEXT_DIR" && -f "$NEXT_DIR/BUILD_ID" ]]; then
   rm -rf "$ROLLBACK_DIR"
   cp -r "$NEXT_DIR" "$ROLLBACK_DIR"
   _ok "  Rollback artifact created: ${ROLLBACK_DIR}"
@@ -1999,7 +2058,13 @@ if [[ $HEALTH_EXIT -eq 0 ]]; then
   _log "[5] Ensuring pm2 log rotation is installed and pinned ..."
   oc_ensure_pm2_logrotate || _warn "  pm2 log rotation setup reported a problem — pm2 logs may grow unbounded on this box."
 
-  # 2. The box watchdog's SCHEDULE. scripts/watchdog-cc.sh is the only thing
+  _ccbi_clean_green_leftovers "$POST_BUILD_INVENTORY"
+  _success_receipt "$HEALTH_JSON" "$BUILD_ID"
+  _ccbi_archive_transaction_receipt "green" || _warn "Could not archive completed transaction receipt."
+
+  # 2. The box watchdog's SCHEDULE, LAST: when the watchdog itself started this
+  #    deploy, reloading its job once ended the deploy right here, with the
+  #    cleanup and the receipt still open. scripts/watchdog-cc.sh is the only thing
   #    that can restart a command center that has stopped answering, and its
   #    header has documented "*/5 * * * *" for as long as it has existed —
   #    while nothing in this repo ever installed that schedule. Measured on the
@@ -2019,41 +2084,8 @@ if [[ $HEALTH_EXIT -eq 0 ]]; then
   if bash "$_wd_installer" "${_wd_args[@]}"; then
     _ok "  Box watchdog scheduled — it checks this CC every 5 minutes and repairs the failures it is allowed to repair."
   else
-    _warn "  Box watchdog schedule NOT installed. Nothing out-of-process will restart this CC if it stops answering. Install it with: bash ${_wd_installer} --port ${PORT} --pm2-app ${PM2_APP_NAME}"
+    _warn "  Box watchdog schedule NOT installed (an older one that is still loaded, if the lines above say so, keeps running). With none, nothing out-of-process will restart this CC if it stops answering. Install it with: bash ${_wd_installer} --port ${PORT} --pm2-app ${PM2_APP_NAME}"
   fi
-
-  # ── Cleanup rollback + parked build artefacts ──────────────────────────
-  # MR-40: On a green deploy the rollback snapshot and any parked
-  # .next.old.* directories are stale — the just-deployed build IS the new
-  # known-good. Leaving these inside the app tree inflates the deploy,
-  # leaks into backups, and confuses audits. The rollback lives in the git
-  # history via atomic-deploy.sh's own code; disk snapshot is only needed
-  # for immediate rollback within this deploy window. Non-fatal: cleanup
-  # failures do not fail an otherwise-green deploy.
-  _log "[5] Cleaning up rollback snapshot + parked build artefacts ..."
-  if [[ -n "${ROLLBACK_DIR:-}" && -d "$ROLLBACK_DIR" ]]; then
-    rm -rf "$ROLLBACK_DIR" 2>/dev/null \
-      && _ok "  Rollback snapshot removed: ${ROLLBACK_DIR}" \
-      || _warn "  Could not remove rollback snapshot: ${ROLLBACK_DIR}"
-  fi
-  find "$APP_DIR" -maxdepth 1 -type d -name '.next.old.*' -exec rm -rf {} + 2>/dev/null || true
-  if [[ -d "${APP_DIR}/.next.PREDEPLOY" ]]; then
-    rm -rf "${APP_DIR}/.next.PREDEPLOY" 2>/dev/null || true
-  fi
-
-  if [[ -f "${APP_DIR}/.deploy-rollback-state.json" ]]; then
-    _rs_target="$(_ccbi_json_field "${APP_DIR}/.deploy-rollback-state.json" failed_target_inventory_digest)"
-    if [[ -n "$_rs_target" && "$_rs_target" == "$POST_BUILD_INVENTORY" ]]; then
-      rm -f "${APP_DIR}/.deploy-rollback-state.json" \
-        && _ok "  Rollback receipt cleared — verified GREEN deploy of the exact failed-target content (${POST_BUILD_INVENTORY})." \
-        || _warn "  Could not remove .deploy-rollback-state.json — remove it manually after verifying this deploy."
-    else
-      _warn "  Rollback receipt NOT cleared: its failed_target (${_rs_target:-unknown}) does not match this deploy's content (${POST_BUILD_INVENTORY}). Pending-repair state stays open."
-    fi
-  fi
-
-  _success_receipt "$HEALTH_JSON" "$BUILD_ID"
-  _ccbi_archive_transaction_receipt "green" || _warn "Could not archive completed transaction receipt."
   exit 0
 
 elif [[ $HEALTH_EXIT -eq 3 ]]; then
