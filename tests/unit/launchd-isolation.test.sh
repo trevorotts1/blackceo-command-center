@@ -65,10 +65,11 @@ run() {
 
 echo "[C] control: no test variable set"
 HOME="$WORK/home" bash scripts/install-watchdog-cc.sh > "$WORK/out" 2>&1
-WANT="bootout gui/$(id -u)/com.blackceo.watchdog-cc
+WANT="print gui/$(id -u)/com.blackceo.watchdog-cc
+bootout gui/$(id -u)/com.blackceo.watchdog-cc
 bootstrap gui/$(id -u) $WORK/home/Library/LaunchAgents/com.blackceo.watchdog-cc.plist"
 [[ "$(cat "$CALLS" 2>/dev/null)" == "$WANT" ]] \
-  && ok "C: the installer calls launchctl bootout, then bootstrap, and the recorder sees both" \
+  && ok "C: the installer asks for the job's pid (read-only), calls bootout, then bootstrap, and the recorder sees all three" \
   || bad "C: expected [$WANT], recorded [$(cat "$CALLS" 2>/dev/null)]"
 grep -q 'loaded com.blackceo.watchdog-cc (launchctl bootstrap' "$WORK/out" && ! grep -q 'TEST HOOK' "$WORK/out" \
   && ok "C: its output is the real Mac's output" || bad "C: output was: $(cat "$WORK/out")"

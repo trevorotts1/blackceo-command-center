@@ -811,6 +811,10 @@ jobs:
       - name: watchdog-cc.sh down-is-red test
         run: bash tests/unit/watchdog-cc-down-is-red.test.sh
 
+      # The watchdog must survive a rebuild of the Command Center.
+      - name: watchdog-survives-rebuild test
+        run: bash tests/unit/watchdog-survives-rebuild.test.sh
+
       # The watchdog must never pm2-save a list smaller than the saved dump.
       - name: watchdog-cc.sh pm2 save race test
         run: bash tests/unit/watchdog-cc-pm2-save-race.test.sh
