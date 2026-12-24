@@ -1,3 +1,7 @@
+## [v8.0.55] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.54
+
+- Merge pull request #1081 from trevorotts1/batch/blackceo-command-center/20261224-233029-n1
+
 ## [Unreleased] - 2026-12-24 - Presentation Dept phase one: the lane card and picture-choice approvals
 
 - `src/components/PresentationParentCard.tsx`: a presentation task with a run folder shows its lane card: one progress bar per chosen lane with the same numbers as the ledger, every open decision with its question, one button per choice with the `Recommended` tag and picture, and a link to each finished file. A task with no run folder keeps the old card.
