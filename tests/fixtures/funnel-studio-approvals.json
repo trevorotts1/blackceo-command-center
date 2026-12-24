@@ -1,0 +1,673 @@
+[
+ {
+  "name": "follow_up_once",
+  "approval": {
+   "approval_id": "apr_f2effb7995e616b6fb1993f9",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "plan_build",
+    "action": "follow_up.draft",
+    "object": {
+     "kind": "workflow",
+     "id": "run_f121:solo"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is.",
+    "plan_answers": {
+     "publish": "DRAFT",
+     "reentry": "ONCE"
+    }
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: follow_up.draft",
+   "Object: workflow run_f121:solo",
+   "Follow-up: only drafted, not switched on; one person can go through it once only.",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "follow_up_many",
+  "approval": {
+   "approval_id": "apr_273fc98b5798682339110ab4",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "plan_build",
+    "action": "follow_up.draft",
+    "object": {
+     "kind": "workflow",
+     "id": "run_f121:solo"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is.",
+    "plan_answers": {
+     "publish": "DRAFT",
+     "reentry": "ALLOW-MULTIPLE"
+    }
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: follow_up.draft",
+   "Object: workflow run_f121:solo",
+   "Follow-up: only drafted, not switched on; one person can go through it more than once.",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "longest_words",
+  "approval": {
+   "approval_id": "apr_e2a0bad2c3f349a59533edd7",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "plan_build",
+    "action": "campaign.build",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww the end",
+    "audience": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: 🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww the end",
+   "Audience: 🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂",
+   "Action: campaign.build",
+   "Object: campaign run_f121",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+  ]
+ },
+ {
+  "name": "publish_all_pages",
+  "approval": {
+   "approval_id": "apr_bc6f847e49b20e221ee0f579",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "publish",
+    "action": "page.publish",
+    "object": {
+     "kind": "funnel",
+     "id": "run_f121",
+     "revision": 3
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": {
+    "pages": [
+     {
+      "page_id": "run_f121:solo",
+      "page_name": "The solo page",
+      "address": "https://www.example.com/solo",
+      "split": "Even split, 50 percent each",
+      "versions": [
+       {
+        "version": "A",
+        "version_name": "Version A",
+        "look": "passed",
+        "look_lines": [],
+        "narrow_picture_ref": "media_A_phone",
+        "wide_picture_ref": "media_A_desktop",
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": true,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       },
+       {
+        "version": "B",
+        "version_name": "Version B",
+        "look": "round 2 of 3",
+        "look_lines": [
+         "The button is hard to read.",
+         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "narrow_picture_ref": "media_B_phone",
+        "wide_picture_ref": null,
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": false,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "page_id": "run_f121:duo",
+      "page_name": "The duo page",
+      "address": "https://www.example.com/duo",
+      "split": "Even split, 50 percent each",
+      "versions": [
+       {
+        "version": "A",
+        "version_name": "Version A",
+        "look": "passed",
+        "look_lines": [],
+        "narrow_picture_ref": "media_A_phone",
+        "wide_picture_ref": "media_A_desktop",
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": true,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       },
+       {
+        "version": "B",
+        "version_name": "Version B",
+        "look": "round 2 of 3",
+        "look_lines": [
+         "The button is hard to read.",
+         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "narrow_picture_ref": "media_B_phone",
+        "wide_picture_ref": null,
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": false,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "page_id": "run_f121:team",
+      "page_name": "The team page",
+      "address": "https://www.example.com/team",
+      "split": "Even split, 50 percent each",
+      "versions": [
+       {
+        "version": "A",
+        "version_name": "Version A",
+        "look": "passed",
+        "look_lines": [],
+        "narrow_picture_ref": "media_A_phone",
+        "wide_picture_ref": "media_A_desktop",
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": true,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       },
+       {
+        "version": "B",
+        "version_name": "Version B",
+        "look": "round 2 of 3",
+        "look_lines": [
+         "The button is hard to read.",
+         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "narrow_picture_ref": "media_B_phone",
+        "wide_picture_ref": null,
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": false,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "page_id": "run_f121:main",
+      "page_name": "The main page",
+      "address": "https://www.example.com/main",
+      "split": null,
+      "versions": [
+       {
+        "version": "A",
+        "version_name": "Version A",
+        "look": "passed",
+        "look_lines": [],
+        "narrow_picture_ref": "media_A_phone",
+        "wide_picture_ref": "media_A_desktop",
+        "measured_checks": [
+         {
+          "check_name": "Page checks",
+          "passed": true,
+          "detail": null
+         },
+         {
+          "check_name": "Contrast",
+          "passed": true,
+          "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: page.publish",
+   "Object: funnel run_f121, revision 3",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is.",
+   "Goes live: The solo page (run_f121:solo) at https://www.example.com/solo. Split: Even split, 50 percent each.",
+   "Version A (Version A): Look: passed.",
+   "Pictures: phone media_A_phone, desktop media_A_desktop.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Passed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx).",
+   "Version B (Version B): Look: round 2 of 3 - The button is hard to read. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.",
+   "Pictures: phone media_B_phone, desktop none.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Failed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx).",
+   "Goes live: The duo page (run_f121:duo) at https://www.example.com/duo. Split: Even split, 50 percent each.",
+   "Version A (Version A): Look: passed.",
+   "Pictures: phone media_A_phone, desktop media_A_desktop.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Passed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx).",
+   "Version B (Version B): Look: round 2 of 3 - The button is hard to read. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.",
+   "Pictures: phone media_B_phone, desktop none.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Failed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx).",
+   "Goes live: The team page (run_f121:team) at https://www.example.com/team. Split: Even split, 50 percent each.",
+   "Version A (Version A): Look: passed.",
+   "Pictures: phone media_A_phone, desktop media_A_desktop.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Passed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx).",
+   "Version B (Version B): Look: round 2 of 3 - The button is hard to read. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.",
+   "Pictures: phone media_B_phone, desktop none.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Failed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx).",
+   "Goes live: The main page (run_f121:main) at https://www.example.com/main. Split: none.",
+   "Version A (Version A): Look: passed.",
+   "Pictures: phone media_A_phone, desktop media_A_desktop.",
+   "Check Page checks: Passed.",
+   "Check Contrast: Passed (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)."
+  ]
+ },
+ {
+  "name": "paid_asset_budget",
+  "approval": {
+   "approval_id": "apr_530f9ab1f55852224a3d3e3f",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "paid_asset_budget",
+    "action": "pictures.make",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": {
+     "amount_minor": 2500,
+     "currency": "USD"
+    },
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: pictures.make",
+   "Object: campaign run_f121",
+   "Amount: 2500 USD (minor units)",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "paid_launch",
+  "approval": {
+   "approval_id": "apr_394f1d045f85338b80936dbc",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "paid_launch",
+    "action": "ads.launch",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": {
+     "amount_minor": 0,
+     "currency": "USD"
+    },
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: ads.launch",
+   "Object: campaign run_f121",
+   "Amount: 0 USD (minor units)",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "paid_launch_no_amount",
+  "approval": {
+   "approval_id": "apr_61cca529ed581359f989f1d3",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "paid_launch",
+    "action": "ads.launch",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: ads.launch",
+   "Object: campaign run_f121",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "automation_write",
+  "approval": {
+   "approval_id": "apr_c1605a029bddcf8a4afe1a11",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "automation_write",
+    "action": "campaign.build",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: campaign.build",
+   "Object: campaign run_f121",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "traffic_routing",
+  "approval": {
+   "approval_id": "apr_83eb0ad1c4261588c1ee43a9",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "traffic_routing",
+    "action": "campaign.build",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: campaign.build",
+   "Object: campaign run_f121",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "report_delivery",
+  "approval": {
+   "approval_id": "apr_f70d475d68b1e143cde3fad0",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "report_delivery",
+    "action": "campaign.build",
+    "object": {
+     "kind": "campaign",
+     "id": "run_f121"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is."
+   },
+   "status": "pending",
+   "decided_by": null,
+   "decided_at": null,
+   "decided_in": null,
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: campaign.build",
+   "Object: campaign run_f121",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "approved_in_the_app",
+  "approval": {
+   "approval_id": "apr_f2effb7995e616b6fb1993f9",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "plan_build",
+    "action": "follow_up.draft",
+    "object": {
+     "kind": "workflow",
+     "id": "run_f121:solo"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is.",
+    "plan_answers": {
+     "publish": "DRAFT",
+     "reentry": "ONCE"
+    }
+   },
+   "status": "approved",
+   "decided_by": {
+    "kind": "owner",
+    "id": "owner_f121"
+   },
+   "decided_at": "2026-12-23T12:00:00Z",
+   "decided_in": "app",
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: follow_up.draft",
+   "Object: workflow run_f121:solo",
+   "Follow-up: only drafted, not switched on; one person can go through it once only.",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ },
+ {
+  "name": "changes_requested_in_the_app",
+  "approval": {
+   "approval_id": "apr_273fc98b5798682339110ab4",
+   "company_id": "company-from-app",
+   "location_id": "location_f121",
+   "run_id": "run_f121",
+   "request": {
+    "kind": "plan_build",
+    "action": "follow_up.draft",
+    "object": {
+     "kind": "workflow",
+     "id": "run_f121:solo"
+    },
+    "plan": "Build the campaign for solo owners.",
+    "audience": "Solo owners",
+    "amount": null,
+    "expires_at": "2099-01-01T00:00:00Z",
+    "undo": "The draft stays as it is.",
+    "plan_answers": {
+     "publish": "DRAFT",
+     "reentry": "ALLOW-MULTIPLE"
+    }
+   },
+   "status": "changes_requested",
+   "decided_by": {
+    "kind": "owner",
+    "id": "owner_f121"
+   },
+   "decided_at": "2026-12-23T12:00:00Z",
+   "decided_in": "app",
+   "publish_detail": null
+  },
+  "lines": [
+   "Plan: Build the campaign for solo owners.",
+   "Audience: Solo owners",
+   "Action: follow_up.draft",
+   "Object: workflow run_f121:solo",
+   "Follow-up: only drafted, not switched on; one person can go through it more than once.",
+   "Expires: 2099-01-01T00:00:00Z",
+   "Undo: The draft stays as it is."
+  ]
+ }
+]

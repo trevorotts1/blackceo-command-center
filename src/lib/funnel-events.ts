@@ -64,7 +64,13 @@ const FUNNEL_STEP_STATES = ['waiting', 'now', 'done', 'failed'] as const;
 const FUNNEL_STAGE_STATES = ['working', 'checking', 'waiting_on_owner', 'failed', 'done', 'cancelled'] as const;
 const FUNNEL_STAGES = ['plan', 'ads', 'pictures', 'pages', 'follow-up'] as const;
 const FUNNEL_COMMAND_OUTCOMES = ['done', 'refused'] as const;
-const FUNNEL_CARD_KINDS = ['ad', 'audience_plan', 'page', 'quiz', 'report', 'question'] as const;
+const FUNNEL_BOX_CARD_KINDS = ['ad', 'audience_plan', 'page', 'quiz', 'report', 'question'] as const;
+/** The app's added kinds (the engine's card_event.json). A refused card stops the cloud sync for the whole company. */
+const FUNNEL_APP_CARD_KINDS = [
+  'picture', 'stopped', 'block_map', 'history_list', 'versions_list', 'map', 'links', 'tile_data', 'tile_request',
+  'quiz_steps', 'design',
+] as const;
+const FUNNEL_CARD_KINDS = [...FUNNEL_BOX_CARD_KINDS, ...FUNNEL_APP_CARD_KINDS] as const;
 const FUNNEL_CARD_STATES = ['draft', 'waiting_on_owner', 'blocked', 'ready', 'live', 'done'] as const;
 const FUNNEL_PICTURE_VIEWS = ['phone', 'desktop', 'creative', 'form'] as const;
 const FUNNEL_ALERT_KINDS = [
@@ -169,6 +175,9 @@ function checkCard(event: Dict): string | null {
   }
   if (event.content !== undefined) {
     if (!isObj(event.content)) return 'content must be an object';
+  }
+  // shortcut: an app card's content is stored as sent, not checked field by field; check it when a screen here draws it.
+  if (isObj(event.content) && isOneOf(FUNNEL_BOX_CARD_KINDS, event.card_kind)) {
     const wrong = onlyKeys(event.content, ['text', 'lines', 'audiences', 'choices']);
     if (wrong) return `content: ${wrong}`;
     if (event.content.text !== undefined && !(typeof event.content.text === 'string' && event.content.text.length >= 1)) {

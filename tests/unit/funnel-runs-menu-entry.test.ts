@@ -14,7 +14,7 @@ import { JSDOM } from 'jsdom';
 import { getDb, run } from '../../src/lib/db';
 import { signTenantGrant } from '../../src/lib/auth/tenant-context';
 import { registerFunnelRun } from '../../src/lib/funnel-runs';
-import { FUNNEL_MENU_LABEL, FUNNEL_OPEN_PATH_PREFIX } from '../../src/lib/funnel-surfaces';
+import { FUNNEL_RUNS_LABEL, FUNNEL_RUNS_PATH } from '../../src/lib/funnel-surfaces';
 import type { Workspace } from '../../src/lib/types';
 
 // ── One client with a funnel run and one without ────────────────────────────
@@ -100,7 +100,7 @@ async function onScreen(
 }
 
 const entriesIn = (part: HTMLElement) =>
-  [...part.querySelectorAll('a')].filter((a) => a.getAttribute('href') === FUNNEL_OPEN_PATH_PREFIX || a.textContent!.includes(FUNNEL_MENU_LABEL));
+  [...part.querySelectorAll('a')].filter((a) => a.getAttribute('href') === FUNNEL_RUNS_PATH || a.textContent!.includes(FUNNEL_RUNS_LABEL));
 
 const BREAKPOINTS = [['', 0], ['sm:', 640], ['md:', 768], ['lg:', 1024], ['xl:', 1280]] as const;
 /** Whether Tailwind's classes leave an element on screen at one width: the widest rule that applies wins. */
@@ -126,8 +126,8 @@ test('F54FU1-A1 the header shows the one entry on a wide screen where a funnel r
       const [entry, ...more] = entriesIn(header);
       assert.ok(entry, 'the header has the entry');
       assert.equal(more.length, 0);
-      assert.equal(entry.getAttribute('href'), FUNNEL_OPEN_PATH_PREFIX);
-      assert.equal(entry.textContent, FUNNEL_MENU_LABEL);
+      assert.equal(entry.getAttribute('href'), FUNNEL_RUNS_PATH);
+      assert.equal(entry.textContent, FUNNEL_RUNS_LABEL);
       for (const width of [768, 1024, 1440]) assert.ok(shownAt(entry, width), `on screen at ${width}`);
     }, { workspace });
   }
@@ -169,7 +169,7 @@ test('F54FU1-A2 the entry has a name, the focus ring of the link beside it, and 
     assert.equal(controls.indexOf(entry) + 1, controls.indexOf(beside as HTMLElement), 'just before the Operator Console');
     assert.ok(entry.tabIndex === 0 && !entry.hasAttribute('tabindex'), 'the order is the page order');
     // The words leave the screen on a narrower one; the name does not.
-    assert.equal(entry.getAttribute('aria-label'), FUNNEL_MENU_LABEL);
+    assert.equal(entry.getAttribute('aria-label'), FUNNEL_RUNS_LABEL);
     const ring = (link: Element) => [...link.classList].filter((name) => name.startsWith('focus-visible:'));
     assert.ok(ring(entry).some((name) => name.startsWith('focus-visible:ring')));
     assert.deepEqual(ring(entry), ring(beside));

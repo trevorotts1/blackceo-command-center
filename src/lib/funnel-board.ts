@@ -209,6 +209,10 @@ function blockColumns(description: string, needsOwner: boolean, line: string): C
   };
 }
 
+/** The folder a workspace path is under: same base and default as the file preview route, which has to serve it. */
+export const workspaceBase = (): string =>
+  (process.env.WORKSPACE_BASE_PATH || '~/projects').replace(/^~/, process.env.HOME || '');
+
 /** Registers the event's result on the card; false when it cannot be reached. */
 function registerResult(cardId: string, ref: string, title: string, now: string): boolean {
   if (HTTPS_URL.test(ref)) {
@@ -223,8 +227,7 @@ function registerResult(cardId: string, ref: string, title: string, now: string)
     return true;
   }
   if (!WORKSPACE_PATH.test(ref)) return false;
-  // Same base and default as the file preview route, which has to serve this file.
-  const base = (process.env.WORKSPACE_BASE_PATH || '~/projects').replace(/^~/, process.env.HOME || '');
+  const base = workspaceBase();
   const file = path.resolve(base, ref);
   try {
     // realpath, so a link inside the folder cannot point outside it.

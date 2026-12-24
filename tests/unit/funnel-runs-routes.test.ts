@@ -718,7 +718,8 @@ test('F52-A5 step, card and mode events are stored once and read in order with m
   assert.equal(view.body.app, FUNNEL_APP_TURNED_ON);
   assert.equal(view.body.app, false);
   assert.equal(view.body.open_path, funnelOpenPath(runId));
-  assert.equal(view.body.open_path, `${FUNNEL_OPEN_PATH_PREFIX}/${runId}`);
+  // F118: the open path is the Funnel Studio frame page with the run in `campaign`.
+  assert.equal(view.body.open_path, `${FUNNEL_OPEN_PATH_PREFIX}?campaign=${encodeURIComponent(runId)}`);
 
   // Only the events stored after a given event; mode and the rest stay for the whole run.
   const after = await getRun(TENANT_A, runId, BEARER, `?after=${encodeURIComponent(String(e1.event_id))}`);
@@ -1187,8 +1188,9 @@ test('F52-A9 the command list is one list and never holds a name the engine regi
 
 test('F52-A9 funnel-surfaces.ts carries the menu entry show rule as one value and the open path', () => {
   assert.equal(FUNNEL_APP_TURNED_ON, false);
-  assert.equal(FUNNEL_OPEN_PATH_PREFIX, '/funnel-runs');
-  assert.equal(funnelOpenPath('run-a'), '/funnel-runs/run-a');
+  // F118: the open path prefix is the Funnel Studio frame page and the run rides in `campaign`.
+  assert.equal(FUNNEL_OPEN_PATH_PREFIX, '/funnel-studio');
+  assert.equal(funnelOpenPath('run-a'), '/funnel-studio?campaign=run-a');
   assert.equal(typeof FUNNEL_MENU_LABEL, 'string');
   assert.ok(FUNNEL_MENU_LABEL.length > 0);
   assert.equal(typeof FUNNEL_MENU_SHOW_RULE, 'string');
