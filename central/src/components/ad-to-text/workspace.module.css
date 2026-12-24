@@ -105,8 +105,8 @@
 .compactGuide { max-width: 25rem; margin-bottom: 18px; }
 .guideCanvas { min-height: 20rem; border-radius: 16px; background: #172235; color: #fff; display: grid; place-items: center; position: relative; overflow: hidden; }
 .compactGuide .guideCanvas { min-height: 9rem; }
-.guideCanvas video { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; max-height: 32rem; align-self: center; }
-.compactGuide video { max-height: 11rem; }
+.guideCanvas video { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; align-self: center; }
+
 .shell .play { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); border-radius: 50%; width: 62px; height: 62px; }
 .transcript { padding: 11px 0; }
 .transcript p { margin-top: 10px; }
@@ -168,7 +168,7 @@
   .shell { padding: 18px 14px 35px; }
   .interview[data-guide=true] { grid-template-columns: minmax(0, 1fr); }
   .guideCanvas { min-height: 9rem; }
-  .guideCanvas video { max-height: 13rem; }
+
   .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .controls { align-items: start; }
 }
@@ -227,3 +227,7 @@
 
 .shell .line { color: var(--muted); margin-top: 7px; font-size: .92rem; }
 .line bdi { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.captions { min-width: 0; max-width: 100%; overflow-wrap: anywhere; box-sizing: border-box; min-height: 3.4em; padding: .6em .8em; background: #101820; color: #fff; text-align: center; white-space: pre-wrap; font-size: 1rem; line-height: 1.35; border-radius: 0 0 12px 12px; }
+.captions[hidden] { display: none; }
+.shell .captionToggle { margin-top: 8px; }
