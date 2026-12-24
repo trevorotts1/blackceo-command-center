@@ -52,6 +52,15 @@
 # IDEMPOTENT: a second run replaces the artifact in place. It never appends a
 # second crontab line, and it preserves every foreign crontab line byte for byte.
 #
+# RUN FROM INSIDE THE JOB IT INSTALLS (macOS): the watchdog's own rebuild runs
+# atomic-deploy.sh, which runs this. launchd ends EVERY process of a job on
+# bootout, so unloading the watchdog there killed the deploy and this script
+# before the new plist was loaded, and the box was left with no watchdog. In
+# that case this process never unloads the job: an unchanged, loaded plist needs
+# no reload, and a changed one is reloaded by a one-shot launchd job of its own
+# (--reload-when-idle, internal) once the watchdog's current run has ended.
+# crontab has no such problem: writing it does not touch the running job.
+#
 # TEST HOOKS (never used in production): WATCHDOG_INSTALL_PLATFORM forces the
 # darwin/linux branch, so both paths can be proved on one machine.
 # WATCHDOG_INSTALL_NO_LAUNCHCTL=1, set only by tests/setup/no-real-launchctl.*,
@@ -72,6 +81,10 @@ MAC_LOG="${MAC_LOG_DIR}/watchdog-cc.log"
 LINUX_LOG_DIR="${HOME}/.openclaw/logs"
 LINUX_LOG="${LINUX_LOG_DIR}/watchdog-cc.log"
 INTERVAL_SECONDS=300
+# The one-shot reload. Its label must not contain LABEL: _mac_loaded greps for it.
+# Its plist stays on disk for as long as a reload is still owed.
+RELOAD_LABEL="com.blackceo.reload-watchdog-cc"
+RELOAD_PLIST="${MAC_LOG_DIR}/${RELOAD_LABEL}.plist"
 
 # The crontab block is delimited so a re-run replaces exactly these lines and
 # nothing else. Anything outside the markers is copied through untouched.
@@ -113,6 +126,7 @@ while [[ $# -gt 0 ]]; do
     --log)       HOST_LOG="${2:?--log requires a value}"; shift 2 ;;
     --check)     MODE="check"; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
+    --reload-when-idle) MODE="reload"; shift ;;
     -h|--help)   sed -n '2,40p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *)           _err "unknown argument: $1"; exit 2 ;;
   esac
@@ -230,19 +244,52 @@ ${app_names_entry}${public_url_entry}    </dict>
 PLIST
 }
 
+# The pid launchd reports for a loaded label; nothing when it is not running.
+_job_pid() { launchctl print "gui/$(id -u)/$1" 2>/dev/null | awk '$1 == "pid" && $2 == "=" { print $3; exit }'; }
+
+_mac_loaded() {
+  launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 || launchctl list 2>/dev/null | grep "${LABEL}" >/dev/null
+}
+
+# Does this process belong to the watchdog job? Any one sign is enough: launchd's
+# name for the job in the environment, the job's own pid among this process's
+# ancestors, or an ancestor started the way the plist starts it. The name alone
+# would not do: on current macOS XPC_SERVICE_NAME reads 0 in the scripts a job
+# starts (measured 2026-12-23 on Darwin 27.2).
+_in_own_job() {
+  [[ "${XPC_SERVICE_NAME:-}" == "$LABEL" ]] && return 0
+  local job pid=$$
+  job="$(_job_pid "$LABEL")"
+  while [[ "${pid:-0}" -gt 1 ]]; do
+    [[ "$pid" == "$job" ]] && return 0
+    [[ "$(ps -ww -o args= -p "$pid" 2>/dev/null)" == "/bin/bash /"*"/watchdog-cc.sh" ]] && return 0
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  done
+  return 1
+}
+
 _mac_reload() {
-  local uid; uid="$(id -u)"
+  local uid rc=0 tries=1; uid="$(id -u)"
   # bootout first so a re-run REPLACES the running agent instead of leaving the
   # previous definition loaded. A missing agent makes bootout fail; that is the
   # expected first-install case and is not an error.
-  launchctl bootout "gui/${uid}/${LABEL}" >/dev/null 2>&1 || true
-  if launchctl bootstrap "gui/${uid}" "$PLIST_PATH" >/dev/null 2>&1; then
-    _ok "loaded ${LABEL} (launchctl bootstrap gui/${uid})"
-    return 0
-  fi
+  launchctl bootout "gui/${uid}/${LABEL}" >/dev/null 2>&1 || rc=$?
+  # A job that was just booted out can still be leaving (36 = "Operation now in
+  # progress"), and until it is gone bootstrap answers "Input/output error".
+  [[ $rc -eq 0 || $rc -eq 36 ]] && tries=10
+  while :; do
+    if launchctl bootstrap "gui/${uid}" "$PLIST_PATH" >/dev/null 2>&1; then
+      _ok "loaded ${LABEL} (launchctl bootstrap gui/${uid})"
+      return 0
+    fi
+    tries=$((tries - 1))
+    [[ $tries -gt 0 ]] || break
+    sleep 1
+  done
   # Older macOS, or a session without a bootstrap domain: the legacy verbs.
   launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
-  if launchctl load -w "$PLIST_PATH" >/dev/null 2>&1; then
+  # launchctl load exits 0 even when it loaded nothing, so look.
+  if launchctl load -w "$PLIST_PATH" >/dev/null 2>&1 && _mac_loaded; then
     _ok "loaded ${LABEL} (launchctl load -w)"
     return 0
   fi
@@ -250,11 +297,76 @@ _mac_reload() {
   return 1
 }
 
+# Called only from inside the watchdog job, so nothing here may boot anything out.
+_mac_defer_reload() {
+  if [[ -n "$(_job_pid "$RELOAD_LABEL")" ]]; then
+    _ok "a reload of ${LABEL} is already waiting for the watchdog's current run to end; it will load the plist just written"
+    return 0
+  fi
+  cat > "$RELOAD_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${RELOAD_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>${SCRIPT_DIR}/install-watchdog-cc.sh</string>
+        <string>--reload-when-idle</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>${MAC_LOG}</string>
+    <key>StandardErrorPath</key>
+    <string>${MAC_LOG}</string>
+</dict>
+</plist>
+PLIST
+  # kickstart: an earlier one-shot that ended without removing itself is still loaded.
+  if launchctl bootstrap "gui/$(id -u)" "$RELOAD_PLIST" >/dev/null 2>&1 \
+     || launchctl kickstart "gui/$(id -u)/${RELOAD_LABEL}" >/dev/null 2>&1; then
+    _ok "this runs inside ${LABEL}, so it is not unloaded here: ${RELOAD_LABEL} loads the new schedule when the watchdog's current run ends"
+    return 0
+  fi
+  _warn "the new schedule is written at ${PLIST_PATH} but is NOT ACTIVE yet: this runs inside ${LABEL}, which it must not unload, and launchctl would not start ${RELOAD_LABEL} to do it. The job loaded now keeps running as it is. The new schedule loads at the next login, or run this script again from a terminal."
+  return 1
+}
+
+# The one-shot's own run: a launchd job of its own, so unloading the watchdog cannot end it.
+_mac_reload_when_idle() {
+  local i
+  for ((i = 0; i < 900; i++)); do
+    [[ -n "$(_job_pid "$LABEL")" ]] || break
+    sleep 2
+  done
+  if ((i == 900)); then
+    _warn "the watchdog's current run did not end in 30 minutes. The old schedule stays loaded; the one in ${PLIST_PATH} is NOT ACTIVE yet and loads at the next install or login."
+  else
+    for ((i = 0; i < 10; i++)); do
+      _mac_reload && _mac_loaded && { rm -f "$RELOAD_PLIST"; break; }
+      sleep 5
+    done
+  fi
+  launchctl bootout "gui/$(id -u)/${RELOAD_LABEL}" >/dev/null 2>&1 # last: this ends the process running it
+}
+
 _mac_install() {
+  local old; old="$(cat "$PLIST_PATH" 2>/dev/null)"
   _mac_write_plist || { _err "could not write ${PLIST_PATH}"; return 1; }
   _ok "wrote ${PLIST_PATH} — runs ${WATCHDOG_SCRIPT} every ${INTERVAL_SECONDS}s with WATCHDOG_SELF_HEAL=1, WATCHDOG_PORT=${PORT}${PM2_APP:+, WATCHDOG_CC_APP_NAMES=${PM2_APP}}, CC_PUBLIC_URL=$([[ -n "$PUBLIC_URL" ]] && echo set || echo 'NOT SET (health rows needing the public URL will read UNKNOWN)')"
   _log "log: ${MAC_LOG}"
-  _mac_reload
+  if ! _in_own_job; then
+    _mac_reload && rm -f "$RELOAD_PLIST"
+    return
+  fi
+  if [[ "$old" == "$(cat "$PLIST_PATH")" && ! -e "$RELOAD_PLIST" ]] && _mac_loaded; then
+    _ok "${LABEL} is already loaded with this plist: nothing to reload"
+    return 0
+  fi
+  _mac_defer_reload
 }
 
 _mac_check() {
@@ -273,7 +385,7 @@ _mac_check() {
     _log "  pm2 apps:  (watchdog-cc.sh default allowlist)"
   fi
   _log "  log:       ${MAC_LOG}"
-  if launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 || launchctl list 2>/dev/null | grep -q "${LABEL}"; then
+  if _mac_loaded; then
     _log "  launchd:   loaded"
   else
     _log "  launchd:   NOT loaded (the plist exists; load it with launchctl load -w ${PLIST_PATH})"
@@ -440,6 +552,7 @@ case "${PLATFORM}:${MODE}" in
   darwin:install)   _mac_install ;;
   darwin:check)     _mac_check ;;
   darwin:uninstall) _mac_uninstall ;;
+  darwin:reload)    _mac_reload_when_idle ;;
   linux:install)    _linux_install ;;
   linux:check)      _linux_check ;;
   linux:uninstall)  _linux_uninstall ;;

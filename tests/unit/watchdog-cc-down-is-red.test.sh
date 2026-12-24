@@ -107,6 +107,9 @@ grep -qx 'save' "$PM2_CALL_LOG" && ok "S1: the pm2 list is saved" || bad "S1: no
 rm -f "$WORK/state/incidents.json"; : > "$PM2_CALL_LOG"; : > "$WORK/cc/.atomic-deploy-transaction.json"
 FAKE_HEALTH_JSON="$ABSENT" FAKE_HEALTH_EXIT=1 WATCHDOG_SELF_HEAL=1 FAKE_PM2_LS="" FAKE_PM2_KNOWN="" wd
 grep -q '^start' "$PM2_CALL_LOG" && bad "S2: started during an open deploy transaction" || ok "S2: nothing started while a deploy transaction is open"
+rm -f "$WORK/state/incidents.json"; : > "$PM2_CALL_LOG"; touch -t 202001010000 "$WORK/cc/.atomic-deploy-transaction.json"
+FAKE_HEALTH_JSON="$ABSENT" FAKE_HEALTH_EXIT=1 WATCHDOG_SELF_HEAL=1 FAKE_PM2_LS="" FAKE_PM2_KNOWN="" wd
+grep -q '^start' "$PM2_CALL_LOG" && ok "S2: the record of a deploy that was killed long ago does not hold the start back" || bad "S2: an abandoned record blocks the start: $(tail -2 "$WORK/wd.out")"
 rm -f "$WORK/cc/.atomic-deploy-transaction.json"
 
 rm -f "$WORK/state/incidents.json"; : > "$PM2_CALL_LOG"
