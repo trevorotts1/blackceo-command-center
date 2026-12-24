@@ -244,7 +244,7 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
       {!isVerified && ['published', 'testing'].includes(normalized) && <p className={s.note}>Verification is pending. Distribution links become available after the campaign and advertising kit are ready.</p>}
       {['published','verified'].includes(normalized) && <p className={s.muted}>To restore a prior verified version, pause this campaign first.</p>}
       {run?.issue && <p className={s.error} role="alert">{run.issue}</p>}
-      {session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">On {new Date(session.inboundIssue.observed).toLocaleString()}, this workflow stopped because it couldn’t verify which number received a text. Review the conversation in Convert and Flow Go High Level before replying.</p>}
+      {session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go High Level before replying.</p>}
       {run && <ol className={s.stageList}>{stages.map(([key, label]) => <li key={key}>
         <span className={s.stageDot} data-state={run.stages[key] || 'waiting'}/><strong>{label}</strong>
         <span>{stageNames[run.stages[key]] || 'Waiting'}</span>
