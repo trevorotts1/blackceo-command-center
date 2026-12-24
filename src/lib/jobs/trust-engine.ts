@@ -74,6 +74,7 @@ import { REQUESTER_SESSION_CHANNEL } from '@/lib/requester-session';
 import { v4 as uuidv4 } from 'uuid';
 import { createHash } from 'node:crypto';
 import { BACKLOG_COLUMN_SUBTITLE } from '@/lib/board-labels';
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 import { CEO_CHAT_CHANNEL } from '@/lib/ceo-chat/config';
 import { appendTrustMessage } from '@/lib/ceo-chat/store';
 import { broadcast } from '@/lib/events';
@@ -1459,6 +1460,8 @@ function candidateSql(): string {
           -- pre-existing row changes lane.
           OR t.requester_channel = '${HQ_CHAT_CHANNEL}')
      AND t.archived_at IS NULL
+     -- Ad to Text projections have their own private handoff ledger.
+     AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
      AND (
        (t.ack_sent_at IS NULL AND t.status != 'done')
        OR (t.status = 'in_progress' AND t.progress_last_sent_at IS NULL)
@@ -1780,7 +1783,8 @@ export function announceHandledElsewhere(
   } else {
     try {
       const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
-        'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [taskId],
+        `SELECT requester_chat_id, requester_session_key FROM tasks
+          WHERE id = ? AND COALESCE(source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'`, [taskId],
       );
       if (task) targets = resolveFanoutChannels(task);
     } catch { targets = []; }
@@ -1814,7 +1818,8 @@ export function fanOutOpenItems(
     } else {
       try {
         const task = queryOne<{ requester_chat_id: string | null; requester_session_key: string | null }>(
-          'SELECT requester_chat_id, requester_session_key FROM tasks WHERE id = ?', [item.task_id],
+          `SELECT requester_chat_id, requester_session_key FROM tasks
+            WHERE id = ? AND COALESCE(source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'`, [item.task_id],
         );
         if (task) channels = resolveFanoutChannels(task);
       } catch { channels = []; }
@@ -1849,6 +1854,7 @@ export function loadOpenFanoutItems(): FanoutItem[] {
               q.pushed_at, q.push_delivery, t.requester_chat_id, t.requester_session_key
          FROM owner_questions q JOIN tasks t ON t.id = q.task_id
         WHERE q.answered_at IS NULL AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
           AND COALESCE(t.blocked_on_human, '') != 'operator'
           AND COALESCE(t.block_audience, '') != 'SYSTEM'
         ORDER BY q.asked_at ASC LIMIT 50`,
@@ -1883,6 +1889,7 @@ export function loadOpenFanoutItems(): FanoutItem[] {
       `SELECT t.id, t.title, t.block_needs, t.block_reason
          FROM tasks t
         WHERE t.status = 'blocked' AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
           AND t.block_audience = 'OWNER'
           -- K01: funnel campaign cards have their own board writer and never message the owner from here.
           AND COALESCE(t.source, '') <> 'funnel-campaign'
@@ -2044,7 +2051,9 @@ export function sweepApprovalNotices(opts: {
   try {
     const rows = queryAll<{ id: string; title: string | null }>(
       `SELECT q.id, t.title FROM owner_questions q LEFT JOIN tasks t ON t.id = q.task_id
-        WHERE q.answered_at IS NOT NULL AND q.answer LIKE '(expired%' ORDER BY q.answered_at ASC LIMIT 100`,
+        WHERE q.answered_at IS NOT NULL AND q.answer LIKE '(expired%'
+          AND COALESCE(t.source, '') <> '${AD_TO_TEXT_BOARD_SOURCE}'
+        ORDER BY q.answered_at ASC LIMIT 100`,
     );
     for (const r of rows) {
       const title = (r.title ?? '').trim() || 'that question';

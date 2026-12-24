@@ -16,6 +16,7 @@
  * still returns it. Un-archiving puts it straight back.
  */
 
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
 import { queryOne, run } from '@/lib/db';
@@ -40,6 +41,9 @@ export async function POST(
     const existing = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [id]);
     if (!existing) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+    if (existing.source === AD_TO_TEXT_BOARD_SOURCE) {
+      return NextResponse.json({ error: 'Open Ad to Text System to manage this campaign.' }, { status: 409 });
     }
 
     // CANC-101 (finding 10): archive is the owner's CANCEL. Idempotent:
@@ -164,6 +168,9 @@ export async function DELETE(
     const existing = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [id]);
     if (!existing) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    }
+    if (existing.source === AD_TO_TEXT_BOARD_SOURCE) {
+      return NextResponse.json({ error: 'Open Ad to Text System to manage this campaign.' }, { status: 409 });
     }
 
     run('UPDATE tasks SET archived_at = NULL, updated_at = ? WHERE id = ?', [

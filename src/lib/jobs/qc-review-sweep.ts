@@ -299,7 +299,7 @@ export async function runQCReviewSweep(): Promise<QCReviewSweepResult> {
      FROM tasks t
      WHERE t.status = 'review'
        AND t.archived_at IS NULL
-       AND (t.source IS NULL OR t.source <> 'build_deck_phase')
+       AND COALESCE(t.source, '') NOT IN ('build_deck_phase', 'ad-to-text-system')
        AND NOT EXISTS (
          SELECT 1 FROM events e
          WHERE e.task_id = t.id
@@ -345,7 +345,7 @@ export async function runQCReviewSweep(): Promise<QCReviewSweepResult> {
      FROM tasks t
      WHERE t.status = 'review'
        AND t.archived_at IS NULL
-       AND (t.source IS NULL OR t.source <> 'build_deck_phase')
+       AND COALESCE(t.source, '') NOT IN ('build_deck_phase', 'ad-to-text-system')
        AND NOT EXISTS (
          SELECT 1 FROM events e WHERE e.task_id = t.id AND e.type = 'qc_review'
            AND e.message LIKE '%[QC-HEURISTIC-FINAL]%'
