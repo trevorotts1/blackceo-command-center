@@ -2,6 +2,10 @@
 
 - `src/components/kanban/DramaRunCard.tsx`, `src/components/kanban/run-columns.ts`, `src/components/MissionQueue.tsx`, `src/lib/ad-campaigns.ts`, `src/app/api/ad-campaigns/[id]/decision/route.ts`: a Drama Studio run that sends the seven columns gets one board card, starting in Questions and moving forward only through the columns; the same run sent again returns the same card. A press on the board's `Needs you` button is kept once in one asked-and-answered row, the first answer wins, and a press after the answer or after the run ended is refused (`409`). A finished run opens again only when the client asks for a change; a `Change ...` option needs the client's words.
 
+## [v8.0.53] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.52
+
+- Merge pull request #1079 from trevorotts1/batch/blackceo-command-center/20261224-204049-n1
+
 ## [v8.0.52] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.51
 
 - Merge pull request #1076 from trevorotts1/batch/blackceo-command-center/20261224-173529-n1
