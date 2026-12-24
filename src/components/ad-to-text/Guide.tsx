@@ -14,6 +14,8 @@ export function Guide({ base, clip, title, transcript, compact }: {
   base: string; clip: string; title: string; transcript: string; compact?: boolean;
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  const updateCaptions = useRef<() => void>(() => {});
+  const fallbackCaptions = useRef<(forceOn?: boolean) => void>(() => {});
   const [failed, setFailed] = useState(false);
   const [started, setStarted] = useState(false);
   const [ended, setEnded] = useState(false);
@@ -30,19 +32,40 @@ export function Guide({ base, clip, title, transcript, compact }: {
     const element = player.querySelector('track');
     const track = element?.track;
     let custom = false;
+    let failedCustom = false;
     let alive = true;
+    const fallback = (forceOn = false) => {
+      if (!alive || !track) return;
+      custom = false;
+      failedCustom = true;
+      try { track.removeEventListener('cuechange', update); } catch { /* Already unavailable. */ }
+      try { player.textTracks.removeEventListener('change', update); } catch { /* Already unavailable. */ }
+      setCustomCaptions(false); setCaption('');
+      try {
+        // Do not override an explicit user choice to turn captions off.
+        if (forceOn || track.mode !== 'disabled') {
+          track.mode = 'showing';
+          if (track.mode !== 'showing') setNoCaptions(true);
+        }
+      } catch { setNoCaptions(true); }
+    };
     const update = () => {
       if (!alive || !track || !custom) return;
-      setMode(track.mode);
-      setCaption(track.mode === 'hidden' ? Array.from(track.activeCues || [])
-        .map(cueText).filter(Boolean).join('\n') : '');
+      try {
+        setMode(track.mode);
+        setCaption(track.mode === 'hidden' ? Array.from(track.activeCues || [])
+          .map(cueText).filter(Boolean).join('\n') : '');
+      } catch { fallback(); }
     };
+    updateCaptions.current = update;
+    fallbackCaptions.current = fallback;
     const checkCaptions = () => {
       if (!alive || !element || !track) return;
       if (element.readyState === element.ERROR || (element.readyState === element.LOADED && track.cues?.length === 0)) {
+        custom = false; failedCustom = true;
         setNoCaptions(true); setCustomCaptions(false); setCaption(''); return;
       }
-      if (element.readyState !== element.LOADED || !track.cues || custom) return;
+      if (element.readyState !== element.LOADED || !track.cues || custom || failedCustom) return;
       // Unsupported text tracks retain the browser's native captions.
       if (typeof track.addEventListener !== 'function' || typeof track.removeEventListener !== 'function' ||
           typeof player.textTracks.addEventListener !== 'function' || typeof player.textTracks.removeEventListener !== 'function' ||
@@ -53,18 +76,15 @@ export function Guide({ base, clip, title, transcript, compact }: {
         player.textTracks.addEventListener('change', update);
         if (track.mode === 'showing') track.mode = 'hidden';
         setCustomCaptions(true); update();
-      } catch {
-        if (typeof track.removeEventListener === 'function') track.removeEventListener('cuechange', update);
-        if (typeof player.textTracks.removeEventListener === 'function') player.textTracks.removeEventListener('change', update);
-        custom = false;
-        try { if (track.mode === 'hidden') track.mode = 'showing'; } catch { /* Native fallback. */ }
-      }
+      } catch { fallback(); }
     };
     element?.addEventListener('error', checkCaptions);
     element?.addEventListener('load', checkCaptions);
     checkCaptions();
     return () => {
       alive = false;
+      updateCaptions.current = () => {};
+      fallbackCaptions.current = () => {};
       element?.removeEventListener('error', checkCaptions);
       element?.removeEventListener('load', checkCaptions);
       if (track && typeof track.removeEventListener === 'function') track.removeEventListener('cuechange', update);
@@ -86,10 +106,12 @@ export function Guide({ base, clip, title, transcript, compact }: {
   function toggleCaptions() {
     const track = video.current?.textTracks[0];
     if (!track) return;
-    track.mode = track.mode === 'disabled' ? 'hidden' : 'disabled';
-    setMode(track.mode);
-    setCaption(track.mode === 'hidden' ? Array.from(track.activeCues || [])
-      .map(cueText).filter(Boolean).join('\n') : '');
+    let turningOn = false;
+    try {
+      turningOn = track.mode === 'disabled';
+      track.mode = turningOn ? 'hidden' : 'disabled';
+      updateCaptions.current();
+    } catch { fallbackCaptions.current(turningOn); }
   }
 
   return <aside className={compact ? s.compactGuide : s.guide} aria-label="Video guide">
