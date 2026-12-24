@@ -97,3 +97,11 @@ export type CouncilCapabilityStatus = 'loading' | 'ok' | 'error';
 export function shouldShowCouncilNavItem(status: CouncilCapabilityStatus): boolean {
   return status === 'ok';
 }
+
+export const AD_TO_TEXT_NAV_HREF = '/ad-to-text';
+export const AD_TO_TEXT_NAV_LABEL = 'Ad to Text System';
+
+export function shouldShowAdToTextEntry(payload: unknown): boolean {
+  return typeof payload === 'object' && payload !== null &&
+    'enabled' in payload && payload.enabled === true;
+}
