@@ -672,6 +672,54 @@ test('F119-A3 after an hour unreachable, the cards catch up in order from the st
   }
 });
 
+test('F119-A3 every card kind the app stores is taken, so the steps after it still reach the board', async () => {
+  const co = company();
+  pairBox(co);
+  const runId = `run-${randomUUID()}`;
+  const base = baseFor(co, runId, `loc-${randomUUID()}`);
+  const cardEvent = (kind: string, content: unknown, extra: Record<string, unknown> = {}) => ({
+    schema_version: '1.0', event_id: `card-${randomUUID()}`, event_type: 'card', card_kind: kind, occurred_at: iso(T0),
+    record: { kind: 'campaign', id: runId }, title: 'A card', state: 'done', pictures: [], content, next_actions: [],
+    origin: { door: 'app' }, ...base, ...extra,
+  });
+  const period = { from: '2026-12-01', to: '2026-12-23' };
+  const events = [
+    runEvent(base, campaignRecord(co, runId, base.location_id)),
+    cardEvent('picture', { media_ref: 'media-1', caption: 'A chair', width: 1080, height: 1080, bytes: 2048 }, {
+      record: { kind: 'picture', id: 'media-1' }, pictures: [{ view: 'creative', file: 'pictures/chair.png' }],
+    }),
+    cardEvent('stopped', { stopped: ['Writing ad 2'], finished: ['Ad 1'], could_not_stop: [] }),
+    cardEvent('links', { lines: [{ ad_set_id: 'set-1', audience_tag: 'solo', link: 'https://example.com/a' }] }),
+    ...['block_map', 'history_list', 'versions_list', 'map', 'tile_data', 'tile_request', 'quiz_steps', 'design'].map(
+      (kind) => cardEvent(kind, { period }),
+    ),
+    stepEvent(base, 'plan', 'done', { result_ref: 'https://example.com/plan', line: 'plan finished' }, T0 + 1000),
+  ];
+  const last = events[events.length - 1].event_id;
+  const mock = mockFetch((call) => answerFor(call, co, events, last));
+  try {
+    const res = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 2000 });
+    assert.equal(res.refusal, undefined);
+    assert.equal(res.stored, events.length);
+    assert.equal(res.point, last);
+    assert.equal(listFunnelCards(runId, co).find((card) => card.stage_slug === 'plan')?.status, 'done');
+  } finally {
+    mock.restore();
+  }
+
+  // Still refused: a kind the contract does not name, and an app card whose content is not an object.
+  for (const bad of [cardEvent('surprise', {}), cardEvent('picture', 'words')]) {
+    const badMock = mockFetch((call) => answerFor(call, co, [bad], bad.event_id));
+    try {
+      const res = await syncFunnelCloudEvents({ trigger: 'minute', nowMs: T0 + 3000 });
+      assert.equal(res.refusal?.event_id, bad.event_id);
+      assert.equal(res.point, last);
+    } finally {
+      badMock.restore();
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // F119-A4 — with the OpenClaw gateway stopped the cards still move.
 // ---------------------------------------------------------------------------
