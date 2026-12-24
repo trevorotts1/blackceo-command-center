@@ -84,10 +84,12 @@ import { checkPlainMessage, buildPlainMessage } from '@/lib/plain-message';
 import {
   composeApprovalExpired,
   composeApprovalReminder,
+  planAnswersLines,
   shortCodeOf,
   MAX_APPROVAL_REMINDERS,
   APPROVAL_REMINDER_AFTER_MS,
 } from '@/lib/approval-requests';
+import { parseStoredPlanAnswers } from '@/lib/launch-approvals';
 
 // ── Tunables ──────────────────────────────────────────────────────────────
 /** After ingest, wait up to this long for the triad to advance a task past
@@ -1556,6 +1558,8 @@ export interface FanoutItem {
   task_id: string | null;
   /** The exact address the first-ask lane already used (never re-sent here). */
   already_sent_address?: string | null;
+  /** F53FU1: the stored PLAN MODE answers in plain words, kept even when the fixed message replaces the text. */
+  plan_lines?: string[];
 }
 
 /** The four-part text, in order, the code above the last line, so every message
@@ -1603,9 +1607,9 @@ export function clientTitle(raw: string): string {
  * fails E1's checker (G2, G14: the live notice shipped machine text 7 ways).
  * Built through E1's own builder in E1's own order, so it cannot regress.
  */
-export function fixedPlainFanoutMessage(code: string): string {
+export function fixedPlainFanoutMessage(code: string, planLines: string[] = []): string {
   return buildPlainMessage({
-    happened: 'This work is paused and needs your answer.',
+    happened: ['This work is paused and needs your answer.', ...planLines].join('\n'),
     why: 'Nothing is lost. It waits for you.',
     best: { text: 'Go ahead', reply: 'YES' },
     others: [{ text: 'Say what you want instead' }],
@@ -1634,7 +1638,7 @@ export function guardedFanoutMessage(item: FanoutItem, composed: string): string
   const checked = checkPlainMessage(composed);
   if (checked.ok) return composed;
   logPlainFanoutFailure(item.task_id, item.code, checked.problems, item.item_id);
-  return fixedPlainFanoutMessage(item.code);
+  return fixedPlainFanoutMessage(item.code, item.plan_lines);
 }
 
 /** The addresses one task's client actually has. Never invents one. */
@@ -1880,6 +1884,8 @@ export function loadOpenFanoutItems(): FanoutItem[] {
          FROM tasks t
         WHERE t.status = 'blocked' AND t.archived_at IS NULL
           AND t.block_audience = 'OWNER'
+          -- K01: funnel campaign cards have their own board writer and never message the owner from here.
+          AND COALESCE(t.source, '') <> 'funnel-campaign'
           AND NOT EXISTS (SELECT 1 FROM owner_questions q WHERE q.task_id = t.id AND q.answered_at IS NULL)
         ORDER BY t.updated_at ASC LIMIT 50`,
     );
@@ -1906,17 +1912,20 @@ export function loadOpenFanoutItems(): FanoutItem[] {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; status: string; expires_at: string; tenant_id: string;
+      plan_answers: string | null;
     }>(
-      `SELECT request_id, title, summary, status, expires_at, tenant_id
+      `SELECT request_id, title, summary, status, expires_at, tenant_id, plan_answers
          FROM approval_requests WHERE status = 'pending' AND expires_at > ?
         ORDER BY created_at ASC LIMIT 50`,
       [new Date().toISOString()],
     );
     for (const r of rows) {
       const code = r.request_id.slice(0, 6);
+      const planLines = planAnswersLines(parseStoredPlanAnswers(r.plan_answers));
       items.push({
         item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
-        what_happened: r.summary.trim() || `An approval is waiting: ${r.title}.`,
+        plan_lines: planLines,
+        what_happened: [r.summary.trim() || `An approval is waiting: ${r.title}.`, ...planLines].join('\n'),
         // WS22-f: eight words, so the labelled sentence stays inside E1's 15.
         why_it_matters: 'The agent waits for your yes.',
         best_next_step: `Reply YES with code ${code} to approve.`,
@@ -1992,8 +2001,9 @@ export function sweepApprovalNotices(opts: {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; created_at: string; expires_at: string; status: string;
+      plan_answers: string | null;
     }>(
-      `SELECT request_id, title, summary, created_at, expires_at, status FROM approval_requests
+      `SELECT request_id, title, summary, created_at, expires_at, status, plan_answers FROM approval_requests
         WHERE status = 'pending' ORDER BY created_at ASC LIMIT 100`,
     );
     for (const r of rows) {
@@ -2019,7 +2029,10 @@ export function sweepApprovalNotices(opts: {
         [APPROVAL_NOTICE_EVENT, r.request_id],
       )?.at ?? null;
       if (last && now.getTime() - Date.parse(last) < APPROVAL_REMINDER_AFTER_MS) continue;
-      const message = composeApprovalReminder({ title: r.title, summary: r.summary, short_code: shortCode });
+      const message = composeApprovalReminder({
+        title: r.title, summary: r.summary, short_code: shortCode,
+        plan_answers: parseStoredPlanAnswers(r.plan_answers),
+      });
       const key = `reminder:${r.request_id}:${sent + 1}`;
       if (!claimNotice(APPROVAL_NOTICE_EVENT, key, message, { request_id: r.request_id, kind: 'reminder', n: sent + 1 }, nowIso)) continue;
       if (sendToOwner(message, opts.send)) out.reminded++;

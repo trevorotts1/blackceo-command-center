@@ -73,6 +73,16 @@
  * 2026-11-17 (owner questions): +1 pattern for POST /api/owner-questions/<id>/chat-answer.
  * Now 53 patterns covering 57 route templates.
  *
+ * 2026-12-23 (F52 Ultimate Funnel AI routes): +2 patterns — POST /api/funnel-runs
+ * (the engine registers a campaign run from its `run` event) and POST
+ * /api/funnel-runs/{id}/events (the engine posts a stored step, card or named
+ * event). Both are service-to-service producer surfaces; the browser interface
+ * never calls them, so they join this list. GET stays readable. POST
+ * /api/funnel-runs/{id}/actions is the one writing route the browser calls (the
+ * campaign view in phase one, the app in phase two), so it is deliberately NOT
+ * on this list. Now 55 patterns covering 59 route templates; see the U052 lock
+ * test for the live census.
+ *
  * U052: This is the single source of truth, imported by both src/middleware.ts
  * and the anti-rot lock test. One array, one source.
  */
@@ -116,6 +126,13 @@ export const BEARER_REQUIRED_WRITE_ROUTES: RegExp[] = [
   /^\/api\/departments\/[^/]+\/config$/,
   /^\/api\/execution-queue(\/[^/]+)?$/,
   /^\/api\/files\/upload$/,
+  // F52 (Ultimate Funnel AI): POST /api/funnel-runs (the engine's run-event
+  // registration) and POST /api/funnel-runs/{id}/events (its stored events) are
+  // service-to-service producer surfaces; the browser interface never calls
+  // them. POST /api/funnel-runs/{id}/actions is the browser route (the signed-in
+  // owner or the bearer) and is deliberately NOT listed here.
+  /^\/api\/funnel-runs$/,
+  /^\/api\/funnel-runs\/[^/]+\/events$/,
   /^\/api\/harvest-cards\/[^/]+\/approve$/,
   // 2026-10-05 (HQ activity producer ingest): POST /api/hq/activity — signed
   // producer ingest (SPEC S5 line 182, S7 lines 287/291/295) enforcing its own

@@ -30,6 +30,9 @@ import { seedCompanyGuarded, resolveSeedingCompanyId } from './branding-seed';
 import { readDepartmentOptoutIds } from '../workspaces/department-optout';
 import { normalizeDepartmentsPayload } from '../departments-payload';
 import { ensureRuntimeConfigFile } from '../runtime-config';
+import { registeredIdForRow } from '../agents/roster-reconcile';
+import { runtimeRegistryEntries } from '../openclaw/runtime-registry';
+import { readOpenClawConfig } from '../openclaw/runtime-root';
 import { BLOCKED_ASK_TRIGGER_SQL } from '../blocked-ask';
 import { councilMigration } from '../council/persistence/council-migration';
 import { CAPABILITY_SNAPSHOT_SCHEMA_SQL } from '../council/persistence/capability-snapshot-schema';
@@ -3890,9 +3893,9 @@ export const migrations: Migration[] = [
       // 'specialist' departments legitimately hold many agents.
       //
       // Headless: migration 028 backfilled head_agent_id ONCE, so every workspace
-      // created afterwards was born headless and stayed that way. This materialises
-      // a head for each, and ensureWorkspaceHeadAgents() now runs on every boot so
-      // the condition cannot re-accumulate.
+      // created afterwards was born headless and stayed that way. This fills each one
+      // that has a live agent's card, and ensureWorkspaceHeadAgents() now runs on
+      // every boot for the ones created later.
       console.log('[Migration 092] De-duplicating trio agents + materialising department heads (C3)...');
 
       const d = dedupeTrioAgents(db);
@@ -3904,12 +3907,7 @@ export const migrations: Migration[] = [
           `kept ${d.groupsSkipped} duplicate(s) whose references could not be repointed`,
       );
 
-      const h = ensureWorkspaceHeadAgents(db);
-      console.log(
-        `[Migration 092] promoted ${h.promoted} existing agent(s) to head, ` +
-          `materialised ${h.created} new head agent(s), ` +
-          `${h.stillHeadless} workspace(s) still headless`,
-      );
+      ensureWorkspaceHeadAgents(db);
     },
   },
   {
@@ -8062,7 +8060,7 @@ export const migrations: Migration[] = [
       console.log('[Migration 166] Inserted the "general-task" department workspace');
       // ensureWorkspaceHeadAgents(db), already called unconditionally on every
       // boot right after runMigrations() finishes (see below), gives this row
-      // its head agent — not duplicated here.
+      // its head once it has a live agent's card — not duplicated here.
     },
   },
   // ── Migration 167 — JGT-202: retro-file agents mis-filed into General Task
@@ -9614,6 +9612,348 @@ export const migrations: Migration[] = [
       console.log(`[Migration 192] workspaces.department_group legacy re-stamp done (stamped=${stamped}/${rows.length})`);
     },
   },
+
+  // -------------------------------------------------------------------------
+  // F51 — Ultimate Funnel AI data model (Command Center projection tables).
+  // Placeholder id: the integrator allocates the final id (highest on main
+  // plus one, in order) after the last merge of main. Additive only: every
+  // table/index is IF NOT EXISTS and the only ALTERs are ADD COLUMN on the
+  // funnel tables themselves. No existing client row is removed; a failure
+  // rolls the whole migration back inside the runner's transaction.
+  // -------------------------------------------------------------------------
+  {
+    id: '193',
+    name: 'funnel_runs_projection_tables',
+    up: (db) => {
+      console.log('[Migration 193] Ultimate Funnel AI projection tables...');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS funnel_runs (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          campaign_run_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          campaign_row_id TEXT NOT NULL,
+          funnel_epic_id TEXT,
+          ad_job_id TEXT,
+          workspace_id TEXT,
+          binding_id TEXT,
+          offer_revision INTEGER,
+          goal TEXT,
+          working_mode TEXT NOT NULL DEFAULT 'do_it_for_me' CHECK (working_mode IN ('do_it_for_me', 'drive_it_myself')),
+          authority TEXT NOT NULL DEFAULT 'box' CHECK (authority IN ('box', 'cloud')),
+          request_key TEXT NOT NULL,
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, campaign_run_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_events (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          event_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          occurred_at TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          step TEXT,
+          state TEXT CHECK (state IS NULL OR state IN ('waiting', 'now', 'done', 'failed')),
+          line TEXT,
+          command_id TEXT,
+          command_outcome TEXT CHECK (command_outcome IS NULL OR command_outcome IN ('done', 'refused')),
+          stage TEXT CHECK (stage IS NULL OR stage IN ('plan', 'ads', 'pictures', 'pages', 'follow-up')),
+          stage_state TEXT CHECK (stage_state IS NULL OR stage_state IN ('working', 'checking', 'waiting_on_owner', 'failed', 'done', 'cancelled')),
+          approval_id TEXT,
+          result_ref TEXT,
+          origin TEXT,
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_observations (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          observation_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          value REAL,
+          count INTEGER CHECK (count IS NULL OR count >= 0),
+          denominator INTEGER CHECK (denominator IS NULL OR denominator >= 0),
+          currency TEXT CHECK (currency IS NULL OR length(currency) = 3),
+          source TEXT NOT NULL CHECK (source IN ('verified_event', 'provider', 'crm', 'payment')),
+          note TEXT,
+          period_start TEXT NOT NULL DEFAULT '',
+          period_end TEXT NOT NULL DEFAULT '',
+          observed_at TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, observation_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_decisions (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          decision_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          experiment_id TEXT NOT NULL,
+          page_key TEXT NOT NULL,
+          idea TEXT NOT NULL CHECK (idea IN ('B0', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8')),
+          verdict TEXT NOT NULL CHECK (verdict IN ('wait', 'repair', 'keep_a', 'inconclusive', 'recommend_b')),
+          number_verdict_json TEXT,
+          reason TEXT,
+          cutoff TEXT,
+          decided_at TEXT,
+          evidence TEXT,
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, decision_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_approvals (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          approval_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'traffic_routing', 'paid_launch', 'report_delivery')),
+          status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'changes_requested', 'revoked', 'superseded', 'expired')),
+          request_json TEXT NOT NULL,
+          decided_by_json TEXT,
+          decided_at TEXT,
+          decided_in TEXT CHECK (decided_in IS NULL OR decided_in IN ('chat', 'command_center', 'terminal', 'app')),
+          revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, approval_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_incidents (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          incident_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          alert_kind TEXT NOT NULL CHECK (alert_kind IN ('page_error_spike', 'tracking_stopped', 'slow_page', 'ad_account_disconnected', 'integration_disconnected')),
+          page_key TEXT,
+          state TEXT NOT NULL CHECK (state IN ('open', 'acknowledged', 'recovered')),
+          repeat_key TEXT NOT NULL,
+          first_seen_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          line TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, incident_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_report_receipts (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          report_id TEXT NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+          run_id TEXT,
+          period_start TEXT NOT NULL,
+          period_end TEXT NOT NULL,
+          cutoff TEXT,
+          timezone TEXT,
+          channel TEXT NOT NULL CHECK (channel IN ('email', 'telegram', 'chat', 'command_center')),
+          recipient_ref TEXT NOT NULL,
+          delivery_key TEXT NOT NULL,
+          provider_status TEXT NOT NULL CHECK (provider_status IN ('not_sent', 'sent', 'delivered', 'failed', 'unknown')),
+          text_file TEXT NOT NULL,
+          corrects_report_id TEXT,
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, report_id, revision)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_destinations (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          destination_id TEXT NOT NULL,
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          run_id TEXT NOT NULL,
+          promise_id TEXT,
+          main_address TEXT NOT NULL,
+          target_kind TEXT NOT NULL CHECK (target_kind IN ('page', 'form', 'chat', 'booking')),
+          target_ref TEXT NOT NULL,
+          link_version INTEGER NOT NULL DEFAULT 1 CHECK (link_version >= 1),
+          source_precision TEXT NOT NULL CHECK (source_precision IN ('own_answer', 'known_contact_link', 'ad_set', 'ad', 'keyword', 'campaign', 'visit', 'default', 'unknown')),
+          approved_default_kind TEXT NOT NULL CHECK (approved_default_kind IN ('page', 'form', 'chat', 'booking')),
+          approved_default_ref TEXT NOT NULL,
+          approved_default_approval_id TEXT,
+          approved_tags_json TEXT NOT NULL DEFAULT '[]',
+          default_page_key TEXT,
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, destination_id, revision)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_audience_pages (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          destination_id TEXT NOT NULL,
+          destination_revision INTEGER NOT NULL CHECK (destination_revision >= 1),
+          page_key TEXT NOT NULL,
+          address TEXT,
+          rules_json TEXT NOT NULL DEFAULT '{}',
+          state TEXT NOT NULL CHECK (state IN ('draft', 'published', 'retired')),
+          versions_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, destination_id, destination_revision, page_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS funnel_experiments (
+          company_id TEXT NOT NULL,
+          location_id TEXT NOT NULL,
+          experiment_id TEXT NOT NULL,
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          run_id TEXT NOT NULL,
+          destination_id TEXT NOT NULL,
+          page_key TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('none', 'planned', 'collecting', 'holding', 'closed_to_analysis', 'awaiting_outcome_maturity', 'awaiting_decision', 'switching', 'verified', 'restored', 'unresolved')),
+          baseline_version TEXT NOT NULL CHECK (baseline_version IN ('A', 'B')),
+          baseline_revision INTEGER NOT NULL CHECK (baseline_revision >= 1),
+          challenger_version TEXT NOT NULL CHECK (challenger_version IN ('A', 'B')),
+          challenger_revision INTEGER NOT NULL CHECK (challenger_revision >= 1),
+          decision_id TEXT,
+          old_route TEXT,
+          new_route TEXT,
+          recovery_status TEXT NOT NULL DEFAULT 'not_needed' CHECK (recovery_status IN ('not_needed', 'ready', 'restoring', 'restored', 'unresolved')),
+          payload_sha256 TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (company_id, experiment_id, revision)
+        );
+      `);
+
+      // Additive columns for a database whose funnel tables predate a field:
+      // the five optional board fields + origin on funnel_events, authority
+      // and campaign_row_id on funnel_runs. A run stored before authority
+      // existed gets 'box'; nothing else about an existing row changes.
+      const ensureColumn = (table: string, column: string, ddl: string) => {
+        const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+        if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+      };
+      ensureColumn('funnel_runs', 'authority', "TEXT NOT NULL DEFAULT 'box' CHECK (authority IN ('box', 'cloud'))");
+      ensureColumn('funnel_runs', 'campaign_row_id', 'TEXT');
+      ensureColumn('funnel_events', 'stage', 'TEXT');
+      ensureColumn('funnel_events', 'stage_state', 'TEXT');
+      ensureColumn('funnel_events', 'approval_id', 'TEXT');
+      ensureColumn('funnel_events', 'result_ref', 'TEXT');
+      ensureColumn('funnel_events', 'origin', 'TEXT');
+
+      db.exec("UPDATE funnel_runs SET campaign_row_id = 'ufa-' || run_id WHERE campaign_row_id IS NULL OR campaign_row_id = ''");
+      db.exec("UPDATE funnel_runs SET authority = 'box' WHERE authority IS NULL OR authority = ''");
+
+      // Created unconditionally so fresh and upgraded databases get the same
+      // index set (schema.ts never indexes a column a migration adds).
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_runs_company_row_id ON funnel_runs(company_id, campaign_row_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_runs_company_request_key ON funnel_runs(company_id, request_key);
+        CREATE INDEX IF NOT EXISTS idx_funnel_runs_scope ON funnel_runs(company_id, location_id, run_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_events_company_event ON funnel_events(company_id, event_id);
+        CREATE INDEX IF NOT EXISTS idx_funnel_events_scope_run ON funnel_events(company_id, location_id, run_id, seq);
+        CREATE INDEX IF NOT EXISTS idx_funnel_events_created ON funnel_events(created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_observations_key ON funnel_observations(company_id, location_id, run_id, name, period_start, period_end, source);
+        CREATE INDEX IF NOT EXISTS idx_funnel_observations_run ON funnel_observations(company_id, location_id, run_id, observed_at);
+        CREATE INDEX IF NOT EXISTS idx_funnel_decisions_run ON funnel_decisions(company_id, location_id, run_id, decided_at);
+        CREATE INDEX IF NOT EXISTS idx_funnel_approvals_run ON funnel_approvals(company_id, location_id, run_id, status);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_incidents_repeat ON funnel_incidents(company_id, repeat_key);
+        CREATE INDEX IF NOT EXISTS idx_funnel_incidents_run ON funnel_incidents(company_id, location_id, run_id, state, last_seen_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_report_receipts_delivery ON funnel_report_receipts(company_id, delivery_key);
+        CREATE INDEX IF NOT EXISTS idx_funnel_report_receipts_run ON funnel_report_receipts(company_id, location_id, run_id, period_start, period_end);
+        CREATE INDEX IF NOT EXISTS idx_funnel_destinations_run ON funnel_destinations(company_id, location_id, run_id, destination_id, revision);
+        CREATE INDEX IF NOT EXISTS idx_funnel_experiments_route ON funnel_experiments(company_id, location_id, run_id, destination_id, page_key, state);
+      `);
+      console.log('[Migration 193] Ultimate Funnel AI projection tables ready');
+    },
+  },
+
+  // -------------------------------------------------------------------------
+  // F51 — widen approval_requests and launch_approvals with the three approval
+  // kinds F53 adds (traffic_routing, paid_launch, report_delivery). Copies
+  // migration 184's pattern: SQLite cannot widen a CHECK in place, so the
+  // table is copied out, rebuilt and copied back only when a kind is missing;
+  // every row, extra column, index and trigger is kept. Idempotent and safe to
+  // run twice. Placeholder id: the integrator allocates the final id after the
+  // last merge of main.
+  // -------------------------------------------------------------------------
+  {
+    id: '194',
+    name: 'approval_kinds_funnel_three',
+    up: (db) => {
+      console.log('[Migration 194] approval kinds: funnel three...');
+      const KINDS = ['traffic_routing', 'paid_launch', 'report_delivery'];
+      const missingKinds = (sql: string) => KINDS.filter((k) => !sql.includes(`'${k}'`));
+      const widen = (table: string) => {
+        const current = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined)?.sql;
+        if (!current) throw new Error(`[Migration 194] ${table} missing; its creating migration must run first`);
+        const missing = missingKinds(current);
+        if (!missing.length) return;
+        // Match the kind CHECK whatever spacing or quoting the box stored it with.
+        const widened = current.replace(
+          /(kind\s+IN\s*\([^)]*?)(\s*\))/i,
+          (_m, list: string, close: string) => `${list}${missing.map((k) => `,'${k}'`).join('')}${close}`,
+        );
+        if (missing.some((k) => !widened.includes(`'${k}'`))) throw new Error(`[Migration 194] could not locate the ${table} kind CHECK`);
+        const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => `"${c.name}"`).join(', ');
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all(table) as { sql: string }[]).map((r) => r.sql);
+        const children = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+          .filter((t) => (db.prepare(`PRAGMA foreign_key_list("${t.name}")`).all() as { table: string; on_delete: string }[])
+            .some((fk) => fk.table === table && /CASCADE|SET NULL|SET DEFAULT/i.test(fk.on_delete)))
+          .map((t) => t.name);
+        if (children.length) throw new Error(`[Migration 194] ${children.join(', ')} would lose rows when ${table} is rebuilt; migrate them first`);
+        const SCRATCH = `${table}_scratch194_funnel`;
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count(table);
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${cols} FROM ${table}`);
+        if (count(SCRATCH) !== before) throw new Error(`[Migration 194] ${table} copy lost rows; original kept`);
+        db.pragma('defer_foreign_keys = ON');
+        db.exec(`DROP TABLE ${table}`);
+        db.exec(widened);
+        db.exec(`INSERT INTO ${table} (${cols}) SELECT ${cols} FROM ${SCRATCH}`);
+        if (count(table) !== before) throw new Error(`[Migration 194] ${table} restore lost rows`);
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      };
+      widen('approval_requests');
+      widen('launch_approvals');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(tenant_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
+        CREATE INDEX IF NOT EXISTS idx_launch_approvals_plan ON launch_approvals(tenant_id, plan_hash);
+      `);
+      console.log('[Migration 194] approval kinds funnel three ready');
+    },
+  },
+
+  {
+    id: '195',
+    name: 'approval_requests_plan_answers',
+    up: (db) => {
+      // F53FU1: a plan_build request may carry the owner's two PLAN MODE
+      // answers (publish and re-entry). Additive nullable column; a second run
+      // is a no-op and every existing row keeps NULL.
+      console.log('[Migration 195] approval_requests.plan_answers...');
+      const cols = (db.prepare('PRAGMA table_info(approval_requests)').all() as { name: string }[]).map((c) => c.name);
+      if (cols.includes('plan_answers')) {
+        console.log('[Migration 195] approval_requests.plan_answers already present, nothing to do');
+        return;
+      }
+      db.exec('ALTER TABLE approval_requests ADD COLUMN plan_answers TEXT');
+      console.log('[Migration 195] approval_requests.plan_answers added');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner
@@ -9784,18 +10124,12 @@ export function runMigrations(db: Database.Database): void {
   // boot-time call tops up missing trio members without ever duplicating one.
   autoSeedTrioAgents(db);
 
-  // C3: no workspace may be headless. Migration 028's head backfill ran ONCE, so
-  // every workspace created after it (including by autoSeedFromDepartmentsJson
-  // directly above) was born with head_agent_id = NULL and nothing refilled it —
-  // 13 accumulated. Running the reaper on every boot means a headless workspace
-  // cannot survive a restart. Idempotent; non-fatal.
+  // C3: migration 028's head backfill ran ONCE, so every workspace created after
+  // it (including by autoSeedFromDepartmentsJson directly above) was born with
+  // head_agent_id = NULL. Each boot fills the ones that have a live agent's card
+  // and leaves the rest empty for the converter. Idempotent; non-fatal.
   try {
-    const heads = ensureWorkspaceHeadAgents(db);
-    if (heads.promoted + heads.created > 0) {
-      console.log(
-        `[Auto-seed Heads] Promoted ${heads.promoted} + materialised ${heads.created} department head(s)`,
-      );
-    }
+    ensureWorkspaceHeadAgents(db);
   } catch (err) {
     console.log('[Auto-seed Heads] Skipped:', (err as Error).message);
   }
@@ -9874,8 +10208,8 @@ export function autoSeedTrioAgents(db: Database.Database): void {
 // Migrations run once, so every workspace created AFTERWARDS (autoSeedFromDepartments-
 // Json, reseedWorkspacesFromConfig) was born with head_agent_id = NULL and nothing
 // ever filled it — 13 workspaces accumulated with no head, including mandatory
-// floor departments. ensureWorkspaceHeadAgents() below is the reaper/guard: it runs
-// on EVERY boot, so a headless workspace cannot survive a restart.
+// floor departments. ensureWorkspaceHeadAgents() below runs on EVERY boot and fills
+// an empty head only with an active card of an agent the gateway runs now.
 //
 // role_type vocabulary. Skill 23 writes 'deep-research'; CC writes 'research'. They
 // are the SAME role. resolveTrioAgents() matched `role_type = 'research'` exactly,
@@ -10094,14 +10428,13 @@ export function findDuplicateTrioAgents(db: Database.Database): DuplicateTrioGro
 }
 
 /**
- * LIVE workspaces with no head agent — the thing that must always be zero.
+ * LIVE workspaces with no head agent: work for `ensureWorkspaceHeadAgents()` when
+ * the workspace has a live agent's card, and for the converter when it has none.
  *
  * An ARCHIVED workspace is excluded, not reported: it is hidden from the board
- * by design, so "it has no head" is not a defect and materialising one for it is
- * exactly the leak this exclusion closes. `ensureWorkspaceHeadAgents()` — the
- * only repair path — reads this list, so the filter here is what stops a boot
- * from minting a Department Head into an archived department AND from stamping
- * `head_agent_id` on an archived row.
+ * by design, so "it has no head" is not a defect. `ensureWorkspaceHeadAgents()` —
+ * the only repair path — reads this list, so the filter here is what stops a boot
+ * from stamping `head_agent_id` on an archived row.
  */
 export function findHeadlessWorkspaces(db: Database.Database): { id: string; slug: string }[] {
   const cols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
@@ -10274,25 +10607,41 @@ export function dedupeTrioAgents(db: Database.Database): TrioDedupeResult {
 }
 
 export interface HeadAgentResult {
+  /** Empty heads filled with an existing card. */
   promoted: number;
+  /** Always 0: a head card is never invented. */
   created: number;
+  /** Heads left empty for the converter: no card here is a live agent's. */
   stillHeadless: number;
 }
 
 /**
- * Guarantee every workspace has a head agent.
+ * The agent ids the gateway runs now, from openclaw.json (the reader never
+ * throws). Empty when it cannot be read: then no card can be proven live.
+ */
+function liveGatewayAgentIds(): ReadonlySet<string> {
+  return new Set(runtimeRegistryEntries(readOpenClawConfig()).map((entry) => entry.id));
+}
+
+/**
+ * Fill each empty workspace head with a card of a LIVE agent already in that
+ * workspace, or leave it empty.
  *
- * Prefers promoting an existing non-trio agent (a 'leadership' row first — that is
- * what all 54 live heads are). Only when a workspace has NOTHING but trio
- * specialists — which is exactly the state the 13 headless departments were in, each
- * holding just a Research + Devil's Advocate row — does it materialise a head.
+ * A card qualifies when it is active (`agents.is_active` is not 0) and its own id
+ * or its `openclaw_agent_id` is an agent the gateway runs now. A 'leadership' row
+ * wins, then the oldest. When none qualifies the head stays empty for the
+ * converter: filling it with a retired or unbound card (or inventing one) names a
+ * head that can never take work and hides the gap.
  *
  * A trio agent is NEVER promoted to head: the Devil's Advocate is an INTERNAL role
  * that must never surface in client-facing UI, and the department head does.
  *
- * Runs on every boot, so a headless workspace cannot survive a restart. Idempotent.
+ * Runs on every boot. Idempotent.
  */
-export function ensureWorkspaceHeadAgents(db: Database.Database): HeadAgentResult {
+export function ensureWorkspaceHeadAgents(
+  db: Database.Database,
+  liveIds: ReadonlySet<string> = liveGatewayAgentIds(),
+): HeadAgentResult {
   const result: HeadAgentResult = { promoted: 0, created: 0, stillHeadless: 0 };
 
   const wsCols = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
@@ -10303,55 +10652,31 @@ export function ensureWorkspaceHeadAgents(db: Database.Database): HeadAgentResul
   if (headless.length === 0) return result;
 
   const setHead = db.prepare('UPDATE workspaces SET head_agent_id = ? WHERE id = ?');
-  const insertHead = db.prepare(`
-    INSERT OR IGNORE INTO agents
-      (id, name, role, description, avatar_emoji, status, is_master, workspace_id,
-       specialist_type, role_type, created_at, updated_at)
-    VALUES (?, ?, 'Department Head', ?, '🧭', 'standby', 0, ?, 'permanent', ?, datetime('now'), datetime('now'))
-  `);
-
   const trioAliases = Object.keys(TRIO_ROLE_ALIASES);
-  const trioPlaceholders = trioAliases.map(() => '?').join(',');
+  // Migration 092 runs this before 133 and 189 add openclaw_agent_id and is_active.
+  // The active test is activeCardSql's, spelled out: its module loads the app's database.
+  const cardsOf = db.prepare(
+    `SELECT a.id${agentCols.includes('openclaw_agent_id') ? ', a.openclaw_agent_id' : ''} FROM agents a
+      WHERE a.workspace_id = ? AND ${agentCols.includes('is_active') ? 'COALESCE(a.is_active, 1) != 0' : '1 = 1'}
+        AND (a.role_type IS NULL OR lower(a.role_type) NOT IN (${trioAliases.map(() => '?').join(',')}))
+      ORDER BY CASE WHEN lower(a.role_type) = ? THEN 0 ELSE 1 END, a.created_at ASC, a.rowid ASC`,
+  );
 
   for (const ws of headless) {
-    // Promote the best existing non-trio agent: a 'leadership' row wins, then the
-    // oldest remaining non-trio agent.
-    const candidate = db
-      .prepare(
-        `SELECT id FROM agents
-          WHERE workspace_id = ?
-            AND (role_type IS NULL OR lower(role_type) NOT IN (${trioPlaceholders}))
-          ORDER BY CASE WHEN lower(role_type) = ? THEN 0 ELSE 1 END, created_at ASC, rowid ASC
-          LIMIT 1`,
-      )
-      .get(ws.id, ...trioAliases, HEAD_ROLE_TYPE) as { id: string } | undefined;
-
-    if (candidate) {
-      setHead.run(candidate.id, ws.id);
+    const cards = cardsOf.all(ws.id, ...trioAliases, HEAD_ROLE_TYPE) as { id: string; openclaw_agent_id?: string | null }[];
+    const card = cards.find((c) => registeredIdForRow(c, liveIds) !== null);
+    if (card) {
+      setHead.run(card.id, ws.id);
       result.promoted++;
-      continue;
-    }
-
-    // Nothing but trio specialists — materialise the department head.
-    const wsRow = db.prepare('SELECT name FROM workspaces WHERE id = ?').get(ws.id) as
-      | { name: string }
-      | undefined;
-    const wsName = wsRow?.name ?? ws.slug;
-    const headId = `head-agent-${ws.id}`;
-    const desc = `Department head for the ${wsName} department. Owns the department's queue: triages incoming work, assigns tasks to specialists, and is accountable for the department's deliverables.`;
-
-    insertHead.run(headId, `${wsName} Department Head`, desc, ws.id, HEAD_ROLE_TYPE);
-
-    const exists = db.prepare('SELECT id FROM agents WHERE id = ?').get(headId) as { id: string } | undefined;
-    if (!exists) {
+    } else {
       result.stillHeadless++;
-      console.warn(`[C3 heads] Could not materialise a head agent for workspace ${ws.slug}`);
-      continue;
     }
-    setHead.run(headId, ws.id);
-    result.created++;
   }
 
+  console.log(
+    `[Auto-seed Heads] Filled ${result.promoted} empty department head(s) with a live agent's card; ` +
+      `left ${result.stillHeadless} empty for the converter`,
+  );
   return result;
 }
 
@@ -11554,7 +11879,7 @@ export function reseedWorkspacesFromConfig(
     // C3: this converge path is the RE-PROVISIONING loop that used to multiply the
     // trio on every run — autoSeedTrioAgents is now role-idempotent, so re-running
     // converge converges instead of duplicating. Newly created workspaces also get
-    // a head here, so converge can never mint a headless department.
+    // a head here when they already hold a live agent's card.
     autoSeedTrioAgents(db);
     ensureWorkspaceHeadAgents(db);
     autoSeedStarterSOPs(db);

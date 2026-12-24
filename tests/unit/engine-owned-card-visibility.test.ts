@@ -101,7 +101,7 @@ test('[STRANDED-02] the display vocabulary matches the sources the dispatcher re
   // this fix removes.
   assert.deepEqual(
     [...ENGINE_OWNED_SOURCES].sort(),
-    ['build_deck', 'build_deck_phase', 'podcast-engine'],
+    ['build_deck', 'build_deck_phase', 'funnel-campaign', 'podcast-engine'],
   );
   for (const source of ENGINE_OWNED_SOURCES) {
     assert.ok(boardSourceLabel(source), `${source} must have a human name`);

@@ -327,7 +327,7 @@ test('dedupeTrioAgents is idempotent', () => {
 
 // ── 4. Headless-workspace reaper ─────────────────────────────────────────────
 
-test('REGRESSION: a workspace holding only trio agents gets a head materialised', () => {
+test('REGRESSION: a workspace holding only trio agents is left for the converter, never given an invented head', () => {
   // The live shape of all 10 headless blackceo departments: a Research + a DA row,
   // no leadership agent, head_agent_id NULL.
   const db = makeDb();
@@ -337,16 +337,23 @@ test('REGRESSION: a workspace holding only trio agents gets a head materialised'
 
   assert.equal(findHeadlessWorkspaces(db).length, 1);
 
-  const r = ensureWorkspaceHeadAgents(db);
+  const r = ensureWorkspaceHeadAgents(db, new Set(['dept-app-development']));
 
-  assert.equal(r.created, 1);
+  assert.equal(r.created, 0);
   assert.equal(r.promoted, 0);
-  assert.equal(findHeadlessWorkspaces(db).length, 0, 'no workspace may be headless');
+  assert.equal(r.stillHeadless, 1);
+  assert.equal(findHeadlessWorkspaces(db).length, 1, 'the empty head stays visible');
+  assert.equal(db.prepare('SELECT count(*) c FROM agents').get<{ c: number }>().c, 2, 'no card bound to no agent is created');
+
+  // Once the live agent has its own card here, that card is the head.
+  addAgent(db, { id: 'dept-app-development', name: 'Head Of App Development', workspace: 'dept-app-development', roleType: HEAD_ROLE_TYPE });
+  assert.equal(ensureWorkspaceHeadAgents(db, new Set(['dept-app-development'])).promoted, 1);
+  assert.equal(findHeadlessWorkspaces(db).length, 0);
 
   const head = db
     .prepare('SELECT a.id, a.role_type FROM workspaces w JOIN agents a ON w.head_agent_id = a.id WHERE w.id = ?')
     .get('dept-app-development') as { id: string; role_type: string };
-  assert.equal(head.id, 'head-agent-dept-app-development');
+  assert.equal(head.id, 'dept-app-development');
   assert.equal(head.role_type, HEAD_ROLE_TYPE, 'heads are leadership rows, like all 54 live heads');
   db.close();
 });
@@ -357,7 +364,12 @@ test('the head is NEVER a trio agent (the Devil\'s Advocate must not surface)', 
   addAgent(db, { id: 'da-agent-quality-control', name: "Quality Control Devil's Advocate", workspace: 'quality-control', roleType: 'devils-advocate' });
   addAgent(db, { id: 'research-agent-quality-control', name: 'Quality Control Research Specialist', workspace: 'quality-control', roleType: 'research' });
 
-  ensureWorkspaceHeadAgents(db);
+  // Even a trio agent the gateway runs is passed over.
+  const live = new Set(['da-agent-quality-control', 'research-agent-quality-control', 'dept-quality-control']);
+  assert.equal(ensureWorkspaceHeadAgents(db, live).promoted, 0);
+
+  addAgent(db, { id: 'dept-quality-control', name: 'Head Of Quality Control', workspace: 'quality-control', roleType: HEAD_ROLE_TYPE });
+  ensureWorkspaceHeadAgents(db, live);
 
   const head = db.prepare('SELECT head_agent_id FROM workspaces WHERE id=?').get('quality-control') as { head_agent_id: string };
   const headRole = db.prepare('SELECT role_type FROM agents WHERE id=?').get(head.head_agent_id) as { role_type: string };
@@ -373,7 +385,7 @@ test('an existing leadership agent is PROMOTED rather than a new head invented',
   addAgent(db, { id: 'cmo-1', name: 'Chief Anthology Officer', workspace: 'anthology', roleType: 'leadership' });
   addAgent(db, { id: 'spec-1', name: 'Anthology Specialist', workspace: 'anthology', roleType: 'specialist' });
 
-  const r = ensureWorkspaceHeadAgents(db);
+  const r = ensureWorkspaceHeadAgents(db, new Set(['da-1', 'cmo-1', 'spec-1']));
 
   assert.equal(r.promoted, 1);
   assert.equal(r.created, 0, 'must not mint a head when a leadership agent exists');
@@ -387,10 +399,10 @@ test('ensureWorkspaceHeadAgents is idempotent and does not churn existing heads'
   addWorkspace(db, 'sales', 'Sales');
   addAgent(db, { id: 'cso', name: 'Chief Sales Officer', workspace: 'sales', roleType: 'leadership' });
 
-  ensureWorkspaceHeadAgents(db);
+  assert.equal(ensureWorkspaceHeadAgents(db, new Set(['cso'])).promoted, 1);
   const head1 = db.prepare('SELECT head_agent_id FROM workspaces WHERE id=?').get('sales') as { head_agent_id: string };
 
-  const second = ensureWorkspaceHeadAgents(db);
+  const second = ensureWorkspaceHeadAgents(db, new Set(['cso']));
   assert.equal(second.promoted, 0);
   assert.equal(second.created, 0);
 
@@ -399,7 +411,7 @@ test('ensureWorkspaceHeadAgents is idempotent and does not churn existing heads'
   db.close();
 });
 
-test('a head pointing at a deleted agent is re-materialised (dangling head_agent_id)', () => {
+test('a head pointing at a deleted agent is refilled (dangling head_agent_id)', () => {
   const db = makeDb();
   addWorkspace(db, 'ops', 'Operations');
   addAgent(db, { id: 'ghost', name: 'Ops Lead', workspace: 'ops', roleType: 'leadership' });
@@ -407,7 +419,8 @@ test('a head pointing at a deleted agent is re-materialised (dangling head_agent
   db.prepare('DELETE FROM agents WHERE id=?').run('ghost'); // SET NULL fires only with FKs on
 
   assert.equal(findHeadlessWorkspaces(db).length, 1, 'a head pointing at nothing counts as headless');
-  ensureWorkspaceHeadAgents(db);
+  addAgent(db, { id: 'ops-lead', name: 'Ops Lead', workspace: 'ops', roleType: 'leadership' });
+  ensureWorkspaceHeadAgents(db, new Set(['ops-lead']));
   assert.equal(findHeadlessWorkspaces(db).length, 0);
   db.close();
 });
@@ -429,6 +442,7 @@ test('EXIT TEST: after reconciliation — zero duplicate trio agents, zero headl
   addWorkspace(db, 'quality-control', 'Quality Control');
   addAgent(db, { id: 'research-agent-quality-control', name: 'Quality Control Research Specialist', workspace: 'quality-control', roleType: 'research' });
   addAgent(db, { id: 'da-agent-quality-control', name: "Quality Control Devil's Advocate", workspace: 'quality-control', roleType: 'devils-advocate' });
+  addAgent(db, { id: 'dept-quality-control', name: 'Head Of Quality Control', workspace: 'quality-control', roleType: 'leadership' });
 
   addWorkspace(db, 'presentations', 'Presentations');
   for (let i = 0; i < 17; i++) {
@@ -437,7 +451,7 @@ test('EXIT TEST: after reconciliation — zero duplicate trio agents, zero headl
 
   // What migration 092 does, in order.
   dedupeTrioAgents(db);
-  ensureWorkspaceHeadAgents(db);
+  ensureWorkspaceHeadAgents(db, new Set(['hex-cmo', 'dept-quality-control', 'spec-0']));
 
   assert.deepEqual(findDuplicateTrioAgents(db), [], 'zero duplicate trio agents');
   assert.deepEqual(findHeadlessWorkspaces(db), [], 'zero headless workspaces');

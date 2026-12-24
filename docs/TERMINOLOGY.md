@@ -65,6 +65,8 @@ Common examples:
 | `tasks.department`   | TEXT        | Canonical slug (set at insert via `canonicalDeptSlug`) |
 | `persona_selection_log.department_id` | TEXT | Must be canonical slug (PRD 1.5 contract) |
 
+A **funnel run** (`funnel_runs`, shown at `/funnel-runs`) is one Ultimate Funnel campaign the engine works on; it is not a board **campaign** (`campaigns`), which only groups task cards.
+
 ---
 
 *Last updated: PRD 1.5 (department identity contract), 2026-06-09.*

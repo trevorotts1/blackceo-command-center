@@ -9,13 +9,21 @@ the real transports:
 - `pushed-hostinger.jsonl`: the lines a fleet-hostinger box would POST
   to `/api/skill-runs/ingest` (importable through the file transport for
   the same assertions).
+- `look.jsonl`: three runs with a look (below). It sits beside the mount
+  tree, so `--mount-root` does not pick it up.
+- `stage-contract.json`: the `stage_order` of Skill 71's stage contract,
+  copied from the commit it names.
+  `tests/unit/skill71-runs-stage-list.test.ts` compares it with
+  `SKILL71_STAGE_ORDER`. Set `CC_SKILL71_STAGE_CONTRACT_PATH` to the real
+  `references/stage-contract.json` to compare against that instead. When the
+  contract's order changes, copy it here again.
 
 ## The five runs
 
-1. **Complete** (client-a, fleet-contabo): all 13 stages closed,
+1. **Complete** (client-a, fleet-contabo): 13 of the 15 stages closed,
    `report_generated` overall `complete`, review mode `INDEPENDENT`,
    one cost block (kie, 42.0 credits on `image-generation-qc`).
-   Expect: panel row shows 13/13, complete, no review flag, cost shown.
+   Expect: panel row shows 13/15, complete, no review flag, cost shown.
 2. **Blocked at image-generation-qc** (client-a, fleet-contabo): seven
    stages closed, then a `stage_blocked` with one named failure line.
    Expect: blocked stage named in red; failure line visible in detail.
@@ -33,3 +41,20 @@ the real transports:
 
 Re-importing everything a second time must change nothing: zero new
 events inserted, all lines reported as duplicates.
+
+## The look (`look.jsonl`)
+
+Skill 71's look is the item `visual-check` on a stage. It uses the item
+events that already exist, with no new field: **one `item_blocked` for each
+failed round** (its `failures` are the lines still failing), and one
+`item_closed` when the look passes. The third failed round stops the page.
+
+6. **Passed look**: the `design-board` stage closed, one failed round, then a
+   pass. Expect: "Look: passed".
+7. **Second round**: one failed round. Expect: "Look: round 2 of 3".
+8. **Blocked look**: three failed rounds. Expect: "Look: blocked" in red, the
+   last round's lines in the detail, and the run's board card in `blocked`.
+
+The run's board card is the one whose ingest `Ref:` line is the run id
+(`source_ref` on `POST /api/tasks/ingest`), or the one whose dispatched
+artifact folder holds the run folder.

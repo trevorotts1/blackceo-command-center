@@ -82,6 +82,7 @@ import {
   OWNER_MORNING_REPORT_CRON_EXPR,
   OWNER_MORNING_REPORT_CRON_TIMEZONE,
 } from './owner-morning-report';
+import { runFunnelTick } from './funnel-tick';
 import { runEnvAudit } from '@/lib/env-auditor';
 import {
   resolveStaleTaskSweepKillFlag,
@@ -1189,6 +1190,12 @@ const JOBS: Array<{ name: string; expr: string; fn: () => Promise<unknown> | unk
       return result;
     },
   },
+  // ufa-tick: every 15 minutes — F52/F50. Runs Skill 86's tick script (F50) with
+  // no model in the loop, then its pending-commands script (F09) for every
+  // client with a funnel run. Kill switch: DISABLE_UFA_TICK=1. A missing engine
+  // script answers "disabled" (a skippedReason, recorded as 'disabled') and
+  // nothing is started.
+  { name: 'ufa-tick', expr: '*/15 * * * *', timeoutMs: 600_000, fn: runFunnelTick },
 ];
 
 /** Test-only accessor: hand back a job's `fn` so a test can call it directly

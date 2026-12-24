@@ -29,6 +29,9 @@ export const APPROVAL_KINDS = [
   'stub_render',
   'email_deploy',
   'qc_session',
+  'traffic_routing',
+  'paid_launch',
+  'report_delivery',
 ] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
@@ -48,6 +51,8 @@ export interface LaunchApprovalRecord {
 
 /** The only verification class the owner decision path writes. */
 export const VERIFICATION_CLASS_OWNER = 'authenticated_platform_record';
+/** The class chat-approvals.ts stores for a yes the agent relayed and Command Center could not read back. */
+const RECORDED_CONSENT = 'recorded_consent_not_cryptographically_sealed';
 
 /** Default and maximum lifetime of an approval. */
 const DEFAULT_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -60,6 +65,31 @@ const ALLOWED = new Set<string>([
 ]);
 export const PLAN_HASH_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
 const APPROVE_RE = /\bAPPROVE\s+([0-9a-f]{8})\b/i;
+
+/** F53FU1: the two PLAN MODE answers a plan_build request may carry. */
+export interface PlanAnswers { publish: 'DRAFT'; reentry: 'ONCE' | 'ALLOW-MULTIPLE' }
+
+/** The exact wire shape allowed for plan_answers; anything else is null. */
+export function parsePlanAnswers(raw: unknown): PlanAnswers | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const a = raw as Record<string, unknown>;
+  const keys = Object.keys(a);
+  if (keys.length !== 2 || !keys.includes('publish') || !keys.includes('reentry')) return null;
+  const publish = a.publish;
+  const reentry = a.reentry;
+  if (publish !== 'DRAFT') return null;
+  if (reentry !== 'ONCE' && reentry !== 'ALLOW-MULTIPLE') return null;
+  return { publish: 'DRAFT', reentry };
+}
+
+export function parseStoredPlanAnswers(raw: string | null | undefined): PlanAnswers | null {
+  if (!raw) return null;
+  try { return parsePlanAnswers(JSON.parse(raw)); } catch { return null; }
+}
+
+export function planAnswersScope(a: PlanAnswers): string[] {
+  return ['publish:DRAFT', `reentry:${a.reentry}`];
+}
 
 export interface ApprovalResult {
   status: number;
@@ -186,8 +216,11 @@ function gateFields(r: Row): Record<string, unknown> {
   if (typeof scope.location_id !== 'string' || typeof scope.action !== 'string' || typeof scope.object_key !== 'string') return {};
   // `approval-request:<id>` (web) or `approval-request:<id>:chat:<channel>:<conversation>:<message>` (chat).
   const requestId = r.source_message_ref.slice(OWNER_REQUEST_REF_PREFIX.length).split(':')[0];
-  const req = queryOne<{ plan_sha256: string }>('SELECT plan_sha256 FROM approval_requests WHERE request_id = ? AND tenant_id = ?', [requestId, r.tenant_id]);
-  return {
+  const req = queryOne<{ plan_sha256: string; kind: string; plan_answers: string | null }>(
+    'SELECT plan_sha256, kind, plan_answers FROM approval_requests WHERE request_id = ? AND tenant_id = ?',
+    [requestId, r.tenant_id],
+  );
+  const out: Record<string, unknown> = {
     location_id: scope.location_id,
     action: scope.action,
     object_key: scope.object_key,
@@ -196,6 +229,15 @@ function gateFields(r: Row): Record<string, unknown> {
     verification_class: VERIFICATION_CLASS_OWNER,
     request_id: requestId,
   };
+  // A plan_build decision record on a request carrying the two answers gets the
+  // list scope, read from the request row only, when the yes came from the page
+  // (no stored class) or a chat Command Center read back itself. A yes the agent
+  // relayed from any other channel is unverified and keeps its stored scope.
+  if (r.kind === 'plan_build' && req?.kind === 'plan_build' && scope.verification_class !== RECORDED_CONSENT) {
+    const answers = parseStoredPlanAnswers(req.plan_answers);
+    if (answers) out.scope = planAnswersScope(answers);
+  }
+  return out;
 }
 
 /** One stored record, scoped to the caller's tenant (another tenant's id reads as not found). */

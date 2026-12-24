@@ -18,12 +18,16 @@
  *
  * Nothing ever deleted an old row from any of them. This job makes the five
  * diagnostic tables self-limiting so the database stops growing without bound.
+ * A sixth append-only table, `funnel_events` (the Ultimate Funnel campaign
+ * event log: step, card and named events, including the 15-minute worker
+ * checks), is pruned under the same bounded rules (F51).
  *
  * WHAT IT NEVER TOUCHES
  * ---------------------
  * `tasks`, `task_events`, `task_deliverables`, the persona tables, the SOP
- * tables and `job_liveness` (one row per job — it is a state table, not a log).
- * Only the five tables named above are pruned, and only under the rules below.
+ * tables, `funnel_runs` (the campaign links are state, not a log) and
+ * `job_liveness` (one row per job — it is a state table, not a log).
+ * Only the six tables named above are pruned, and only under the rules below.
  *
  * RETENTION RULES (each with an integer env override; a value below 1 or a
  * non-numeric value falls back to the default)
@@ -85,6 +89,14 @@
  *     and it is an orphan-card guard on backlog/inbox cards — never a done or
  *     archived one — so no row this job deletes can flip that guard's answer.
  *
+ *   funnel_events                FUNNEL_EVENTS_RETENTION_DAYS     default 90
+ *     The Ultimate Funnel campaign event log (F51): step, card and named events
+ *     stored by the funnel-runs routes, including a check_in row per worker on
+ *     every 15-minute check. 90 days matches the `events` default; the view
+ *     reads recent history and no reader looks further back. Age alone decides
+ *     (there is no live-card exemption); a row with a NULL created_at never
+ *     matches the comparison and is never deleted.
+ *
  * BOUNDED WORK
  * ------------
  * Deletes run in batches of DB_RETENTION_BATCH_SIZE rows (default 5000) inside a
@@ -138,6 +150,7 @@ const SSE_EVENT_LOG_RETENTION_DAYS_DEFAULT = 14;
 const SYSTEM_STATUS_SNAPSHOTS_RETENTION_DAYS_DEFAULT = 7;
 const EVENTS_RETENTION_DAYS_DEFAULT = 90;
 const TASK_ACTIVITIES_RETENTION_DAYS_DEFAULT = 30;
+const FUNNEL_EVENTS_RETENTION_DAYS_DEFAULT = 90;
 
 const BATCH_SIZE_DEFAULT = 5000;
 const BUDGET_SECONDS_DEFAULT = 60;
@@ -168,8 +181,11 @@ export interface DbRetentionResult {
   /** Set only on a deliberate skip (kill flag). wrap() reads this and records
    *  the job_liveness tick as 'disabled' instead of 'ok'. */
   skippedReason?: string;
-  /** Rows actually deleted, per table. */
+  /** Rows actually deleted, per table. Keeps its original five-key shape. */
   deleted: DbRetentionDeleted;
+  /** Rows deleted from `funnel_events` (F51). Kept beside `deleted` so the
+   *  established five-key shape of `deleted` is unchanged for existing callers. */
+  deletedFunnelEvents: number;
   /** True when the time budget ran out before every table was fully pruned. */
   budgetExhausted: boolean;
   /** Tables whose DELETE threw this run. Non-empty means the run is partial:
@@ -210,6 +226,7 @@ export function formatDbRetentionSummary(result: DbRetentionResult): string {
     `task_activities=${d.task_activities} in ${seconds}s; ` +
     `${result.freelistPagesAfter} free pages ` +
     `(~${reclaimableMb.toFixed(1)} MB reclaimable by VACUUM)` +
+    ` funnel_events=${result.deletedFunnelEvents}` +
     (result.budgetExhausted ? ' — time budget exhausted, resuming next run' : '') +
     (result.failedTables.length > 0 ? `; FAILED: ${result.failedTables.join(', ')}` : '')
   );
@@ -289,7 +306,7 @@ function pruneInBatches(
 /**
  * Fair share of the remaining budget for the next table: what is left, divided
  * by the tables still to run. A million-row backlog in the first table cannot
- * starve the other four of their nightly pass; whatever it does not finish
+ * starve the other five of their nightly pass; whatever it does not finish
  * resumes the next night.
  */
 function shareDeadline(deadlineMs: number, tablesRemaining: number): number {
@@ -310,6 +327,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
       ranAt,
       skippedReason: 'DISABLE_DB_RETENTION set',
       deleted: emptyDeleted(),
+      deletedFunnelEvents: 0,
       budgetExhausted: false,
       failedTables: [],
       freelistPagesAfter: pragmaNumber('freelist_count', 'freelist_count'),
@@ -323,6 +341,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
   const deadlineMs = startedMs + budgetSeconds * 1000;
 
   const deleted = emptyDeleted();
+  let deletedFunnelEvents = 0;
   let budgetExhausted = false;
   const failedTables: string[] = [];
 
@@ -335,7 +354,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
         LIMIT ?`,
       intEnv('STAGE_TIMINGS_RETENTION_DAYS', STAGE_TIMINGS_RETENTION_DAYS_DEFAULT),
       batchSize,
-      shareDeadline(deadlineMs, 5),
+      shareDeadline(deadlineMs, 6),
     );
     deleted.presentation_stage_timings = r.deleted;
     budgetExhausted ||= r.budgetExhausted;
@@ -358,7 +377,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
         LIMIT ?`,
       intEnv('SYSTEM_STATUS_SNAPSHOTS_RETENTION_DAYS', SYSTEM_STATUS_SNAPSHOTS_RETENTION_DAYS_DEFAULT),
       batchSize,
-      shareDeadline(deadlineMs, 4),
+      shareDeadline(deadlineMs, 5),
     );
     deleted.system_status_snapshots = r.deleted;
     budgetExhausted ||= r.budgetExhausted;
@@ -374,7 +393,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
         LIMIT ?`,
       intEnv('SSE_EVENT_LOG_RETENTION_DAYS', SSE_EVENT_LOG_RETENTION_DAYS_DEFAULT),
       batchSize,
-      shareDeadline(deadlineMs, 3),
+      shareDeadline(deadlineMs, 4),
     );
     deleted.sse_event_log = r.deleted;
     budgetExhausted ||= r.budgetExhausted;
@@ -400,7 +419,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
         LIMIT ?`,
       intEnv('EVENTS_RETENTION_DAYS', EVENTS_RETENTION_DAYS_DEFAULT),
       batchSize,
-      shareDeadline(deadlineMs, 2),
+      shareDeadline(deadlineMs, 3),
     );
     deleted.events = r.deleted;
     budgetExhausted ||= r.budgetExhausted;
@@ -424,11 +443,29 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
         LIMIT ?`,
       intEnv('TASK_ACTIVITIES_RETENTION_DAYS', TASK_ACTIVITIES_RETENTION_DAYS_DEFAULT),
       batchSize,
-      shareDeadline(deadlineMs, 1),
+      shareDeadline(deadlineMs, 2),
     );
     deleted.task_activities = r.deleted;
     budgetExhausted ||= r.budgetExhausted;
     if (r.failed) failedTables.push('task_activities');
+  }
+
+  // 6. funnel_events — the Ultimate Funnel campaign event log (step, card and
+  //    named events; the 15-minute worker checks write check_in rows there), so
+  //    age alone decides. A row with a NULL created_at never matches.
+  if (Date.now() < deadlineMs) {
+    const r = pruneInBatches(
+      'funnel_events',
+      `SELECT rowid FROM funnel_events
+        WHERE ${sqlTime('created_at')} < datetime('now', ?)
+        LIMIT ?`,
+      intEnv('FUNNEL_EVENTS_RETENTION_DAYS', FUNNEL_EVENTS_RETENTION_DAYS_DEFAULT),
+      batchSize,
+      shareDeadline(deadlineMs, 1),
+    );
+    deletedFunnelEvents = r.deleted;
+    budgetExhausted ||= r.budgetExhausted;
+    if (r.failed) failedTables.push('funnel_events');
   }
 
   // Deliberately NOT a VACUUM — see the file header. Report what VACUUM would
@@ -436,6 +473,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
   const result: DbRetentionResult = {
     ranAt,
     deleted,
+    deletedFunnelEvents,
     budgetExhausted,
     failedTables,
     freelistPagesAfter: pragmaNumber('freelist_count', 'freelist_count'),
