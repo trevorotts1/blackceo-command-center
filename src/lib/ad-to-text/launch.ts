@@ -6,14 +6,34 @@ import {field} from './events';
 
 type Ticket={company:string;eventId:string;campaign:string;expires:number;used:number|null;ack:number|null;device:string;owner:string;nonce:string;hash:string;redeemer:string|null};
 
-export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
- const now=Date.now(),owner=digest(JSON.stringify([scope(p),p.ownerSubject,p.ownerChatId]));
+// The ticket signature is bound to the registered installation, origin and owner.
+// Only its SHA-256 digest is stored; the ticket itself is never persisted.
+function ticketSignature(secret:string,p:Profile,origin:string,owner:string,t:Ticket){
+ return t.nonce+'.'+createHmac('sha256',secret).update(JSON.stringify([
+  p.installationId,p.companyId,p.locationId,p.workspaceId,origin,'/ad-to-text',owner,t.eventId,t.campaign,t.device,t.nonce,t.expires
+ ])).digest('base64url');
+}
+
+// Verify a ticket without consuming it. Used before a portal grant is issued so
+// a forged or cross-campaign launch fragment never reaches /api/authorize.
+export function launchTicket(db:DB,p:Profile,ticket:string){
+ const now=Date.now(),owner=digest(JSON.stringify([scope(p),p.ownerSubject,p.ownerChatId])),origin=p.commandOrigin;
+ requireThat(typeof origin==='string'&&origin.length>0,'Use your connected Command Center.',403);
  const secret=secretFor(p,'LAUNCH');
  requireThat(secret && secret.length>=32,'Ask your assistant to connect private links.',409);
+ const t=db.prepare('SELECT * FROM ats_launch WHERE company=? AND hash=? AND owner=? AND expires>?').get(p.companyId,digest(ticket),owner,now) as Ticket|undefined;
+ requireThat(t&&ticket===ticketSignature(secret,p,origin,owner,t),'That launch link is unavailable or has expired.',410);
+ return {campaignId:t.campaign,paired:!!t.device,used:t.used!==null};
+}
+
+export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
+ const now=Date.now(),owner=digest(JSON.stringify([scope(p),p.ownerSubject,p.ownerChatId]));
+ // Never mint or redeem a ticket for an origin other than the registered Command Center.
+ requireThat(origin===p.commandOrigin,'Use your connected Command Center.',403);
+ const secret=secretFor(p,'LAUNCH');
+ requireThat(secret && secret.length>=32,'Ask your assistant to connect private links.',409);
+ const sign=(t:Ticket)=>ticketSignature(secret,p,origin,owner,t);
  const device=()=>digest(field(b.device));
- const sign=(t:Ticket)=>t.nonce+'.'+createHmac('sha256',secret).update(JSON.stringify([
-   p.installationId,p.companyId,p.locationId,p.workspaceId,origin,'/ad-to-text',owner,t.eventId,t.campaign,t.device,t.nonce,t.expires
- ])).digest('base64url');
  db.prepare('DELETE FROM ats_pair WHERE expires<=?').run(now);
  db.prepare('DELETE FROM ats_launch WHERE expires<?').run(now-7*86400000);
  if(action==='pair'){
@@ -32,14 +52,21 @@ export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
   const token=field(b.ticket),hash=digest(token);
   const t=db.prepare("SELECT * FROM ats_launch WHERE company=? AND hash=? AND owner=? AND expires>?").get(p.companyId,hash,owner,now) as Ticket|undefined;
   requireThat(t && token===sign(t) && (!t.device||(t.device===device()&&t.device===pair?.device)),'Open this on your linked device or use the dashboard.',410);
+  const c=campaign(db,p,t.campaign);
   const redeemer=digest(device()+field(b.exchangeId));
-  requireThat(!t.used||t.redeemer===redeemer,'This link was already used.',410);
-  if(!t.used)db.prepare('UPDATE ats_launch SET used=?,redeemer=? WHERE hash=?').run(now,redeemer,hash);
-  return {campaignId:campaign(db,p,t.campaign).id,receipt:t.nonce};
+  // One conditional UPDATE is the redemption. A concurrent second redeemer matches
+  // no row and cannot also consume the ticket; the same tab may safely retry.
+  const used=db.prepare(
+   'UPDATE ats_launch SET used=COALESCE(used,?),redeemer=COALESCE(redeemer,?) WHERE company=? AND hash=? AND owner=? AND expires>? AND (used IS NULL OR redeemer=?)'
+  ).run(now,redeemer,p.companyId,hash,owner,now,redeemer);
+  requireThat(used.changes===1,'This link was already used.',410);
+  return {campaignId:c.id,receipt:t.nonce};
  }
  if(action==='ack'){
   const c=campaign(db,p,field(b.campaignId));
-  if(b.step===c.step&&b.receipt)db.prepare("UPDATE ats_launch SET ack=? WHERE company=? AND owner=? AND campaign=? AND nonce=? AND used IS NOT NULL AND ack IS NULL AND expires>?").run(now,p.companyId,owner,c.id,field(b.receipt),now);
+  // A redeemed ticket may confirm the rendered step until the row is pruned: the
+  // exchange already proved possession, so a slow first render still counts.
+  if(b.step===c.step&&b.receipt)db.prepare("UPDATE ats_launch SET ack=? WHERE company=? AND owner=? AND campaign=? AND nonce=? AND used IS NOT NULL AND ack IS NULL").run(now,p.companyId,owner,c.id,field(b.receipt));
   return {ok:true};
  }
  if(action!=="ceo")requireThat(p.ownerChatId && field(b.chatId)===p.ownerChatId && b.private===true,'Use the private owner chat.',403);
