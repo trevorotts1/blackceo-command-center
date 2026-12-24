@@ -40,6 +40,11 @@ import {
   validateAppApproval,
 } from '../../src/lib/funnel-approval-mirror';
 import { ApprovalCard } from '../../src/components/approvals/ApprovalCard';
+import { decideApprovalRequest } from '../../src/lib/approval-requests';
+import { decideApprovalFromChat } from '../../src/lib/chat-approvals';
+import { checkPlainMessage } from '../../src/lib/plain-message';
+import { composeFanoutMessage, loadOpenFanoutItems, sweepApprovalNotices } from '../../src/lib/jobs/trust-engine';
+import { FIXTURE, appModule, buildAppApprovals, type AppApprovalSample } from '../fixtures/funnel-studio-approvals.make';
 
 const HOST = 'cc.f121.test';
 const APP = 'https://app.f121.test';
@@ -763,3 +768,135 @@ test('a Command Center approval keeps its own Approve and Request changes button
   assert.match(html, />Request changes</);
   assert.equal(html.includes('mirror-decision-form'), false);
 });
+
+// ---------------------------------------------------------------------------
+// CCMIRROR - what Funnel Studio really sends, built by its own code (see the
+// fixture's maker), is taken and shown whole; anything else stays refused.
+// ---------------------------------------------------------------------------
+
+const APP_SAMPLES = JSON.parse(fs.readFileSync(FIXTURE, 'utf8')) as AppApprovalSample[];
+const sample = (name: string) => structuredClone(APP_SAMPLES.find((one) => one.name === name)!.approval);
+const asHtml = (text: string) => renderToStaticMarkup(React.createElement('p', null, text)).slice(3, -4);
+
+test('CCMIRROR: every approval the app builds is mirrored and the owner reads the same lines, whole', () => {
+  assert.deepEqual(
+    Array.from(new Set(APP_SAMPLES.map((one) => one.approval.request.kind))).sort(),
+    ['automation_write', 'paid_asset_budget', 'paid_launch', 'plan_build', 'publish', 'report_delivery', 'traffic_routing'],
+  );
+  for (const { name, approval, lines } of APP_SAMPLES) {
+    const made = mirrorAppApproval(approval);
+    assert.ok(made.status === 201 || made.status === 200, `${name}: ${JSON.stringify(made.payload)}`);
+    assert.equal(mirrorAppApproval(approval).payload.replayed, true, `${name}: the same approval again is a replay`);
+    const row = loadApprovalRequest(TENANT, approval.approval_id)!;
+    assert.deepEqual(row.summary.split('\n'), lines, name);
+    assert.equal(row.preview.text, row.summary);
+    assert.deepEqual(row.plan_answers, approval.request.plan_answers, name);
+    assert.deepEqual(getFunnelApproval({ companyId: COMPANY, locationId: LOCATION }, approval.approval_id)!.request, approval.request);
+    const html = renderCard(approval.approval_id);
+    for (const line of lines) assert.ok(html.includes(asHtml(line)), `${name}: the card shows "${line.slice(0, 60)}"`);
+  }
+  assert.equal(Array.from(sample('longest_words').request.plan as string).length, 2500);
+  assert.ok(APP_SAMPLES.find((one) => one.name === 'publish_all_pages')!.lines.join('\n').length > 4000);
+});
+
+test('CCMIRROR: a follow-up approval shows both answers beside the buttons', () => {
+  const approval = sample('follow_up_many');
+  assert.equal(mirrorAppApproval(approval).status, 201);
+  const html = renderCard(approval.approval_id);
+  assert.match(html, /data-testid="approval-plan-answers"/);
+  assert.match(html, /drafted only, not switched on/);
+  assert.match(html, /one person can go through it more than once/);
+  assert.match(html, /data-testid="mirror-decision-form"/);
+});
+
+test('CCMIRROR: unknown keys, other answers and longer words stay refused', () => {
+  const bad: Array<[string, (request: Record<string, any>) => void]> = [
+    ['an unknown key', (r) => { r.surprise = 1; }],
+    ['an answer that switches it on', (r) => { r.plan_answers.publish = 'LIVE'; }],
+    ['an unknown re-entry answer', (r) => { r.plan_answers.reentry = 'TWICE'; }],
+    ['a third answer', (r) => { r.plan_answers.extra = 1; }],
+    ['empty answers', (r) => { r.plan_answers = null; }],
+    ['answers on another kind', (r) => { r.kind = 'automation_write'; }],
+    ['a plan of 2501 characters', (r) => { r.plan = 'x'.repeat(2501); }],
+    ['a plan of two lines', (r) => { r.plan = 'one\ntwo'; }],
+    ['an audience of 301 characters', (r) => { r.audience = 'x'.repeat(301); }],
+  ];
+  for (const [name, spoil] of bad) {
+    const approval = sample('follow_up_once');
+    spoil(approval.request);
+    assert.equal(mirrorAppApproval(approval).status, 400, name);
+  }
+  assert.equal(listApprovalRequests(TENANT, 'all', 100).length, 0);
+});
+
+test('CCMIRROR: only the mirror answers an app approval, and no notice asks for a chat reply to one', () => {
+  const approval = sample('follow_up_once');
+  assert.equal(mirrorAppApproval(approval).status, 201);
+  const ctx = (subject: string): TenantContext => ({
+    tenantId: TENANT, companyId: 'default', clientId: null, kind: 'self', subject, host: HOST, installationId: INSTALLATION,
+  });
+  const before = launchApprovalCount();
+  const local = decideApprovalRequest(ctx(OWNER), approval.approval_id, { decision: 'approve' });
+  const chat = decideApprovalFromChat(ctx('operator:api'), approval.approval_id, {
+    decision: 'approve', channel: 'sms', source_message_ref: 'sms:client:1', verbatim_text: 'yes', received_at: new Date().toISOString(),
+  });
+  for (const out of [local, chat]) assert.deepEqual([out.status, out.payload.error], [409, 'answer_on_approvals_page']);
+  assert.equal(loadApprovalRequest(TENANT, approval.approval_id)!.status, 'pending');
+  assert.equal(launchApprovalCount(), before);
+
+  assert.equal(loadApprovalRequest(TENANT, approval.approval_id)!.short_code, approval.approval_id.slice(4, 10));
+  const notice = composeFanoutMessage(loadOpenFanoutItems().find((item) => item.item_id === approval.approval_id)!);
+  assert.deepEqual(checkPlainMessage(notice).problems, []);
+  const sent: string[] = [];
+  process.env.OPENCLAW_OWNER_CHAT_ID = '700000001'; // a made-up chat; `send` below is a stand-in
+  sweepApprovalNotices({ now: new Date(Date.now() + 25 * 3600 * 1000), send: (_target, message) => { sent.push(message); return true; } });
+  delete process.env.OPENCLAW_OWNER_CHAT_ID;
+  assert.equal(sent.length, 1, 'the reminder is still sent');
+  for (const message of [notice, ...sent]) {
+    assert.doesNotMatch(message, /reply/i);
+    assert.match(message, /Approvals/);
+  }
+});
+
+// With a Funnel Studio checkout beside this one, the fixture must be what its code builds today,
+// and one yes goes through its real decision route and back.
+const APP_CHECKOUT = process.env.FUNNEL_STUDIO_DIR;
+if (APP_CHECKOUT) {
+  test('CCMIRROR live: the fixture is what the app builds today', async () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(await buildAppApprovals(APP_CHECKOUT))), APP_SAMPLES);
+  });
+
+  test('CCMIRROR live: a yes given here is taken by the real app route, and its answer by this mirror', async () => {
+    const app = await appModule(APP_CHECKOUT, 'approvals.ts');
+    const { MemoryAuthStore } = await appModule(APP_CHECKOUT, 'auth/store.ts');
+    const appOwner = 'a0000000-0000-4000-8000-000000000001';
+    const authStore = new MemoryAuthStore();
+    authStore.addBox({ id: BOX_ID, company_id: COMPANY, public_key: loadFunnelStudioPairing()!.public_key, box_address: BOX, owner_user_id: appOwner });
+    authStore.addMembership(COMPANY, appOwner, 'owner');
+    const store = new app.MemoryApprovalsStore();
+    const ran: string[] = [];
+    const handlers = app.makeApprovalsHandlers(() => ({
+      verifier: null, authStore, appAddress: APP, store, approvalEvents: null,
+      runApprovedAction: (one: Record<string, any>) => { ran.push(one.status); },
+    }));
+    const headers = headersFor({ cookie: await cookieFor(OWNER) });
+    for (const [name, decision, status] of [
+      ['follow_up_once', 'approve', 'approved'], ['longest_words', 'decline', 'declined'],
+    ] as const) {
+      const approval = sample(name);
+      await store.insert(approval);
+      assert.equal(mirrorAppApproval(approval).status, 201);
+      const wire = mockFetch((call) => handlers.decide(
+        new Request(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body) }),
+        { params: Promise.resolve({ approvalId: approval.approval_id }) },
+      ));
+      try {
+        const out = await decideMirroredApprovalFromHeaders(headers, approval.approval_id, decision);
+        assert.deepEqual([out.status, out.payload.status, out.payload.decided_in], [200, status, 'command_center'], JSON.stringify(out.payload));
+      } finally {
+        wire.restore();
+      }
+    }
+    assert.deepEqual(ran, ['approved', 'changes_requested']);
+  });
+}
