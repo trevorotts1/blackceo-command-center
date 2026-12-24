@@ -110,13 +110,14 @@ test('MOVEIN: the question before the move reaches the app and carries no campai
   assert.equal((await ask('GET')).status, 503);
 });
 
-test('MOVEIN: another company, a changed file and a file the wrong way round never leave the box', async () => {
+test('MOVEIN: another company and a changed file never leave the box', async () => {
   const other = { client_id: 'other-company', run_id: 'run-a' };
   const cases: Array<[unknown, number, string]> = [
     [{ move_file: moveFile({ company_id: 'other-company' }) }, 403, 'move_other_company'],
     [{ move_file: moveFile({}, [other]) }, 403, 'move_other_company'],
     [{ move_file: moveFile({ digest: '0'.repeat(64) }) }, 400, 'move_file_digest'],
-    [{ move_file: moveFile({ from: 'app', to: 'box' }) }, 400, 'move_file_malformed'],
+    [{ move_file: moveFile({ from: 'app', to: 'app' }) }, 400, 'move_file_malformed'],
+    [{ move_file: moveFile({ from: 'app', to: 'box' }) }, 403, 'move_other_company'],
     [{ move_file: moveFile({}, [null as unknown as Json]) }, 400, 'move_file_malformed'],
     [{}, 400, 'move_file_malformed'],
     [null, 400, 'move_file_malformed'],
@@ -127,6 +128,34 @@ test('MOVEIN: another company, a changed file and a file the wrong way round nev
   }
   assert.deepEqual([(await ask('GET', { client: 'other-company' })).status, (await ask('GET', { client: '' })).status], [403, 403]);
   assert.equal(sent.length, 0);
+});
+
+test('MOVEBACK: the app is asked for its file, and that file goes back to it untouched', async () => {
+  const own = { client_id: APP_COMPANY, workspace_id: APP_COMPANY, location_id: 'loc-1', run_id: 'run-b', revision: 4 };
+  const file = moveFile({ from: 'app', to: 'box', company_id: APP_COMPANY }, [own]);
+  const stays = { pages: 2, quizzes: 0 };
+  app = () => json({ ok: true, move_file: file, stays });
+  const back = async (client = BOX_COMPANY) => {
+    const response = await move.GET(
+      new NextRequest(`http://cc.movein.test/api/funnel-studio/move?client=${client}&back=1`, {
+        headers: { host: 'cc.movein.test', authorization: `Bearer ${TOKEN}` },
+      }),
+    );
+    return [response.status, (await response.json()) as Json] as const;
+  };
+  assert.deepEqual(await back(), [200, { ok: true, move_file: file, stays }]);
+  const { request_key: _key, ...asked } = sent[0].body;
+  assert.deepEqual(asked, { version: 1, call: 'transfer_campaign', door: 'chat', direction: 'export', run_id: 'none', move_file: null });
+  assert.equal((await back('other-company'))[0], 403);
+  assert.equal(sent.length, 1);
+
+  app = () => json({ ok: true, campaign_count: 1 });
+  assert.deepEqual(await ask('POST', { body: { move_file: file } }), { status: 200, json: { ok: true, digest: file.digest } });
+  assert.deepEqual([sent[1].body.direction, sent[1].body.move_file], ['import', file]);
+  app = () => json({ ok: false, refusal: 'door_move_back_refused', message: 'The campaigns changed.' }, 409);
+  assert.equal((await ask('POST', { body: { move_file: file } })).json.refusal, 'door_move_back_refused');
+  app = () => json({ ok: true });
+  assert.equal((await back())[0], 502);
 });
 
 test('MOVEIN: only the box token, and only a paired box', async () => {
