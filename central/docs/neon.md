@@ -18,6 +18,23 @@ Use one dedicated Neon project and database for the pilot. Choose the region clo
 
 If the operator sees an uncertain commit or credential-file promotion error, retain the owner-only `RUNTIME_URL_FILE.pending` beside the target file. Inspect the exact direct database as owner through a read-only catalog session. Confirm the complete Skill 87 schema, `ats_runtime` and `ats_runtime_login` with the intended grants before recovering the pending file as the runtime secret. If the connection is inconclusive, preserve the file and resolve the target state first. If the operator confirms the whole transaction rolled back and both roles are absent, clear that pending file through the private credential procedure before retrying on the empty target. Established databases use the migration path.
 
+## Signed-installation registration (existing database)
+
+Do not run the bootstrap again on a database that already has the Skill 87 schema. On the trusted
+provisioning machine use `node --import tsx tools/register.ts readiness --expect-host DIRECT_NEON_HOST --expect-database DATABASE_NAME`
+for a read-only target/schema/role-separation check, then `check PACKET --expect-host ... --expect-database ...`
+for a read-only full preflight and exact reconciliation, and only when it prints `outcome: "ready"`
+and `existing: "absent"` run `add PACKET ...` once. Both target pins are required for every mode:
+omitting either blocks with `failures: ["target.unpinned"]` before any database read or write.
+`DATABASE_URL` must have an empty query string; `?host=`, `?port=` and SSL query overrides are
+rejected before connecting. `rotate` and `suspend` run the same read-only readiness/target/schema/role
+check before `BEGIN` and refuse on failure. `add` inserts with `ON CONFLICT DO NOTHING`; a lost
+commit response is reconciled by a fresh read-only read (`saved-verified`, `not-committed`,
+`conflict` or `unverified`) and is never retried automatically. See `../README.md` for outcomes,
+field-label differences and exit codes. Registration uses the distinct owner credential; the
+`ats_runtime` role remains SELECT-only on `installations`. The `out/neon/operator/registration_step.py`
+helper builds the target-pinned `DATABASE_URL` from an owner-only URL file without echoing it.
+
 ## Capacity and backups
 
 Neon currently documents Free allowances of 1 GB of PostgreSQL storage, 100 CU-hours of compute and 5 GB of public transfer per project per month. The plan suspends idle compute and has a six-hour restore history, capped at 1 GB of changes, plus one manual snapshot. Check the actual limits for the selected organization before provisioning. Cold wake and the runtime's connection timeout belong in deferred readiness testing. [Neon plans and limits](https://neon.com/docs/introduction/plans)

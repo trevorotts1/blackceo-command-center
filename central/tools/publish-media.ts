@@ -63,7 +63,7 @@ async function prepare(root: string) {
     schema: "ats.guide-index.v1", manifest, manifestSha256, blockBytes, blocks,
   }));
   required(index.length <= indexLimit);
-  return { assets, index };
+  return { assets, index, manifest };
 }
 
 async function signOffline(index: Buffer, keyPath: string, receipt: string) {
@@ -133,24 +133,60 @@ async function publish(root: string, assets: Asset[], index: Buffer) {
 
 // Upload is a separate operator action. Register only the approved release and
 // the normalized references from its receipt, without any GHL or S3 credentials.
-async function registerGhl(root: string, path: string, index: Buffer) {
+// The same evidence validator backs the non-mutating `verify` preflight so an
+// operator can confirm the signed library and existing encrypted uploads before
+// any catalog write.
+async function ghlEvidence(path: string, index: Buffer) {
   const pin = releasePin(), location = ghlLocation();
-  const assets = verifyIndex(index, pin);
+  const library = verifyIndex(index, pin);
+  const manifest = JSON.parse(JSON.parse(index.toString("utf8")).manifest);
   const raw = await read(path, 256 * 1024);
   // Bind the operator's complete, reconciled inventory, including its folder
   // and upload identities, to the signed index before consuming any URLs.
-  const manifest = JSON.parse(JSON.parse(index.toString("utf8")).manifest);
   required(manifest.protectedGhlReceiptSha256 === digest(raw) &&
     typeof manifest.preReleaseSha256 === "string" && /^[a-f0-9]{64}$/.test(manifest.preReleaseSha256));
   const staged = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
-  const receipt = ghlReceipt(staged, location, assets);
+  const receipt = ghlReceipt(staged, location, library);
   required(!staged.pending && staged.inventoryMatched === 13);
   const key = mediaEnv("ATS_GHL_MEDIA_KEY");
+  const uploads = Object.values(receipt.files) as { url: string; bytes: number }[];
   required(staged.mode === "protected" && /^[a-f0-9]{64}$/.test(key) &&
     digest(Buffer.from(key, "hex")) === staged.keyId &&
-    Object.values(receipt.files).every(f => f.url.endsWith(".txt") && f.bytes <= 4 * 1024 * 1024));
+    uploads.every(f => f.url.endsWith(".txt") && f.bytes <= 4 * 1024 * 1024));
+  return { pin, location, library, staged, receipt, rawDigest: digest(raw) };
+}
+
+// Non-mutating registration preflight: verify the exact signed index and the
+// existing protected Convert and Flow Go High Level uploads, then stop. No
+// database connection, no object upload and no configuration change.
+async function verifyReady(signingReceiptPath: string, ghlReceiptPath: string, index: Buffer) {
+  const raw = await read(signingReceiptPath, 4096);
+  const signed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  required(signed && Object.keys(signed).sort().join(",") === "ATS_MEDIA_INDEX_SHA256,ATS_MEDIA_SIGNATURE");
+  required(/^[a-f0-9]{64}$/.test(signed.ATS_MEDIA_INDEX_SHA256) &&
+    /^[A-Za-z0-9+/]{86}==$/.test(signed.ATS_MEDIA_SIGNATURE));
+  verifyIndex(index, {
+    hash: signed.ATS_MEDIA_INDEX_SHA256, signature: signed.ATS_MEDIA_SIGNATURE,
+    publicKey: mediaEnv("ATS_MEDIA_PUBLIC_KEY").replace(/\\n/g, "\n"),
+    manifestHash: mediaEnv("ATS_MEDIA_MANIFEST_SHA256"),
+  });
+  const evidence = await ghlEvidence(ghlReceiptPath, index);
+  const clips = [...evidence.library.values()].filter(asset => asset.format === "mp4").length;
+  console.log(JSON.stringify({
+    schema: "ats.guide-verify.v1", ok: true, clips, assets: evidence.library.size,
+    manifestSha256: mediaEnv("ATS_MEDIA_MANIFEST_SHA256"),
+    indexSha256: signed.ATS_MEDIA_INDEX_SHA256,
+    protectedReceiptSha256: evidence.rawDigest,
+    uploadsReused: Object.keys(evidence.staged.files).length,
+    keyIdMatched: true, locationMatched: true,
+  }));
+  return evidence;
+}
+
+async function registerGhl(root: string, path: string, index: Buffer) {
+  const { pin, location, library, receipt } = await ghlEvidence(path, index);
   const sidecars = new Map<string, Buffer>();
-  for (const asset of assets.values()) {
+  for (const asset of library.values()) {
     if (asset.format !== "mp4") sidecars.set(asset.name, await assetBytes(root, asset));
   }
 
@@ -188,12 +224,16 @@ async function main() {
   const [command, root, ...args] = process.argv.slice(2);
   required(root && (
     (command === "sign" && args.length === 2) ||
+    (command === "verify" && args.length === 2 && mediaEnv("ATS_MEDIA_BACKEND") === "ghl") ||
     (command === "register-ghl" && args.length === 1 && mediaEnv("ATS_MEDIA_BACKEND") === "ghl") ||
     (command === "publish" && !args.length && mediaEnv("ATS_MEDIA_BACKEND") === "s3")));
   const { assets, index } = await prepare(root);
   if (command === "sign") {
     await signOffline(index, args[0], args[1]);
     console.log("Offline guide receipt written. Nothing uploaded.");
+  } else if (command === "verify") {
+    await verifyReady(args[0], args[1], index);
+    console.log("Signed guide index and existing protected uploads verified. Nothing was written.");
   } else if (command === "register-ghl") {
     await registerGhl(root, args[0], index);
     console.log("Approved GHL guide catalog registered. Runtime configuration unchanged.");
