@@ -26,7 +26,11 @@
  *                                                 certificate of record
  */
 
+import fs from 'fs';
+import path from 'path';
 import { canonicalDeptSlug } from '@/lib/routing/canonical-slug';
+import { getRunBinding, withinApprovedRoots } from '@/lib/presentation-run-bindings';
+import { operatorPresentationRunDir } from '@/lib/presentation-run-roots';
 import {
   getActiveReceipt,
   proofRegistryEnabled,
@@ -98,6 +102,128 @@ function normCert(v: string | null | undefined): string | null {
   return PROCESS_CERTIFICATE_SHA_RE.test(t) ? t : null;
 }
 
+// ── U32 (R43) — the ledger says done; the board never blocks ────────────────
+// The new runner writes RUN.json, units.json and ledger.jsonl in the run folder.
+// When the ledger says every unit is done (and its file is on disk), the card
+// closes WITHOUT a certificate. The certificate is still recorded when present.
+// An unbound task, a missing/incomplete ledger, or any read error returns false,
+// so the existing certificate/proof gate stays in force.
+
+const RUN_LEDGER_DONE_EVENTS = new Set(['done', 'skipped_done']);
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readRunJson(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** A non-empty regular file strictly inside the run folder, or null. */
+function fileInsideRun(runDir: string, rel: unknown): string | null {
+  if (typeof rel !== 'string' || !rel) return null;
+  try {
+    const root = fs.realpathSync(runDir);
+    const target = fs.realpathSync(path.resolve(root, rel));
+    if (!target.startsWith(root + path.sep)) return null;
+    const stat = fs.statSync(target);
+    return stat.isFile() && stat.size > 0 ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when the run folder's ledger says the whole run is finished:
+ *   1. units.json has units, and every one is state "done" with its file on disk;
+ *   2. else ledger.jsonl's last line for each unit is done/skipped_done with its
+ *      file on disk.
+ * RUN.json alone never closes a card (U32a-D2): with no unit record and no
+ * finished file on disk there is nothing to verify, whatever RUN.json claims.
+ * A unit list that exists and is NOT all done refuses. Fail-soft: any
+ * unreadable input is false.
+ */
+export function ledgerSaysDone(runDir: string): boolean {
+  try {
+    if (!fs.statSync(runDir).isDirectory()) return false;
+
+    const units = asRecord(asRecord(readRunJson(path.join(runDir, 'units.json')))?.units);
+    if (units && Object.keys(units).length > 0) {
+      for (const rec of Object.values(units)) {
+        const row = asRecord(rec);
+        if (!row || row.state !== 'done' || !fileInsideRun(runDir, row.file)) return false;
+      }
+      return true;
+    }
+
+    const ledgerPath = path.join(runDir, 'ledger.jsonl');
+    if (fs.existsSync(ledgerPath)) {
+      let raw: string;
+      try {
+        raw = fs.readFileSync(ledgerPath, 'utf8');
+      } catch {
+        return false;
+      }
+      const last = new Map<string, Record<string, unknown>>();
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const rec = asRecord(JSON.parse(line));
+          const unit = typeof rec?.unit === 'string' ? rec.unit : '';
+          const event = typeof rec?.event === 'string' ? rec.event : '';
+          if (rec && unit && event) last.set(unit, rec);
+        } catch {
+          // a torn or half-written line is skipped, never a crash
+        }
+      }
+      if (last.size > 0) {
+        for (const rec of last.values()) {
+          if (!RUN_LEDGER_DONE_EVENTS.has(String(rec.event)) || !fileInsideRun(runDir, rec.file)) {
+            return false;
+          }
+        }
+        return true;
+      }
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** The run folder for one task: registered binding first, operator convention second. */
+export function presentationRunDirForTask(taskId: string): string | null {
+  if (!taskId) return null;
+  try {
+    const binding = getRunBinding(taskId);
+    if (binding) {
+      const declared = binding.run_root.replace(/^~/, process.env.HOME || '');
+      const contained = withinApprovedRoots(declared);
+      if (contained.ok && contained.resolved && fs.existsSync(path.join(contained.resolved, 'RUN.json'))) {
+        return contained.resolved;
+      }
+    }
+  } catch { /* binding table absent: fall through to the operator run dir */ }
+  try {
+    const operatorDir = operatorPresentationRunDir(taskId);
+    if (fs.existsSync(path.join(operatorDir, 'RUN.json'))) return operatorDir;
+  } catch { /* no operator run dir */ }
+  return null;
+}
+
+/** Ledger-done for the task's own run folder; never another task's. */
+export function ledgerDoneForTask(taskId: string): boolean {
+  const runDir = presentationRunDirForTask(taskId);
+  return runDir ? ledgerSaysDone(runDir) : false;
+}
+
 /**
  * PRES-022 — THE single completion gate for a presentations terminal move.
  * Composes, in one place, the two checks every status-changing path must
@@ -154,6 +280,16 @@ export function evaluatePresentationsCompletionGate(input: {
       remediation:
         `Present the registered process_certificate_sha, or clear the mismatch with the operator. ` +
         `A presentations card may not re-brand its certificate on a terminal move.`,
+    };
+  }
+  // U32 (R43): when the task's own run ledger says done, the ledger is the proof
+  // — the card closes without a certificate (recorded when present).
+  if (isTerminalMove && ledgerDoneForTask(input.taskId)) {
+    return {
+      applies: true,
+      ok: true,
+      persistCert: providedNorm && providedNorm !== storedNorm ? providedNorm : null,
+      proofGate: { applies: true, ok: true },
     };
   }
   // Rollback mode (registry disabled): the pure legacy contract governs verbatim.
@@ -336,6 +472,8 @@ export interface PresentationsRegistrationInput {
   storedCert: string | null | undefined;
   sopAuthoringForTaskId?: string | null;
   source?: string | null;
+  /** U32 (R43): lets the ledger-done proof apply when the caller has the task id. */
+  taskId?: string | null;
 }
 
 // Skill 53 (book-writer) cards live in the marketing department; their
@@ -359,6 +497,10 @@ export function requiresRegisteredCertificate(
   );
   if (!gate) return { applies: false, ok: true };
   if (input.sopAuthoringForTaskId) return { applies: false, ok: true };
+  // U32 (R43): the run ledger saying done is proof enough for presentations.
+  if (gate.dept === 'presentations' && input.taskId && ledgerDoneForTask(input.taskId)) {
+    return { applies: true, ok: true };
+  }
   const stored = typeof input.storedCert === 'string' ? input.storedCert.trim().toLowerCase() : '';
   if (stored.length > 0) return { applies: true, ok: true };
   return {
@@ -392,10 +534,14 @@ export function requiresRegisteredProof(
 ): { applies: boolean; ok: boolean; code?: 'process_certificate_required'; error?: string; remediation?: string } {
   const reg = requiresRegisteredCertificate(input);
   if (!reg.applies) return reg;
+  const deptCanon = canonicalDeptSlug(input.department || '') || (input.department ?? '');
+  // U32 (R43): the ledger saying done closes the card; no certificate/proof leg.
+  if (deptCanon === 'presentations' && input.taskId && ledgerDoneForTask(input.taskId)) {
+    return { applies: true, ok: true };
+  }
   if (!reg.ok) return reg;
   // Registered identifier present. Presentations tasks now also need the
   // verified, current proof leg.
-  const deptCanon = canonicalDeptSlug(input.department || '') || (input.department ?? '');
   if (deptCanon !== 'presentations') return reg;
   const proof = evaluatePresentationsCompletionProofLeg({
     department: input.department,
