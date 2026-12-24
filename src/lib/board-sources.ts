@@ -43,6 +43,8 @@
  *   funnel-campaign — K01's Ultimate Funnel campaign cards (main + stage
  *     cards), written by src/lib/funnel-board.ts and moved only by it.
  */
+export const AD_TO_TEXT_BOARD_SOURCE = 'ad-to-text-system';
+
 export const RECOGNIZED_BOARD_SOURCES: Set<string> = new Set([
   'funnel',
   'survey',
@@ -54,6 +56,7 @@ export const RECOGNIZED_BOARD_SOURCES: Set<string> = new Set([
   'presentation-interview-app',
   'podcast-engine',
   'funnel-campaign',
+  AD_TO_TEXT_BOARD_SOURCE,
 ]);
 
 /**
@@ -78,6 +81,7 @@ export const BOARD_SOURCE_LABELS: Record<string, string> = {
   'presentation-interview-app': 'the presentations interview app',
   'podcast-engine': 'the Podcast Engine',
   'funnel-campaign': 'the Ultimate Funnel campaign engine',
+  [AD_TO_TEXT_BOARD_SOURCE]: 'Ad to Text System',
 };
 
 /**
@@ -95,6 +99,7 @@ export const ENGINE_OWNED_SOURCES: readonly string[] = [
   'build_deck_phase',
   'podcast-engine',
   'funnel-campaign',
+  AD_TO_TEXT_BOARD_SOURCE,
 ];
 
 /** True when a card's stamped `source` is owned by an engine, not by the board. */

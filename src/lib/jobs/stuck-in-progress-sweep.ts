@@ -337,7 +337,8 @@ export async function runStuckInProgressSweep(): Promise<StuckSweepResult> {
        FROM tasks t
        LEFT JOIN agents a ON a.id = t.assigned_agent_id
       WHERE t.status = 'in_progress'
-        AND t.archived_at IS NULL`,
+        AND t.archived_at IS NULL
+        AND COALESCE(t.source, '') <> 'ad-to-text-system'`,
     [...LIVENESS_NOISE_EVENT_TYPES],
   );
 

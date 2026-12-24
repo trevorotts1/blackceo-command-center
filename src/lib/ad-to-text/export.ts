@@ -1,0 +1,360 @@
+import {jobAuthorized} from './jobs';
+import {artHash} from './art';
+import {designKeys,cleanLayout} from './custom';
+import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import { deflateRawSync } from 'node:zlib';
+import type { Answers, Campaign, DB, Profile, Run } from './store';
+import { PLAYBOOK_TEMPLATE } from './playbook-template';
+
+type ObjectRow = Record<string, unknown>;
+type Entry = readonly [string, string | Buffer];
+
+function object(raw: unknown): ObjectRow {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as ObjectRow : {};
+}
+
+function text(value: unknown, max = 12_000): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+
+function json(value: unknown): string {
+  return JSON.stringify(value, null, 2) + '\n';
+}
+
+function publicUrl(value: unknown): string {
+  try {
+    const url = new URL(text(value, 2048));
+    if (url.protocol !== 'https:' || url.username || url.password) return '';
+    url.hash = '';
+    url.search = '';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
+function transferableUrl(value:unknown,p:Profile,a:Answers){
+  return a.domain===p.domain && !!a.path && publicUrl(value)==='https://'+p.domain+a.path;
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, index) => {
+  let crc = index;
+  for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  return crc >>> 0;
+});
+
+function crc32(data: Buffer): number {
+  let crc = 0xffffffff;
+  for (const value of data) crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ value) & 255];
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** ZIP32, UTF-8 file names, deflate, and no external process or temp files. */
+function zip(entries: Entry[]): Buffer {
+  const local: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  let directorySize = 0;
+  for (const [filename, content] of entries) {
+    if (!/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(filename) ||
+        filename.split('/').some(part => part === '.' || part === '..')) throw new Error('Invalid export entry');
+    const name = Buffer.from(filename);
+    const data = typeof content === 'string' ? Buffer.from(content) : content;
+    const compressed = deflateRawSync(data);
+    const crc = crc32(data);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0x800, 6);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt16LE(33, 12);
+    header.writeUInt32LE(crc, 14);
+    header.writeUInt32LE(compressed.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(name.length, 26);
+    local.push(header, name, compressed);
+
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(20, 4);
+    header.copy(dir, 6, 4, 28);
+    dir.writeUInt32LE(offset, 42);
+    central.push(dir, name);
+    offset += header.length + name.length + compressed.length;
+    directorySize += dir.length + name.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directorySize, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, ...central, end]);
+}
+
+const DRAFT_FIELDS = [
+  ...designKeys,
+  'offer', 'audience', 'goal', 'line', 'draft', 'reply', 'voice', 'custom', 'objection', 'style', 'assetId',
+  'calendarId', 'bookingLink', 'timeZone', 'question', 'qualifyingAnswer', 'crmField', 'stage',
+  'owner', 'backupOwner', 'price', 'terms', 'nextStep', 'destination', 'paymentSource', 'successEvent',
+  'domain', 'path', 'founder', 'facts', 'quote', 'attribution', 'reentry',
+];
+
+const RESOURCE_KEYS = [
+  'funnelFolderId', 'mediaFolderId', 'workflowFolderId', 'funnelId', 'stepId', 'pageId', 'agentId', 'workflowId',
+  'funnelFolder', 'mediaFolder', 'workflowFolder', 'funnelName', 'stepName', 'workflowName', 'agentName',
+  'knowledgeVersion', 'pageTaskId',
+];
+
+const PENDING = 'Pending owner decision';
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => {
+  return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!;
+});
+
+function draftPage(answers: Answers, media?: string): string {
+  return `<section aria-label="Campaign page preview" style="max-width:420px;margin:auto;padding:24px;font:18px system-ui,sans-serif">
+  ${media ? `<img src="${media}" alt="" style="width:100%;height:auto">` : ''}
+  <h1>${escapeHtml(answers.customHeadline || answers.offer || 'Campaign offer pending')}</h1>
+  <p>${escapeHtml(answers.customSupporting || answers.facts || 'Approved offer details will appear here.')}</p>
+  <button disabled type="button" style="min-height:48px">Text Me Now</button>
+  <p>Preview only. SMS opens after this campaign is configured and verified.</p>
+</section>`;
+}
+
+function goalActions(a: Answers): string {
+  switch (a.goal) {
+    case 'book':
+      return `Book on calendar ${a.calendarId || PENDING} using ${a.bookingLink || PENDING}. Confirm the approved time zone ${a.timeZone || PENDING}. Count a provider-confirmed appointment once.`;
+    case 'qualify':
+      return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. Record the decision in ${a.crmField || PENDING}; move confirmed qualified contacts to ${a.stage || PENDING}.`;
+    case 'guide':
+      return `State the approved price ${a.price || PENDING}. Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record the approved next step as assistance. Only a confirmed payment is a sale.`;
+    case 'close':
+      return `State approved price ${a.price || PENDING} and terms ${a.terms || PENDING}. Use ${a.destination || PENDING}. Count a confirmed paid event ${a.successEvent || PENDING} from ${a.paymentSource || PENDING}; reconcile refunds separately.`;
+    default:
+      return 'Choose an outcome with the registered owner before building.';
+  }
+}
+
+export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): Promise<Buffer> {
+  if (c.company !== p.companyId || c.workspace !== p.workspaceId || c.location !== p.locationId ||
+      (r ? r.id!==c.runId||r.revision!==c.revision||r.status!==c.status||!jobAuthorized(p,c,r) : !!c.runId)) throw new Error('This campaign is unavailable.');
+
+  const job = r ? object(JSON.parse(r.job)) : {};
+  const revision = r?.revision ?? c.revision;
+  const sourceAnswers = r ? object(job.answers) : object(JSON.parse(c.answers));
+  const answers: Answers = {};
+  for (const key of DRAFT_FIELDS) {
+    const value = key === 'bookingLink' || key === 'destination' ? publicUrl(sourceAnswers[key]) : text(sourceAnswers[key]);
+    if (value) answers[key] = value;
+  }
+
+  cleanLayout(answers);
+  if(answers.style==='custom')delete answers.assetId;
+  if(answers.style!=='8'||sourceAnswers.quoteRights!=='confirmed'){delete answers.quote;delete answers.attribution;}
+  const approvals = object(job.approvals);
+  const approvalSummary = r ? {
+    plan: approvals.plan === true, approvedLayout: approvals.approvedLayout === true, suppliedArt: approvals.suppliedArt === true, nativeTranslation: approvals.nativeTranslation === true,
+    crmWrites: approvals.crmWrites === true, publish: approvals.publish === true,
+    paidGeneration: approvals.paidGeneration === true,
+    capCents: Number.isSafeInteger(job.capCents) ? job.capCents : 0,
+  } : null;
+  const raw = r ? object(JSON.parse(r.bindings)) : {};
+  const bindings: Record<string, string> = {};
+  for (const key of RESOURCE_KEYS) {
+    const value = text(raw[key], 150);
+    if (value && /^[\p{L}\p{N} _.:–—-]+$/u.test(value)) bindings[key] = value;
+  }
+  if(transferableUrl(raw.url,p,answers))bindings.url=publicUrl(raw.url);
+  const stages: Record<string, string> = {};
+  const stageProgress = r ? object(JSON.parse(r.stages)) : {};
+  for (const name of ['page', 'agent', 'workflow', 'tracking', 'creative', 'review', 'delivery']) {
+    const state = stageProgress[name];
+    stages[name] = typeof state === 'string' && ['waiting','running','blocked','review','done'].includes(state) ? state : 'waiting';
+  }
+  const published = !!r && c.live===r.id && raw.published === true && transferableUrl(raw.url,p,answers);
+  const verified = r?.status === 'Verified' && c.status === 'Verified' && stages.review === 'done' &&
+    stages.delivery === 'done' && published;
+  const pageUrl = publicUrl(raw.url);
+  const status = r?.status || c.status;
+  const prefix = text(job.prefix || c.prefix, 30);
+  const planDigest = /^[0-9a-f]{64}$/i.test(text(job.planDigest))
+    ? text(job.planDigest)
+    : null;
+  const transfer = planDigest ? db.prepare(`
+    SELECT id, expires FROM ats_transfer
+    WHERE campaign = ? AND revision = ? AND digest = ? AND state = 'open' AND expires > ?
+    ORDER BY expires DESC LIMIT 1
+  `).get(c.id, revision, planDigest, Date.now()) as { id: string; expires: number } | undefined : undefined;
+  const label = answers.offer || 'Campaign draft';
+  const goals = goalActions(answers);
+
+  const entries: Entry[] = [];
+  const asset = answers.assetId && ['3','6','7'].includes(answers.style) ? db.prepare('SELECT mime, data FROM ats_asset WHERE id=? AND campaign=?')
+    .get(answers.assetId, c.id) as { mime: string; data: Buffer } | undefined : undefined;
+  const extensions = new Map([['image/png','png'], ['image/jpeg','jpg'], ['image/webp','webp']]);
+  const extension = asset && extensions.get(asset.mime);
+  const imageName = extension ? 'campaign-image.' + extension : undefined;
+  if (asset && imageName) entries.push(['page/' + imageName, asset.data]);
+
+  // This fragment was generated by the scoped renderer and may contain its
+  // public visit registration. Raw provider payloads and server data stay out.
+  const fragment = typeof raw.fragment === 'string' && raw.fragment.length <= 2_000_000 ? raw.fragment : '';
+  const preview = draftPage(answers, imageName);
+  entries.push(
+    ['page/fragment.html', fragment || preview],
+    ['page/phone-preview.html', '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone preview</title>' + preview],
+    ['page/README.md', fragment
+      ? 'fragment.html contains the saved installation fragment. The phone preview is a non-interactive reference. Only distribute verified campaign links.\n'
+      : 'The exact renderer output is pending. This package contains a non-interactive reference with the saved offer and media. Render the approved layout before installing it.\n'],
+  );
+
+  if(approvals.suppliedArt===true){
+    for(const variant of ['A','B','C','D']){
+      const media=db.prepare('SELECT a.data,m.hash FROM ats_asset a JOIN ats_art m ON m.asset=a.id AND m.campaign=a.campaign WHERE a.id=? AND a.campaign=? AND m.variant=?')
+        .get(sourceAnswers['art'+variant],c.id,variant) as {data:Buffer;hash:string}|undefined;
+      if(!media||artHash(media.data)!==media.hash)throw new Error('Approved ad missing');
+      entries.push(['creative/'+variant+'.webp',media.data]);
+    }
+  }
+  const recorded = r ? JSON.parse(r.kit) as unknown : [];
+  const kit = Array.isArray(recorded) ? recorded.map(object) : [];
+  const creativeEntries = ['A','B','C','D'].map((variant, index) => {
+    const item = kit.find(row => row.variant === variant);
+    const dimensions = index < 2 ? '1080×1920' : '1080×1080';
+    const recordedUrl = text(item?.url, 2048);
+    let link: string | null = null;
+    if (verified && pageUrl && publicUrl(recordedUrl) === pageUrl) {
+      const url = new URL(recordedUrl);
+      if (url.searchParams.getAll('creative').length === 1 && url.searchParams.get('creative') === variant) {
+        const clean = new URL(pageUrl);
+        clean.searchParams.set('creative', variant);
+        const deployedRevision = url.searchParams.get('revision');
+        if (url.searchParams.getAll('revision').length===1 && deployedRevision === String(job.revision ?? revision)) {
+          clean.searchParams.set('revision', deployedRevision);
+          link = clean.toString();
+        }
+      }
+    }
+    const itemHeadline = text(item?.headline);
+    const itemBody = text(item?.body);
+    return {
+      variant, dimensions, approvedFile: approvals.suppliedArt===true ? variant+'.webp' : null, headline: itemHeadline || null, body: itemBody || null,
+      visualBrief: text(item?.visualBrief || item?.prompt) ||
+        `Show the approved offer for ${answers.audience || 'the chosen audience'} in a ${dimensions} layout. Use distinct framing for variant ${variant} and an approved asset. Invite readers to text about the offer. Use no unapproved claims.`,
+      assetUrl: publicUrl(item?.assetUrl || item?.imageUrl) || null,
+      receiptId: /^[a-zA-Z0-9_-]{1,150}$/.test(text(item?.receiptId)) ? text(item?.receiptId) : null,
+      label: itemHeadline && itemBody ? 'Copy recorded' : 'Draft brief. Copy and asset pending owner review.',
+      link: itemHeadline && itemBody ? link : null,
+    };
+  });
+
+  const firstTurn = 'Read the first incoming text, answer the question using approved facts, and ask naturally for a first name only if missing. If the lead declines or opts out, stop the campaign follow-up. If a person takes the conversation, keep the bot inactive until that person intentionally releases ownership.';
+  const eligibility = 'Use the exact inbound line and SMS channel. Claim one complete registered campaign code for the active deployment. Honor suppression, time limits, previous claims, re-entry choice and human ownership. Holds and ambiguous codes require review without proceeding to activation.';
+  const tracking = 'Record variant and contact only from an accepted inbound message. Deduplicate provider message and outcome IDs. Reconcile missed deliveries within the location. Log repeat and ambiguous claims separately. Never send a reply from the reporting worker.';
+  const recovery = [
+    'Resume in the approved account from the last durable intent and receipt.',
+    'If a page save was uncertain, reopen the folder and exact child and compare its saved revision before writing.',
+    'If workflow publication was uncertain, read its status and definition before another write.',
+    'Check actual first-reply, booking, or payment records before retrying an uncertain outcome.',
+    'Recover a saved provider job and its budget receipt before making another paid request.',
+    'Reproject a missing board event from the durable outbox without repeating campaign work.',
+    'Pause the affected route if no safe path remains. Preserve unrelated service and record the remaining operation.',
+  ];
+
+  const examples = [
+    `Price: ${answers.price || 'Share only a price in the approved facts. Otherwise offer to connect the lead with the owner.'}`,
+    `Hesitation: ${answers.objection || 'Acknowledge the concern and offer a low-pressure next step.'}`,
+    'Refusal: Understood. I will stop here.',
+    'Human request: I can ask the team to take over this conversation.',
+  ];
+  const agent = [
+    '# Conversation AI', '',
+    `Configuration state: ${approvalSummary?.nativeTranslation ? 'Owner authorized native translation' : 'Draft pending owner approval'}`,
+    `Knowledge version: ${bindings.knowledgeVersion || 'Pending approved knowledge version'}`, '',
+    'Use only the approved company and offer facts supplied in brief.json. Keep one native responder on the opted-in conversation and leave unrelated contacts alone.',
+    `Voice: ${answers.voice || PENDING} ${answers.custom || ''}`,
+    `First reply: ${answers.reply || PENDING}`,
+    firstTurn, goals, '', ...(text(raw.approvedPrompt,30000)?['## Saved native instructions',text(raw.approvedPrompt,30000),'']:[]),
+    '## Examples', '', ...examples.map(example => '- ' + example),
+    '', `Handoff owner: ${answers.owner || PENDING}. Backup: ${answers.backupOwner || PENDING}.`,
+  ].join('\n');
+
+  const folders = {
+    funnel: bindings.funnelFolder || 'Pending creation in the approved campaign folder',
+    media: bindings.mediaFolder || 'Pending creation in the approved media folder',
+    workflow: bindings.workflowFolder || 'Pending creation in the approved workflow folder',
+  };
+  const testPlan = 'Use isolated owner-authorized test contacts, both handset platforms, separate tagged variants, guest route, real inbound SMS, first reply, ordinary follow-up, suppression, human handoff, and the applicable goal evidence.';
+  const unresolved = [
+    ...(r ? [] : ['No frozen plan or installation receipt']),
+    ...(fragment ? [] : ['Exact installation fragment pending']),
+    ...(verified ? [] : ['Verified delivery and ad-link distribution pending']),
+    ...(r?.issue ? ['An operation requires attention in the private campaign record'] : []),
+  ];
+  const returnBindings = {...bindings};
+  if(!verified && !transfer)delete returnBindings.url;
+  const returnRecord = {
+    schema: 'ad-to-text.return.v1', mode: transfer ? 'transfer' : 'instructions-only',
+    transferId: transfer?.id ?? null, importId: randomUUID(),
+    companyId: c.company, workspaceId:c.workspace, locationId: c.location, campaignId: c.id, runId:r?.id??null, revision, planDigest,
+    resourceBindings: returnBindings, operations: [], evidenceRefs: [], publication: published ? 'published' : 'draft',
+    firstReply: verified ? 'verified' : 'unconfirmed', outcomes: [], unresolved,
+  };
+  const values: Record<string, string> = {
+    campaignName: label, business: p.companyName, locationId: c.location,
+    campaignIdentity: `${c.id}, revision ${revision}, deployment ${r?.id || 'pending creation'}`,
+    number: answers.line || PENDING, provider: 'Convert and Flow Go High Level',
+    domainPath: (answers.domain || p.domain) + (answers.path || ''),
+    goal: answers.goal || PENDING, successRule: goals,
+    approvalSummary: approvalSummary ? json(approvalSummary).trim() : 'Draft pending owner approval',
+    publishIntent: approvalSummary?.publish ? 'Publication recorded in frozen plan. Obtain separate current installation authority.' : 'Keep the campaign in draft',
+    existingBindings: Object.keys(bindings).length ? 'See automation/bindings.json for saved resources.' : 'Pending creation',
+    workspaceRule: 'Keep work in the destination workspace approved by the registered owner.',
+    testPlan, owner: answers.owner || PENDING,
+    handoff: `Backup ${answers.backupOwner || PENDING}. Pause the AI for a human handoff until explicitly released.`,
+    ownershipTransfer: transfer
+      ? `Transfer ${transfer.id} expires at ${new Date(transfer.expires).toISOString()}. Confirm its scope with the registered owner and return this exact transfer ID.`
+      : 'Instructions only. The original worker remains responsible unless the registered owner authorizes a transfer separately.',
+    offerFactsAndLimits: answers.facts || 'The approved facts are pending. Do not invent claims, pricing or proof.',
+    mediaFolder: folders.media, workflowFolder: folders.workflow,
+    agentName: bindings.agentName || 'Pending creation', workflowName: bindings.workflowName || 'Pending creation',
+    prefixWithSeparator: prefix + '-', eligibilityAndTrackingRules: eligibility, firstTurnProcedure: firstTurn,
+    reentry: answers.reentry === 'pilot-every-message' ? 'Private pilot: restart for each new eligible matching message from an allowed test contact, retaining same-campaign ownership.' : answers.reentry === 'repeat' ? 'Allow a new entry after a fresh eligible registered code and released ownership.' : 'Allow one entry per contact for this campaign.',
+    funnelFolder: folders.funnel, funnelName: bindings.funnelName || 'Pending creation with ZHC in the name',
+    stepName: bindings.stepName || 'Pending creation with ZHC in the name', template: 'layout ' + (answers.style || PENDING),
+    customerDraft: answers.draft || PENDING, prefix,
+    exampleCodes: `${prefix}-A-6QX9T4K2MP and ${prefix}-D-7M4J9W6Q2L (examples only)`,
+    attributionProcedure: tracking, goalSpecificActions: goals,
+    creativeManifest: 'See creative/manifest.json for variants A–D, final copy where available and distribution status.',
+    aiPromptAndExamples: agent,
+    returnReceiptFormat: 'the provided return.json envelope',
+  };
+  const playbook = PLAYBOOK_TEMPLATE.replace(/\{\{(\w+)\}\}/g, (_, field: string) => {
+    if (!Object.hasOwn(values, field)) throw new Error('An export template field is unresolved');
+    return values[field];
+  });
+  entries.push(
+    ['Other-AI-Playbook.md', playbook + '\n## Recover interrupted work\n\n' + recovery.map(line => '- ' + line).join('\n') + '\n'],
+    ['brief.json', json({
+      schema: 'ad-to-text.v1', company: p.companyName, companyId: c.company, workspaceId:c.workspace, locationId: c.location,
+      campaignId: c.id, revision, deployment: r?.id ?? null, status, planDigest, answers, approvals: approvalSummary,
+    })],
+    ['agent/conversation.md', agent],
+    ['automation/bindings.json', json({ status, resourceBindings: returnBindings, folders, publish: published, url: verified ? pageUrl || null : null })],
+    ['automation/workflow.md', [
+      '# SMS workflow', '', 'Use Customer Replied with inbound SMS and a message body containing ' + prefix + '-.',
+      `Receiving line: ${answers.line || PENDING}.`, eligibility,
+      'Require the page to register the visit against the active campaign and variant before presenting a code.',
+      'Require the trusted signed inbound workflow guard to return claimed before assigning the approved Conversation AI bot and setting it Active.',
+      firstTurn, values.reentry, tracking, goals,
+      'If the provider cannot enforce this order, leave the workflow inactive and record the missing guard.',
+    ].join('\n')],
+    ['creative/manifest.json', json(creativeEntries)],
+    ['evidence/installation.json', json({ status, published, verified, stages, unresolved, recovery })],
+    ['return.json', json(returnRecord)],
+  );
+  return zip(entries);
+}
