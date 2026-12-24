@@ -40,7 +40,7 @@ import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import type { TenantContext } from '@/lib/auth/tenant-context';
 import { resolveOwnerChatId, resolveWorkspaceBase } from '@/lib/notify';
 import { PLAN_HASH_RE, OWNER_REQUEST_REF_PREFIX } from '@/lib/launch-approvals';
-import { approvalExpiry, capAmountText, shortCodeOf, toRequest, type Row, type RequestResult } from '@/lib/approval-requests';
+import { approvalExpiry, capAmountText, refuseMirroredRow, shortCodeOf, toRequest, type Row, type RequestResult } from '@/lib/approval-requests';
 import { readTelegramInbound, readWebchatInbound, type InboundMessage } from '@/lib/gateway-inbound';
 import { announceHandledElsewhere } from '@/lib/jobs/trust-engine';
 
@@ -260,6 +260,8 @@ export function decideApprovalFromChat(ctx: TenantContext, requestId: string, in
 
   const row0 = queryOne<Row>('SELECT * FROM approval_requests WHERE request_id = ? AND tenant_id = ?', [requestId, ctx.tenantId]);
   if (!row0) return refuse(404, 'request_not_found', 'No such approval request.');
+  const mirrored = refuseMirroredRow(row0);
+  if (mirrored) return mirrored;
 
   const money = row0.kind === 'paid_asset_budget';
   const gatewayVerified = (GATEWAY_CHANNELS as readonly string[]).includes(parsed.channel);
