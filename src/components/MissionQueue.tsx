@@ -17,6 +17,8 @@ import { PersonaSlotChips, PersonaScopeChips, CommsAudienceChip, humanize } from
 import { AnthologyCardFace } from './anthology/AnthologyCardFace';
 import { isAnthologyTask } from './anthology/anthology-card';
 import { FunnelCardLink } from './kanban/FunnelCardLink';
+import { DramaRunCard } from './kanban/DramaRunCard';
+import { RUN_COLUMNS, runColumnOf } from './kanban/run-columns';
 import { BoardToastStack, type BoardToastMessage } from './kanban/BoardToast';
 import { BlockTaskModal, type BlockTaskDetails } from './kanban/BlockTaskModal';
 import { MoveTaskMenu } from './kanban/MoveTaskMenu';
@@ -126,7 +128,7 @@ const COLUMN_EMPTY_TEXT: Record<string, string> = {
   done: 'Finished tasks will appear here.',
 };
 
-const BOARD_PRESETS: Record<BoardKind, ColumnDef[]> = {
+const BOARD_PRESETS: Record<BoardKind | 'run', ColumnDef[]> = {
   task: [
     { id: 'backlog',     label: BACKLOG_COLUMN_LABEL, gradient: 'column-pill-backlog',  tooltip: COLUMN_TOOLTIPS.backlog },
     { id: 'todo',        label: TODO_COLUMN_LABEL,    gradient: 'column-pill-backlog',  tooltip: COLUMN_TOOLTIPS.todo },
@@ -149,6 +151,10 @@ const BOARD_PRESETS: Record<BoardKind, ColumnDef[]> = {
     { id: 'REGRESSION WATCH', label: 'Regression Watch', gradient: 'column-pill-review' },
     { id: 'CLOSED',           label: 'Closed',           gradient: 'column-pill-done' },
   ],
+  // U23 — the task board's "Drama videos" view: one card per run, in the column it has reached.
+  run: RUN_COLUMNS.map(({ slug, title }) => ({
+    id: slug, label: title, gradient: slug === 'delivered' ? 'column-pill-done' : 'column-pill-progress',
+  })),
 };
 
 /**
@@ -363,10 +369,15 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
   const [bulkAssignAgentId, setBulkAssignAgentId] = useState('');
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
 
+  // U23 — "Drama videos" shows the same run cards in their own seven columns.
+  const [runViewOn, setRunViewOn] = useState(false);
+  const hasRuns = boardKind === 'task' && tasks.some(runColumnOf);
+  const runView = runViewOn && hasRuns;
+
   // Select the active column set from BOARD_PRESETS; default is 'task' (7
   // columns, unchanged). Computed early (used by the scroll-tracking effects
   // below, not just the render loop).
-  const COLUMNS = BOARD_PRESETS[boardKind];
+  const COLUMNS = BOARD_PRESETS[runView ? 'run' : boardKind];
   // PBB-073 / T-35 — the stale/unknown lane is a read-only attention lane, so
   // it is never a MOVE target (the server has no such status).
   const MOVE_COLUMNS = COLUMNS.filter((c) => c.id !== STALE_COLUMN_ID);
@@ -394,7 +405,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
     // Reset to the first column when the board preset changes (task <-> bug)
     // so the picker never highlights a column id that no longer exists.
     setActiveColumnIndex(0);
-  }, [boardKind]);
+  }, [boardKind, runView]);
 
   const pushToast = useCallback((toast: Omit<BoardToastMessage, 'id'>) => {
     setToasts((prev) => [...prev, { id: crypto.randomUUID(), ...toast }]);
@@ -629,7 +640,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
     const filteredByDept = sourceTasks.filter(matchesScope);
     // Six-column mapping (backlog / todo / review are synthetic UI columns
     // that aggregate several underlying statuses) — see taskToColumnId.
-    const byColumn = filteredByDept.filter((task) => taskToColumnId(task) === statusId);
+    const byColumn = filteredByDept.filter((task) => (runView ? runColumnOf(task) : taskToColumnId(task)) === statusId);
 
     // MR-26 — when search is server-side, the title/description filter has
     // already been applied by the API. Only apply client-side substring match
@@ -1159,7 +1170,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
     const counts: Record<string, number> = {};
     for (const c of COLUMNS) counts[c.id] = getTasksByStatus(c.id).length;
     return counts;
-  }, [tasks, searchResults, searchQuery, activeFilter, effectiveDepartment, workspaceId, dueWindowDays]);
+  }, [tasks, searchResults, searchQuery, activeFilter, effectiveDepartment, workspaceId, dueWindowDays, runView]);
 
   const boardIsEmpty =
     boardKind === 'task' &&
@@ -1256,6 +1267,19 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
               )}
             </button>
           ))}
+          {hasRuns && (
+            <button
+              type="button"
+              aria-pressed={runView}
+              data-testid="drama-videos-view"
+              onClick={() => { clearTaskSelection(); setRunViewOn(!runView); }}
+              className={`px-3 lg:px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+                runView ? 'text-gray-900 bg-gray-100 font-semibold' : 'text-gray-500 hover:bg-gray-50'
+              }`}
+            >
+              Drama videos
+            </button>
+          )}
           {/* Due-date window dropdown — visible only when "Tasks Due" filter is active.
               Lets the user pick a horizon (1d / 3d / 7d / 14d / 30d) without leaving the board. */}
           {activeFilter === 'due' && (
@@ -1689,8 +1713,8 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                     {/* Column Header */}
                     <div className="flex items-center justify-between shrink-0">
                       <div className="flex items-center gap-2">
-                        {/* MR-45: select-all-in-column checkbox */}
-                        <button
+                        {/* MR-45: select-all-in-column checkbox (a run's card is moved by its engine only) */}
+                        {!runView && <button
                           type="button"
                           onClick={() => {
                             const colTaskIds = columnTasks.map((t) => t.id);
@@ -1716,7 +1740,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                           ) : (
                             <Square className="w-4 h-4" />
                           )}
-                        </button>
+                        </button>}
                         <div
                           className={`flex items-center gap-2 px-3 lg:px-4 py-2 lg:py-2.5 rounded-full text-white shadow-md cursor-help ${atCapacity ? 'kanban-column-pill-at-capacity' : column.gradient}`}
                           title={atCapacity ? `${column.tooltip ?? ''} (holds up to ${column.maxWip} at a time)` : column.tooltip ?? undefined}
@@ -1736,7 +1760,7 @@ export function MissionQueue({ workspaceId, departmentFilter, boardKind = 'task'
                           start: Blocked needs human-only fields, the attention
                           lane is read-only, and Review / Done need evidence
                           that a brand-new task does not have. */}
-                      {column.id !== 'blocked' && column.id !== STALE_COLUMN_ID && column.id !== 'review' && column.id !== 'done' && (
+                      {!runView && column.id !== 'blocked' && column.id !== STALE_COLUMN_ID && column.id !== 'review' && column.id !== 'done' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -2003,6 +2027,9 @@ export function TaskCard({ task, onDragStart, onClick, onAnswer, isDragging, isC
       </article>
     );
   }
+
+  // U23 — a Drama Studio run's one card has a face of its own; the engine moves it.
+  if (runColumnOf(task)) return <DramaRunCard task={task} onOpen={onClick} />;
 
   // UI-06 — parent department label shown next to the specialty chip.
   const departmentLabel = departmentLabelOf(task.department);
