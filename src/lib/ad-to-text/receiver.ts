@@ -19,6 +19,21 @@ export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
    !routes.has(r.campaignId)&&Number.isSafeInteger(r.expires)&&r.expires>now,denied,409);
   routes.set(r.campaignId,[r.revision,r.number,r.prefix,r.expires]);
  }
+ if(b.inboundIssues!==undefined){
+  requireThat(Array.isArray(b.inboundIssues)&&b.inboundIssues.length<=2000,denied,409);
+  const seen=new Set<string>();
+  for(const issue of b.inboundIssues){
+   const route=issue&&routes.get(issue.campaignId) as unknown[]|undefined;
+   requireThat(route&&Object.keys(issue).sort().join(',')==='campaignId,observed,reason,revision'&&
+    issue.reason==='delivery_readback_missing'&&issue.revision===route[0]&&
+    Number.isSafeInteger(issue.observed)&&issue.observed>0&&issue.observed<=b.observed&&
+    !seen.has(issue.campaignId),denied,409);
+   seen.add(issue.campaignId);
+  }
+  db.prepare('DELETE FROM ats_inbound_issue WHERE subject=?').run(key);
+  for(const issue of b.inboundIssues)db.prepare('INSERT INTO ats_inbound_issue VALUES(?,?,?,?,?)')
+   .run(key,issue.campaignId,issue.revision,issue.reason,issue.observed);
+ }
  db.prepare('INSERT OR REPLACE INTO ats_routes(subject,observed,data) VALUES(?,?,?)')
   .run(key,b.observed,JSON.stringify([...routes]));
  return {acknowledged:true};
@@ -30,4 +45,10 @@ export function requireRoute(db:DB,p:Profile,job:Record<string,unknown>){
  const match=row&&new Map<string,unknown[]>(JSON.parse(row.data)).get(String(job.campaignId));
  requireThat(match&&match[0]===job.revision&&match[1]===job.number&&match[2]===job.prefix&&
   typeof match[3]==='number'&&match[3]>now,'Waiting for a current private receiver and matching SMS route.',409);
+}
+
+export function inboundIssue(db:DB,p:Profile,campaign:string,revision:number){
+ const row=db.prepare('SELECT reason,observed FROM ats_inbound_issue WHERE subject=? AND campaign=? AND revision=?')
+  .get(subject(p),campaign,revision) as {reason:string;observed:number}|undefined;
+ return row?.reason==='delivery_readback_missing'?{reason:row.reason,observed:row.observed}:undefined;
 }

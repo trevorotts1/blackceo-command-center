@@ -19,6 +19,13 @@ function shownAnswers(session: Session): Answers {
   };
 }
 
+function localChanges(session: Session, saved: Draft, current: Answers): Answers {
+  // Defaults visible in this draft are not user edits and must not overwrite
+  // newer values from another device during conflict recovery.
+  const baseline = shownAnswers({ ...session, draft: saved });
+  return Object.fromEntries(Object.entries(current).filter(([key, value]) => value !== baseline[key]));
+}
+
 export function Workspace({ initial }: { initial: Session }) {
   const [session, setSession] = useState(initial);
   function install(next: Session) {
@@ -108,7 +115,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   }, [step, key]);
 
   useEffect(() => {
-    if (busy || (!session.transfer && (draftMode || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
+    if (busy || (!session.transfer && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
     let alive = true;
     let polling = false;
     const interval = window.setInterval(async () => {
@@ -117,6 +124,13 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       try {
         const next = await getSession(id);
         if (alive) {
+          if (draftMode) {
+            setSession(value => value.draft.id !== next.draft.id ? value :
+              value.draft.revision === next.draft.revision && draftRef.current.revision === next.draft.revision &&
+              value.draft.status.toLowerCase() === 'draft' && next.draft.status.toLowerCase() === 'draft'
+              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue } : { ...value, inboundIssue: undefined });
+            return;
+          }
           if (!draftMode) {
             draftRef.current = next.draft;
             answerRef.current = shownAnswers(next);
@@ -135,9 +149,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       } catch (reason) {
         if (alive) setError(message(reason));
       } finally { polling = false; }
-    }, ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
+    }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
-  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state]);
+  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision]);
 
   const save = useCallback((targetStep: number, options?: { force?: boolean; prune?: boolean }) => {
     const payloadAnswers = options?.prune ? activeAnswers(answerRef.current) : answerRef.current;
@@ -280,7 +294,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
 
   async function reconcile() {
     await editAction(async () => {
-      const localChanged = Object.fromEntries(Object.entries(answerRef.current).filter(([key, value]) => value !== draftRef.current.answers[key]));
+      const localChanged = localChanges(session, draftRef.current, answerRef.current);
       const next = await getSession(id);
       if (next.draft.status.toLowerCase() !== 'draft') {
         setError('This campaign is no longer editable. Keep this tab open to reference your unsaved answers.');
@@ -323,6 +337,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   }
 
   async function uploadArt(file: File, variant: ArtVariant) {
+    let uploaded = false;
     await editAction(async () => {
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
         setError('Choose a PNG, JPEG or WebP image up to 10 MiB.');
@@ -335,7 +350,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       if (!matches) { setError('Ad ' + variant + ' needs an image exactly 1080 × ' + artHeight(variant) + ' pixels.'); return; }
       const asset = await uploadAsset(file, id, csrf, variant);
       update({ ['art' + variant]: asset.assetId });
+      uploaded = true;
     });
+    return uploaded;
   }
 
   async function build() {
@@ -436,7 +453,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         {session.lines.includes(answers.line) && <p className={s.line}>Receiving number <bdi>{answers.line}</bdi></p>}
       </div>
       <div className={s.actions}>
-        <Pair installationId={session.installationId} csrf={csrf} id={id}
+        <Pair key={JSON.stringify([session.installationId, id])} installationId={session.installationId} csrf={csrf} id={id}
           safe={!busy && !dirty && !saving && !conflict && !Object.values(approval).some(Boolean)} />
         <label className={s.picker}><span className={s.sr}>Campaign</span><select disabled={busy} value={id} onChange={event => void chooseCampaign(event.target.value)}>
           {!session.campaigns.some(campaign => campaign.id === id) && <option value={id}>{answers.offer || 'Current draft'}</option>}
@@ -447,6 +464,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     </header>
     {notice && <p className={s.note} role="status">{notice}</p>}
     {error && !draftMode && <div className={s.error} role="alert">{error}</div>}
+    {draftMode && session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go HighLevel before replying.</p>}
     {draftMode ? <>
       <div className={s.row}>
         <p className={s.muted} aria-live="polite">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Draft saved'}</p>

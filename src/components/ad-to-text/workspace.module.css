@@ -277,3 +277,40 @@
 .captions { min-width: 0; max-width: 100%; overflow-wrap: anywhere; box-sizing: border-box; min-height: 3.4em; padding: .6em .8em; background: #101820; color: #fff; text-align: center; white-space: pre-wrap; font-size: 1rem; line-height: 1.35; border-radius: 0 0 12px 12px; }
 .captions[hidden] { display: none; }
 .shell .captionToggle { margin-top: 8px; }
+
+/* Narrow mobile interview safeguards: long words and user text wrap instead of widening the page. */
+.shell h1, .shell h2, .shell h3, .dialog h2,
+.interview, .dialog, .header, .footer, .guide, .compactGuide, .dashboard, .panel,
+.company, .muted, .step, .help, .example, .field, .choice, .check, .summary, .briefs,
+.artSlot, .designCard, .transcript, .guideFallback, .preserve, .shell a { overflow-wrap: anywhere; }
+
+/* Flex and grid children may shrink to their column rather than forcing it wider. */
+.header > *, .row > *, .controls > *, .footer > *, .actions > *,
+.fields > *, .choices > *, .approvals > *, .split > *, .summary > *, .choice, .check,
+.gallery > *, .customEditor > *, .briefs > li, .stageList > li, .tableScroll { min-width: 0; }
+.tableScroll { max-width: 100%; }
+
+/* Long button labels wrap and stay inside their container. */
+.shell button, .button { min-width: 0; max-width: 100%; flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
+
+/* .dialog is outside the '.dialog *' border-box rule. Keep the original 480px content width
+   (526px with 22px padding + 2px border) on desktop, include padding/border in the
+   viewport-capped width on narrow screens, and let tall dialog content scroll. */
+.dialog { box-sizing: border-box; width: min(526px, calc(100vw - 28px)); max-width: calc(100vw - 28px); overflow: auto; }
+
+/* .guideCanvas clips the full-width video's outline; draw the focus ring inside the frame. */
+.guideCanvas video:focus-visible { outline-offset: -4px; }
+
+/* 320px-class viewports: reclaim gutters and keep the 11 step buttons usable. */
+@media (max-width: 380px) {
+  .shell { padding-inline: 10px; }
+  .interview, .panel { padding: 14px 12px; }
+  .customEditor { padding: 12px; }
+  .approvals { padding: 12px; }
+  .artSlot { padding: 9px; }
+  .dialog { padding: 16px; }
+  .progress { gap: 2px; }
+  .progress button:focus-visible { outline-offset: 0; }
+  .gallery { gap: 10px; }
+  .shell .designCard { padding: 4px; }
+}

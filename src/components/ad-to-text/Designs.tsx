@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { API, type Answers } from './api';
+import { API, message, type Answers } from './api';
 import { customDesign, customLimits, customOptions } from './interview';
 import s from './workspace.module.css';
 
@@ -162,14 +162,67 @@ function Phone({ design, company, answers, onText }: { design: string; company: 
   </div>;
 }
 
+type UploadTarget = 'photo' | 'design';
+const uploadTypes = ['image/png', 'image/jpeg', 'image/webp'];
+const uploadLimit = 10 * 1024 * 1024;
+
+function uploadProblem(file: File) {
+  if (file.size === 0) return 'That file is empty (0 bytes). Choose a non-empty PNG, JPEG or WebP image.';
+  if (!uploadTypes.includes(file.type)) return 'Unsupported file type. Choose a PNG, JPEG or WebP image.';
+  if (file.size > uploadLimit) return 'That image is larger than the 10 MiB limit. Choose a smaller PNG, JPEG or WebP image.';
+  return undefined;
+}
+
 export function DesignGallery({ company, answers, update, upload, busy }: {
   company: string; answers: Answers; update: (patch: Answers) => void; upload: (file: File) => Promise<boolean>; busy: boolean;
 }) {
   const [preview, setPreview] = useState<string>();
   const [showText, setShowText] = useState(false);
   const [rights, setRights] = useState(false);
-  const [reading, setReading] = useState(false);
+  const [uploading, setUploading] = useState<{ target: UploadTarget; stage: 'reading' | 'uploading' } | null>(null);
+  const [uploadError, setUploadError] = useState<{ target: UploadTarget; text: string } | null>(null);
+  const uploadAttempt = useRef(0);
+  const uploadInFlight = useRef(false);
   const selected = answers.style;
+
+  const uploadFile = async (target: UploadTarget, file: File) => {
+    if (uploadInFlight.current) return;
+    const attempt = ++uploadAttempt.current;
+    setUploadError(null);
+    setUploading(null);
+    const problem = uploadProblem(file);
+    if (problem) { setUploadError({ target, text: problem }); return; }
+    uploadInFlight.current = true;
+    setUploading({ target, stage: target === 'design' ? 'reading' : 'uploading' });
+    try {
+      if (target === 'design') {
+        const guessed = await inferDesign(file);
+        if (uploadAttempt.current !== attempt) return;
+        setUploading({ target, stage: 'uploading' });
+        if (!(await upload(file))) {
+          if (uploadAttempt.current === attempt) setUploadError({ target, text: 'We couldn’t upload that design. Check the file and try again.' });
+          return;
+        }
+        if (uploadAttempt.current !== attempt) return;
+        update({ style: 'custom', ...guessed });
+        setPreview(undefined);
+        return;
+      }
+      if (!(await upload(file))) {
+        if (uploadAttempt.current === attempt) setUploadError({ target, text: 'We couldn’t upload that photo. Check the file and try again.' });
+        return;
+      }
+      if (uploadAttempt.current !== attempt) return;
+      setShowText(false);
+      setPreview(selected);
+    } catch (error) {
+      if (uploadAttempt.current === attempt) setUploadError({ target, text: message(error) || 'We couldn’t upload that image. Check the file and try again.' });
+    } finally {
+      uploadInFlight.current = false;
+      if (uploadAttempt.current === attempt) setUploading(null);
+    }
+  };
+
   return <>
     <div className={s.gallery}>
       {designs.map(([name], index) => {
@@ -182,29 +235,32 @@ export function DesignGallery({ company, answers, update, upload, busy }: {
     </div>
     <div className={s.note}>
       <label className={s.check}><input type="checkbox" checked={rights} onChange={e => setRights(e.target.checked)} /> I have permission to use the image or design I upload.</label>
-      {['3', '6', '7'].includes(selected) && <label className={s.field}>Upload an approved photo for this page
-        <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy || reading} onChange={async event => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = '';
-          if (file && await upload(file)) { setShowText(false); setPreview(selected); }
-        }} />
-      </label>}
+      {['3', '6', '7'].includes(selected) && <>
+        <label className={s.field}>Upload an approved photo for this page
+          <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy || uploading !== null}
+            aria-busy={uploading?.target === 'photo'} aria-invalid={uploadError?.target === 'photo'}
+            aria-describedby={uploadError?.target === 'photo' ? 'design-photo-upload-error' : undefined}
+            onChange={async event => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) await uploadFile('photo', file);
+            }} />
+        </label>
+        {uploading?.target === 'photo' && <p role="status" aria-live="polite">Uploading your photo…</p>}
+        {uploadError?.target === 'photo' && <p id="design-photo-upload-error" role="alert" className={s.error}>{uploadError.text}</p>}
+      </>}
       <label className={s.field}>Upload my design
-        <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy || reading} onChange={async event => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = '';
-          if (!file || reading) return;
-          setReading(true);
-          try {
-            const supported = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) && file.size <= 10 * 1024 * 1024;
-            const guessed = supported ? await inferDesign(file) : {};
-            if (await upload(file)) {
-              update({ style: 'custom', ...guessed });
-              setPreview(undefined);
-            }
-          } finally { setReading(false); }
-        }} />
+        <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!rights || busy || uploading !== null}
+          aria-busy={uploading?.target === 'design'} aria-invalid={uploadError?.target === 'design'}
+          aria-describedby={uploadError?.target === 'design' ? 'design-upload-error' : undefined}
+          onChange={async event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) await uploadFile('design', file);
+          }} />
       </label>
+      {uploading?.target === 'design' && <p role="status" aria-live="polite">{uploading?.stage === 'reading' ? 'Reading your design…' : 'Uploading your design…'}</p>}
+      {uploadError?.target === 'design' && <p id="design-upload-error" role="alert" className={s.error}>{uploadError.text}</p>}
       <small>PNG, JPEG or WebP up to 10 MiB. Options 3 and 6 require a photo approved for publication. Your mockup stays private. Edit the suggested layout and publish only the approved page copy.</small>
       {selected === 'custom' && answers.assetId && <button type="button" onClick={() => { setShowText(false); setPreview('custom'); }}>Preview custom page</button>}
     </div>
