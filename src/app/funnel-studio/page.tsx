@@ -1,6 +1,9 @@
 import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
 import FunnelStudioFramePage from '@/components/funnel-studio-frame/FunnelStudioFramePage';
-import { FUNNEL_MENU_LABEL } from '@/lib/funnel-surfaces';
+import { safeCampaignId } from '@/components/funnel-studio-frame/protocol';
+import { loadFunnelStudioPairing } from '@/lib/funnel-studio-pair';
+import { FUNNEL_MENU_LABEL, FUNNEL_RUNS_PATH } from '@/lib/funnel-surfaces';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +14,12 @@ export const metadata: Metadata = {
   referrer: 'strict-origin-when-cross-origin',
 };
 
-export default function FunnelStudioPage() {
+/** A box that is not connected to the app has only phase one's campaign view, so every link lands there. */
+export default async function FunnelStudioPage({ searchParams }: { searchParams: Promise<{ campaign?: string | string[] }> }) {
+  if (!loadFunnelStudioPairing()) {
+    const { campaign } = await searchParams;
+    const runId = safeCampaignId(typeof campaign === 'string' ? campaign : null);
+    redirect(runId ? `${FUNNEL_RUNS_PATH}/${encodeURIComponent(runId)}` : FUNNEL_RUNS_PATH);
+  }
   return <FunnelStudioFramePage />;
 }

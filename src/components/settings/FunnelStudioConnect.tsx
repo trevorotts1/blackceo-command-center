@@ -5,6 +5,7 @@ import { CheckCircle2, KeyRound, Link2, Loader2 } from 'lucide-react';
 
 export interface FunnelStudioConnectionStatus {
   connected: boolean;
+  app_ready?: boolean;
   box_id?: string;
   company_id?: string;
   app_address?: string;
@@ -131,7 +132,6 @@ function BringCafSignIn() {
  */
 export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConnectProps = {}) {
   const [status, setStatus] = useState<FunnelStudioConnectionStatus | null>(initialStatus ?? null);
-  const [loading, setLoading] = useState(initialStatus === undefined);
   const [code, setCode] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,8 +146,6 @@ export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConne
         if (!cancelled) setStatus(body && typeof body === 'object' ? body : { connected: false });
       } catch {
         if (!cancelled) setStatus({ connected: false });
-      } finally {
-        if (!cancelled) setLoading(false);
       }
     })();
     return () => {
@@ -183,6 +181,9 @@ export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConne
     }
   };
 
+  // Nothing to connect to until the app has an address and answers.
+  if (initialStatus === undefined && !status?.connected && !status?.app_ready) return null;
+
   return (
     <section className="bg-white/80 backdrop-blur-sm rounded-2xl border border-gray-200 shadow-sm">
       <div className="p-6 space-y-4">
@@ -198,12 +199,7 @@ export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConne
           </div>
         </div>
 
-        {loading ? (
-          <p className="text-sm text-gray-500 flex items-center gap-2" role="status">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Checking connection…
-          </p>
-        ) : status?.connected ? (
+        {status?.connected ? (
           <>
           <div
             className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"

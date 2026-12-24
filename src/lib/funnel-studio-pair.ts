@@ -35,6 +35,13 @@ export const FUNNEL_STUDIO_APP_URL_ENV_NAMES = [
   'NEXT_PUBLIC_FUNNEL_STUDIO_URL',
 ] as const;
 
+/**
+ * The live app's https address, for every box: it reaches a box with the normal
+ * update, and nobody types it. Empty means the app is not live yet, so no box
+ * shows it. A value under one of the names above wins on that box ("off" closes it).
+ */
+export const FUNNEL_STUDIO_LIVE_APP_URL = '';
+
 /** Optional override for the private-key file; default sits beside the database. */
 export const FUNNEL_STUDIO_PRIVATE_KEY_FILE_ENV = 'FUNNEL_STUDIO_PRIVATE_KEY_FILE';
 
@@ -134,11 +141,28 @@ export function normalizedFunnelStudioAppAddress(raw: string): string | null {
 export function configuredFunnelStudioAppAddress(): string | null {
   for (const name of FUNNEL_STUDIO_APP_URL_ENV_NAMES) {
     const raw = (process.env[name] ?? '').trim();
-    if (!raw) continue;
-    const normalized = normalizedFunnelStudioAppAddress(raw);
-    if (normalized) return normalized;
+    if (raw) return normalizedFunnelStudioAppAddress(raw);
   }
-  return null;
+  return normalizedFunnelStudioAppAddress(FUNNEL_STUDIO_LIVE_APP_URL);
+}
+
+let lastAnswer: { address: string; at: number } | null = null;
+
+/** Whether the app this box uses has an address and answers there. A yes is kept for a minute. */
+export async function funnelStudioAppAnswers(): Promise<boolean> {
+  const address = loadFunnelStudioPairing()?.app_address ?? configuredFunnelStudioAppAddress();
+  if (!address) return false;
+  if (lastAnswer?.address === address && Date.now() - lastAnswer.at < 60_000) return true;
+  try {
+    // /embed is the page the frame opens; it answers without a session.
+    const response = await fetch(`${address}/embed`, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8_000) });
+    await response.body?.cancel();
+    if (!response.ok) return false;
+  } catch {
+    return false;
+  }
+  lastAnswer = { address, at: Date.now() };
+  return true;
 }
 
 /** This box's own public address from configuration, https only. */

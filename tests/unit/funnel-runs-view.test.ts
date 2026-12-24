@@ -28,7 +28,7 @@ import { signTenantGrant } from '../../src/lib/auth/tenant-context';
 import { countAttention, listAttention } from '../../src/lib/attention';
 import { createClient, SELECTED_CLIENT_COOKIE } from '../../src/lib/clients';
 import { recordAlert, recordDecision, recordFunnelApproval, recordReportReceipt, saveDestination } from '../../src/lib/funnel-runs';
-import { FUNNEL_MENU_LABEL, FUNNEL_MENU_SHOW_RULE, FUNNEL_OPEN_PATH_PREFIX, funnelOpenPath } from '../../src/lib/funnel-surfaces';
+import { FUNNEL_RUNS_LABEL, FUNNEL_MENU_SHOW_RULE, FUNNEL_RUNS_PATH, funnelOpenPath } from '../../src/lib/funnel-surfaces';
 import { STATUS_PILL_LABELS } from '../../src/lib/board-labels';
 import { checkPlainMessage, readingGrade } from '../../src/lib/plain-message';
 import * as records from '../../src/components/funnel-runs/records';
@@ -593,7 +593,7 @@ async function menus(): Promise<React.ReactElement> {
     React.createElement('div', { id: 'mobile' }, React.createElement(MobileNav)),
     React.createElement('div', { id: 'shell' }, React.createElement(AppShell, null, 'page')));
 }
-const entries = (page: Page, menu: string) => [...page.box.querySelectorAll(`#${menu} nav a`)].filter((a) => a.getAttribute('href') === FUNNEL_OPEN_PATH_PREFIX);
+const entries = (page: Page, menu: string) => [...page.box.querySelectorAll(`#${menu} nav a`)].filter((a) => a.getAttribute('href') === FUNNEL_RUNS_PATH);
 
 test('F54-A4 F54-A7 both menus show the entry only where a funnel run exists, with the label and address from funnel-surfaces', async () => {
   await register(A);
@@ -602,7 +602,7 @@ test('F54-A4 F54-A7 both menus show the entry only where a funnel run exists, wi
     assert.equal(entries(page, 'mobile').length, 1);
     assert.ok(entries(page, 'shell').length >= 1);
     for (const link of [...entries(page, 'mobile'), ...entries(page, 'shell')]) {
-      assert.equal(link.textContent!.trim(), FUNNEL_MENU_LABEL);
+      assert.equal(link.textContent!.trim(), FUNNEL_RUNS_LABEL);
     }
   });
   const hidden = (page: Page) => assert.equal(entries(page, 'mobile').length + entries(page, 'shell').length, 0);
@@ -620,7 +620,7 @@ test('F54-A7 the rule is the one value in funnel-surfaces, and the menu files ho
   assert.equal(funnelEntryShows('never', true), false, 'changing the value changes the menu');
   for (const file of ['AppShell.tsx', 'MobileNav.tsx', 'Header.tsx']) {
     const source = fs.readFileSync(path.join(SRC, 'components', file), 'utf8');
-    for (const own of [FUNNEL_OPEN_PATH_PREFIX + "'", FUNNEL_MENU_LABEL, FUNNEL_MENU_SHOW_RULE, 'funnel-surfaces']) {
+    for (const own of [FUNNEL_RUNS_PATH + "'", FUNNEL_RUNS_LABEL, FUNNEL_MENU_SHOW_RULE, 'funnel-surfaces']) {
       assert.ok(!source.includes(own), `${file} must not hold ${own}`);
     }
     assert.ok(source.includes('useFunnelEntry()'));
@@ -628,7 +628,7 @@ test('F54-A7 the rule is the one value in funnel-surfaces, and the menu files ho
   // The feature's own files hold no copy of the label or the address either.
   for (const file of ['components/funnel-runs/FunnelRunView.tsx', 'components/funnel-runs/useFunnelEntry.ts', 'app/funnel-runs/page.tsx', 'app/funnel-runs/[id]/page.tsx', 'lib/attention.ts']) {
     const code = fs.readFileSync(path.join(SRC, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    assert.ok(!code.includes(FUNNEL_MENU_LABEL), `${file} reads the label`);
+    assert.ok(!code.includes(FUNNEL_RUNS_LABEL), `${file} reads the label`);
     assert.doesNotMatch(code, /['"`]\/funnel-runs/, `${file} reads the address`);
   }
 });
@@ -639,7 +639,7 @@ test('F54-A5 the list page opens each of this client’s campaigns at the addres
   const { default: FunnelRunsPage } = await import('../../src/app/funnel-runs/page');
   await signIn(B);
   await onPage(() => FunnelRunsPage(), (page) => {
-    assert.equal(page.box.querySelector('h1')!.textContent, FUNNEL_MENU_LABEL);
+    assert.equal(page.box.querySelector('h1')!.textContent, FUNNEL_RUNS_LABEL);
     assert.match(page.text(), /Offer of B/);
     assert.doesNotMatch(page.text(), /Offer of A/);
     assert.ok([...page.box.querySelectorAll('a')].some((a) => a.getAttribute('href') === funnelOpenPath(mine) && /^Open/.test(a.textContent!)));

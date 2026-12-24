@@ -1,18 +1,18 @@
 'use client';
 
 /**
- * F118: the menu entry shared by Command Center's two menus. On a paired box the
- * entry always shows, campaign or not; on an unpaired one it stays exactly as
- * F54 left it (only where a funnel run exists). Label, address and the campaign
- * rule still come from funnel-surfaces.ts through F54's hook.
+ * F118: the menu entry shared by Command Center's two menus. On a paired box whose
+ * app answers, the Funnel Studio entry always shows, campaign or not. Otherwise it
+ * is phase one's own entry (only where a funnel run exists), to phase one's view.
  */
 import { useEffect, useState } from 'react';
 import { useFunnelEntry as useCampaignEntry } from '@/components/funnel-runs/useFunnelEntry';
+import { FUNNEL_MENU_LABEL, FUNNEL_OPEN_PATH_PREFIX } from '@/lib/funnel-surfaces';
 import { funnelStudioEntryShows } from './protocol';
 
 export function useFunnelEntry(): { show: boolean; href: string; label: string } {
   const campaign = useCampaignEntry();
-  const [paired, setPaired] = useState(false);
+  const [studio, setStudio] = useState(false);
 
   useEffect(() => {
     let left = false;
@@ -22,11 +22,11 @@ export function useFunnelEntry(): { show: boolean; href: string; label: string }
       headers: { accept: 'application/json' },
     })
       .then(async (res) => (res.ok ? await res.json().catch(() => null) : null))
-      .then((body: { connected?: unknown } | null) => {
-        if (!left) setPaired(body?.connected === true);
+      .then((body: { connected?: unknown; app_ready?: unknown } | null) => {
+        if (!left) setStudio(body?.connected === true && body.app_ready === true);
       })
       .catch(() => {
-        if (!left) setPaired(false);
+        if (!left) setStudio(false);
       });
     return () => {
       left = true;
@@ -34,8 +34,8 @@ export function useFunnelEntry(): { show: boolean; href: string; label: string }
   }, []);
 
   return {
-    show: funnelStudioEntryShows(paired, campaign.show),
-    href: campaign.href,
-    label: campaign.label,
+    show: funnelStudioEntryShows(studio, campaign.show),
+    href: studio ? FUNNEL_OPEN_PATH_PREFIX : campaign.href,
+    label: studio ? FUNNEL_MENU_LABEL : campaign.label,
   };
 }

@@ -18,6 +18,8 @@ import { registerFunnelRun } from '../../src/lib/funnel-runs';
 import {
   FUNNEL_MENU_LABEL,
   FUNNEL_OPEN_PATH_PREFIX,
+  FUNNEL_RUNS_LABEL,
+  FUNNEL_RUNS_PATH,
   funnelOpenPath,
 } from '../../src/lib/funnel-surfaces';
 import {
@@ -144,7 +146,7 @@ function frameFetch(opts: { connected?: boolean; failApp?: boolean; failPass?: b
   return stubFetch(async (call) => {
     if (call.url.includes('/api/funnel-studio/pair')) {
       if (opts.pairPending) await opts.pairPending;
-      return fakeResponse(opts.connected === false ? { connected: false } : { connected: true, app_address: APP });
+      return fakeResponse(opts.connected === false ? { connected: false } : { connected: true, app_address: APP, ...(opts.failApp ? {} : { app_ready: true }) });
     }
     if (call.url.startsWith(APP)) {
       if (opts.failApp) throw new TypeError('app unreachable');
@@ -228,7 +230,7 @@ const menuLinks = (screen: HTMLElement, kind: 'appshell' | 'mobilenav'): HTMLAnc
     : [...screen.querySelectorAll<HTMLAnchorElement>('nav a')];
 
 const funnelLinks = (links: HTMLAnchorElement[]): HTMLAnchorElement[] =>
-  links.filter((a) => a.getAttribute('href') === FUNNEL_OPEN_PATH_PREFIX || (a.textContent ?? '').includes(FUNNEL_MENU_LABEL));
+  links.filter((a) => [FUNNEL_OPEN_PATH_PREFIX, FUNNEL_RUNS_PATH].includes(a.getAttribute('href') ?? '') || (a.textContent ?? '').includes(FUNNEL_MENU_LABEL));
 
 // ── F118-A1: the menu entry ─────────────────────────────────────────────────
 
@@ -261,10 +263,10 @@ test('F118-A1 a paired box shows the entry with no campaign and with one, in F54
   }
 });
 
-test('F118-A1 an unpaired box hides the entry with no campaign and shows it with one exactly as F54 left it', async () => {
-  for (const kind of ['appshell', 'mobilenav'] as const) {
+test('F118-A1 an unpaired box, or one whose app does not answer, has only phase one\'s entry, and only with a campaign', async () => {
+  for (const closed of [{ connected: false }, { failApp: true }]) for (const kind of ['appshell', 'mobilenav'] as const) {
     resetDom('/');
-    let mock = frameFetch({ connected: false });
+    let mock = frameFetch(closed);
     try {
       const screen = await renderMenu(kind, await requestOf(NO_RUN));
       try {
@@ -280,7 +282,7 @@ test('F118-A1 an unpaired box hides the entry with no campaign and shows it with
     }
 
     resetDom('/');
-    mock = frameFetch({ connected: false });
+    mock = frameFetch(closed);
     try {
       const screen = await renderMenu(kind, await requestOf(WITH_RUN));
       try {
@@ -288,8 +290,8 @@ test('F118-A1 an unpaired box hides the entry with no campaign and shows it with
         const links = menuLinks(screen.root, kind);
         const entries = funnelLinks(links);
         assert.equal(entries.length, 1, `${kind}: unpaired with a campaign shows it`);
-        assert.equal(entries[0].getAttribute('href'), FUNNEL_OPEN_PATH_PREFIX);
-        assert.equal(entries[0].textContent, FUNNEL_MENU_LABEL);
+        assert.equal(entries[0].getAttribute('href'), FUNNEL_RUNS_PATH);
+        assert.equal(entries[0].textContent, FUNNEL_RUNS_LABEL);
         const board = links.findIndex((a) => a.getAttribute('href') === '/ceo-board');
         assert.equal(links.indexOf(entries[0]), board + 1, `${kind}: just after Board, as F54 placed it`);
       } finally {

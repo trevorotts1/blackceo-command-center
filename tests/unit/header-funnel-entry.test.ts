@@ -68,6 +68,7 @@ test('JOINCC2 HEADER-ENTRY the real Header on a paired box with no campaign show
     if (url.includes('/api/funnel-studio/pair') && (init?.method ?? 'GET').toUpperCase() === 'GET') {
       return pairGet(new Request(`http://${HOST}${url}`, { headers: caller }) as never);
     }
+    if (url === 'https://app.header-funnel.test/embed') return new Response('', { status: 200 });
     return Response.json({ error: 'not part of this test' }, { status: 404 });
   }) as typeof fetch;
 

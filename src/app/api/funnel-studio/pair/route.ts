@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
 import {
+  funnelStudioAppAnswers,
   funnelStudioConnectionStatus,
   FunnelStudioError,
   pairFunnelStudio,
@@ -13,7 +14,8 @@ export const revalidate = 0;
 const NO_STORE = { 'cache-control': 'no-store' };
 
 /**
- * GET /api/funnel-studio/pair — whether this Command Center is paired.
+ * GET /api/funnel-studio/pair — whether this Command Center is paired, and
+ * `app_ready: true` when the app has an address and answers there.
  * Safe fields only; the private half is never returned.
  */
 export async function GET(request: NextRequest) {
@@ -32,7 +34,8 @@ export async function GET(request: NextRequest) {
       { status: 403, headers: NO_STORE },
     );
   }
-  return NextResponse.json(funnelStudioConnectionStatus(), { status: 200, headers: NO_STORE });
+  const ready = await funnelStudioAppAnswers();
+  return NextResponse.json({ ...funnelStudioConnectionStatus(), ...(ready ? { app_ready: true } : {}) }, { status: 200, headers: NO_STORE });
 }
 
 /**

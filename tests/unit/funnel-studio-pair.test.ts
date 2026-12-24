@@ -581,6 +581,33 @@ test('S2: a path-carrying app address keeps its path for pairing and the pass au
   assert.equal(pass.json?.audience, 'https://app.example.test/base');
 });
 
+test('DOOR: app_ready only when the app has an address and answers; an unpaired box is sent to its campaign view', async () => {
+  const cookie = await cookieFor(OWNER);
+  const read = async (answer: () => Response) => {
+    const mock = mockFetch(answer);
+    try {
+      const res = await pairGet(req('/api/funnel-studio/pair', { cookie }) as never);
+      return { body: await res.json(), calls: mock.calls.length };
+    } finally {
+      mock.restore();
+    }
+  };
+  process.env.FUNNEL_STUDIO_APP_URL = 'off';
+  assert.deepEqual(await read(() => new Response('')), { body: { connected: false }, calls: 0 });
+  process.env.FUNNEL_STUDIO_APP_URL = 'https://door.example.test';
+  assert.deepEqual((await read(() => new Response('', { status: 404 }))).body, { connected: false });
+  assert.deepEqual((await read(() => { throw new TypeError('fetch failed'); })).body, { connected: false });
+  assert.deepEqual((await read(() => new Response(''))).body, { connected: false, app_ready: true });
+
+  const { default: FunnelStudioPage } = await import('../../src/app/funnel-studio/page');
+  for (const [campaign, to] of [['run:7', '/funnel-runs/run%3A7'], ['//evil.test', '/funnel-runs'], [undefined, '/funnel-runs']] as const) {
+    await assert.rejects(
+      FunnelStudioPage({ searchParams: Promise.resolve({ campaign }) }),
+      (err: { digest?: string }) => err.digest?.split(';')[2] === to,
+    );
+  }
+});
+
 test('migration 196 is additive, idempotent, single-row and holds no private key column', () => {
   assert.match(schema, /CREATE TABLE IF NOT EXISTS funnel_studio_pairing/);
   const migration = migrations.find((candidate) => candidate.name === 'funnel_studio_pairing');
