@@ -45,7 +45,8 @@ getDb();
 const APP = 'https://app.f119.test';
 const BOX = 'https://cc.f119.test';
 const BOX_ID = 'box_f119';
-const T0 = Date.parse('2026-12-23T12:00:00Z');
+// The product compares expires_at with the real clock, so a fixed day would expire.
+const T0 = Math.floor(Date.now() / 1000) * 1000;
 const HOUR = 3_600_000;
 const ALL_BOARDS = ['marketing', 'paid-advertisement', 'graphics', 'funnels', 'crm', 'general-task'];
 const STAGE_STEP: Record<string, string> = {
