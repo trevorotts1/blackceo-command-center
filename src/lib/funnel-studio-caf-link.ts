@@ -2,7 +2,10 @@
  * CCLINK (spec Design 4, way 1): bring the Convert & Flow sign-in from this box
  * to Funnel Studio, once, after the owner's yes.
  *
- * The three values are read where Skill 6 keeps them, in Skill 6's own order
+ * The page builder's sign-in may be missing: the app links with the account's id
+ * and key, and asks the owner to sign in when a page is first put into the account.
+ *
+ * The values are read where Skill 6 keeps them, in Skill 6's own order
  * (06-ghl-install-pages/tools/ghl_secret_resolver.py), signed with the pairing
  * key and sent to the app's POST /api/caf-link. They exist only in this
  * process's memory for the length of one request: never in an answer, a log,
@@ -122,7 +125,7 @@ export interface CafSignInOnBox {
 export function cafSignInOnBox(): CafSignInOnBox {
   const found = readCafValues();
   const values = VALUES.map(({ key, name }) => ({ name, found: found[key] !== null }));
-  return { values, ready: values.every((value) => value.found) };
+  return { values, ready: found.location_id !== null && found.private_token !== null };
 }
 
 async function postToApp(
@@ -153,14 +156,15 @@ async function postToApp(
   return { response, json };
 }
 
-/** Send the three values once. The caller has already checked the registered owner and the owner's yes. */
+/** Send the values once. The caller has already checked the registered owner and the owner's yes. */
 export async function sendCafSignInToApp(identity: string): Promise<void> {
   const pairing = loadFunnelStudioPairing();
   if (!pairing) throw new FunnelStudioError(409, 'not_connected', 'not connected');
-  const values = readCafValues();
-  if (Object.values(values).some((value) => value === null)) {
-    throw new FunnelStudioError(409, 'values_missing', 'This box does not hold all three Convert & Flow values.');
+  const { signin_token, ...account } = readCafValues();
+  if (Object.values(account).some((value) => value === null)) {
+    throw new FunnelStudioError(409, 'values_missing', "This box does not hold the Convert & Flow account's location id and private token.");
   }
+  const values = signin_token === null ? account : { ...account, signin_token };
 
   // The app's link route wants the owner's own session, so trade one pass for it here.
   const pass = createFunnelStudioPass({ identity });
