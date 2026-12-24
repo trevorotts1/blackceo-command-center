@@ -107,4 +107,41 @@ export const styles = String.raw`.ats-frame{container-type:inline-size;width:100
  .ats-frame .ats-book{min-height:40cqw;margin-bottom:3cqw}
  .ats-frame .ats-bubble{margin-top:2cqw;padding:3cqw}
 }
+
+/* Live reachability: keep the CTA clear of notches and the home indicator.
+   Horizontal safe areas pad the hero, so the action and its focus ring stay
+   inside the readable area. */
+.ats-frame.ats-live .ats-hero{padding-top:max(6cqw,env(safe-area-inset-top,0px));padding-left:max(7cqw,env(safe-area-inset-left,0px));padding-right:max(7cqw,env(safe-area-inset-right,0px))}
+.ats-frame.ats-live .ats-hero .ats-action{padding-top:max(2cqw,8px);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}
+
+/* Keyboard and touch: comfortable targets, focus scrolling, and an inset
+   focus ring for controls inside the details scrollport. */
+.ats-frame.ats-live .ats-hero .ats-link{padding-inline:max(16px,4cqw);overflow-wrap:anywhere;scroll-margin-block:24px;touch-action:manipulation}
+.ats-frame.ats-live .ats-hero summary,.ats-frame.ats-live .ats-hero details button{min-height:48px;min-width:44px;scroll-margin-block:24px;touch-action:manipulation}
+.ats-frame.ats-live .ats-hero details button{padding-inline:16px}
+.ats-frame.ats-live .ats-hero .ats-link:focus-visible,.ats-frame.ats-live .ats-hero summary:focus-visible,.ats-frame.ats-live .ats-hero details button:focus-visible{outline:3px solid var(--ink);outline-offset:4px}
+.ats-frame.ats-live .ats-hero summary:focus-visible,.ats-frame.ats-live .ats-hero details button:focus-visible{outline-offset:-3px}
+
+/* Readable copy fallback: 1rem floors survive text enlargement, long copy
+   wraps, and the opened details scrolls inside the viewport. */
+.ats-frame.ats-live .ats-hero p{font-size:max(1rem,4.6cqw)}
+.ats-frame.ats-live .ats-hero details,.ats-frame.ats-live .ats-hero .ats-help{font-size:max(1rem,3.6cqw);line-height:1.5}
+.ats-frame.ats-live .ats-hero details{margin-top:max(8px,1.5cqw)}
+.ats-frame.ats-live .ats-hero details p{font-size:max(1rem,4.6cqw);line-height:1.5;margin:8px 0}
+.ats-frame.ats-live .ats-hero details pre{max-width:100%;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.ats-frame.ats-live .ats-hero details[open]{max-height:min(55svh,32rem);overflow:auto;-webkit-overflow-scrolling:touch;scroll-padding-block:8px}
+.ats-frame.ats-live .ats-hero details [role='status']:not(:empty){display:block;margin-top:8px;overflow-wrap:anywhere}
+.ats-frame.ats-live .ats-hero details button:not([hidden]){margin-top:8px}
+
+/* An opened fallback is no longer pinned, so its extra height cannot cover
+   the copy above it. */
+.ats-frame.ats-live .ats-hero .ats-action:has(details[open]){position:static}
+
+/* Short viewports: landscape phones and keyboard-reduced viewports release
+   the sticky action. The em query rises with enlarged browser text
+   (40em = 640px at the default 16px text size). */
+@media (max-height:640px), (max-height:40em){
+.ats-frame.ats-live .ats-hero .ats-action{position:static}
+.ats-frame.ats-live .ats-hero details[open]{max-height:min(70svh,32rem)}
+}
 `;

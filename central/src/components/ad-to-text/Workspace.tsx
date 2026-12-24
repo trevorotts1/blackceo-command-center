@@ -337,6 +337,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   }
 
   async function uploadArt(file: File, variant: ArtVariant) {
+    let uploaded = false;
     await editAction(async () => {
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
         setError('Choose a PNG, JPEG or WebP image up to 10 MiB.');
@@ -349,7 +350,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       if (!matches) { setError('Ad ' + variant + ' needs an image exactly 1080 × ' + artHeight(variant) + ' pixels.'); return; }
       const asset = await uploadAsset(file, id, csrf, variant);
       update({ ['art' + variant]: asset.assetId });
+      uploaded = true;
     });
+    return uploaded;
   }
 
   async function build() {
@@ -450,7 +453,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         {session.lines.includes(answers.line) && <p className={s.line}>Receiving number <bdi>{answers.line}</bdi></p>}
       </div>
       <div className={s.actions}>
-        <Pair installationId={session.installationId} csrf={csrf} id={id}
+        <Pair key={JSON.stringify([session.installationId, id])} installationId={session.installationId} csrf={csrf} id={id}
           safe={!busy && !dirty && !saving && !conflict && !Object.values(approval).some(Boolean)} />
         <label className={s.picker}><span className={s.sr}>Campaign</span><select disabled={busy} value={id} onChange={event => void chooseCampaign(event.target.value)}>
           {!session.campaigns.some(campaign => campaign.id === id) && <option value={id}>{answers.offer || 'Current draft'}</option>}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { API, campaignEndpoint, message, request, safeLink, type Counts, type Results, type Session } from './api';
 import { Dialog } from './Designs';
 import s from './workspace.module.css';
@@ -87,19 +87,35 @@ function ResultsView({ id }: { id: string }) {
   const [outcome, setOutcome] = useState('');
   const [pilot, setPilot] = useState(false);
   const [query, setQuery] = useState({ params: '' });
+  const requestSeq = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
+    const seq = ++requestSeq.current;
+    let active = true;
     request<Results>(campaignEndpoint(id) + '/results' + query.params,{signal:controller.signal})
       .then(result => {
-        if (!controller.signal.aborted) {
+        if (active && requestSeq.current === seq) {
           setData(result);
           setRevisions(result.revisions);
         }
       })
-      .catch(err => { if (!controller.signal.aborted) setError(message(err)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+      .catch(err => {
+        if (!active || requestSeq.current !== seq) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setError(message(err));
+      })
+      .finally(() => { if (active && requestSeq.current === seq) setLoading(false); });
+    return () => { active = false; controller.abort(); };
   }, [id, query]);
+  function clearFilters() {
+    requestSeq.current += 1;
+    setFrom(''); setTo(''); setVariant(''); setRevision(''); setRevisions([]); setOutcome(''); setPilot(false);
+    setError(''); setData(undefined); setLoading(true); setQuery({ params: '' });
+  }
+  function refreshResults() {
+    requestSeq.current += 1;
+    setError(''); setData(undefined); setLoading(true); setQuery({ params: query.params });
+  }
   return <section className={s.panel} aria-label="Campaign results">
     <div className={s.row}>
       <h2>Campaign results</h2>
@@ -117,6 +133,7 @@ function ResultsView({ id }: { id: string }) {
       if (revision) params.set('revision',revision);
       if (outcome) params.set('outcome',outcome);
       if (pilot) params.set('pilot','1');
+      requestSeq.current += 1;
       setError(''); setLoading(true); setData(undefined); setQuery({ params: params.size ? '?' + params.toString() : '' });
     }}>
       <label className={s.field}>From<input type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
@@ -134,6 +151,8 @@ function ResultsView({ id }: { id: string }) {
         <option value="production">Production</option><option value="pilot">Pilot</option>
       </select></label>
       <button type="submit">Apply filters</button>
+      <button type="button" onClick={clearFilters}>Clear filters</button>
+      <button type="button" onClick={refreshResults}>Refresh results</button>
     </form>
     {error && <p role="alert" className={s.error}>{error}</p>}
     {loading && <p role="status">Loading results…</p>}

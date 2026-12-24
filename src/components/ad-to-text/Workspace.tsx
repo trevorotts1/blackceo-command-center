@@ -241,6 +241,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   }
 
   async function uploadArt(file: File, variant: ArtVariant) {
+    let uploaded = false;
     await editAction(async () => {
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
         setError('Choose a PNG, JPEG or WebP image up to 10 MiB.');
@@ -257,7 +258,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       form.set('variant', variant);
       const asset = await write<{ assetId: string }>('/assets', csrf, form);
       update({ ['art' + variant]: asset.assetId });
+      uploaded = true;
     });
+    return uploaded;
   }
 
   async function build() {
@@ -340,7 +343,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     <header className={s.header}>
       <div><p className={s.company}>{session.companyName}{session.locationName && session.locationName !== session.companyName ? ' / ' + session.locationName : ''}</p><h1>Ad to Text System</h1></div>
       <div className={s.actions}>
-        <Pair csrf={csrf} id={id} safe={!busy&&!dirty&&!saving&&!conflict} />
+        <Pair key={id} csrf={csrf} id={id} safe={!busy&&!dirty&&!saving&&!conflict} />
         <label className={s.picker}><span className={s.sr}>Campaign</span><select disabled={busy} value={id} onChange={event => void chooseCampaign(event.target.value)}>
           {!session.campaigns.some(campaign => campaign.id === id) && <option value={id}>{answers.offer || 'Current draft'}</option>}
           {session.campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name} · {campaign.status}</option>)}

@@ -1,7 +1,7 @@
 'use client';
 
-import { useId, useState } from 'react';
-import { API, type Answers, type Session, type UploadImage } from './api';
+import { useId, useRef, useState } from 'react';
+import { API, message, type Answers, type Session, type UploadImage } from './api';
 import { DesignGallery, CustomEditor, PhotoUpload, designName, SelectedPreview, SmsPreview } from './Designs';
 import { goalNames, sampleDraft, sampleReply, steps, issueAt, reentryDefault, customDesign, customOptions } from './interview';
 import s from './workspace.module.css';
@@ -163,10 +163,43 @@ const briefs = [
   ['D', '1080 × 1080', 'Start with a text', 'Use a close, warm invitation. Favor a simple foreground detail with room across the top, distinct from the other three scenes.'],
 ];
 
+type ArtUpload = { state: 'idle' | 'uploading' | 'success' | 'error'; filename: string; error?: string };
+const initialArtUploads = (): Record<ArtVariant, ArtUpload> => ({
+  A: { state: 'idle', filename: '' }, B: { state: 'idle', filename: '' }, C: { state: 'idle', filename: '' }, D: { state: 'idle', filename: '' },
+});
+
 export function Review({ answers, session, update, approval, approve, cap, setCap, go, uploadArt }: {
   answers: Answers; session: Session; update: Update; approval: Approval; approve: (key: keyof Approval, yes: boolean) => void;
-  cap: string; setCap: (value: string) => void; go: (step: number, prompt?: string) => void; uploadArt: (file: File, variant: ArtVariant) => Promise<void>;
+  cap: string; setCap: (value: string) => void; go: (step: number, prompt?: string) => void; uploadArt: (file: File, variant: ArtVariant) => Promise<boolean>;
 }) {
+  const [artUploads, setArtUploads] = useState<Record<ArtVariant, ArtUpload>>(initialArtUploads);
+  const artTokens = useRef<Record<ArtVariant, number>>({ A: 0, B: 0, C: 0, D: 0 });
+  const artBusy = useRef<Record<ArtVariant, boolean>>({ A: false, B: false, C: false, D: false });
+  const artIds = useId();
+  const artHintId = artIds + '-hint';
+  const startArtUpload = async (variant: ArtVariant, file: File) => {
+    if (Object.values(artBusy.current).some(Boolean)) return;
+    artBusy.current[variant] = true;
+    const token = ++artTokens.current[variant];
+    setArtUploads(previous => ({ ...previous, [variant]: { state: 'uploading', filename: file.name } }));
+    try {
+      const uploaded = await uploadArt(file, variant);
+      if (artTokens.current[variant] !== token) return;
+      if (!uploaded) throw new Error('Image was not uploaded. Check its format and dimensions, then try again.');
+      setArtUploads(previous => ({ ...previous, [variant]: { state: 'success', filename: file.name } }));
+    } catch (cause) {
+      if (artTokens.current[variant] !== token) return;
+      setArtUploads(previous => ({ ...previous, [variant]: { state: 'error', filename: file.name, error: message(cause) || 'Upload failed. Try again.' } }));
+    } finally {
+      if (artTokens.current[variant] === token) artBusy.current[variant] = false;
+    }
+  };
+  const removeArtwork = (variant: ArtVariant) => {
+    artTokens.current[variant] += 1;
+    artBusy.current[variant] = false;
+    setArtUploads(previous => ({ ...previous, [variant]: { state: 'idle', filename: '' } }));
+    update({ ['art' + variant]: '' });
+  };
   const supplied = artVariants.filter(variant => answers['art' + variant]);
   const fullArt = supplied.length === artVariants.length;
   const offer = answers.offer?.trim() || 'your offer';
@@ -235,22 +268,40 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
       <div className={s.artGrid}>
         {artVariants.map(variant => {
           const asset = answers['art' + variant];
+          const upload = artUploads[variant];
+          const filenameId = artIds + '-file-' + variant;
+          const statusId = artIds + '-status-' + variant;
+          const errorId = artIds + '-error-' + variant;
           return <div key={variant} className={s.artSlot}>
             <div><strong>Ad {variant}</strong><p className={s.muted}>1080 × {artHeight(variant)}</p></div>
             {asset && <img src={API + '/assets/' + encodeURIComponent(asset)} alt={'Supplied artwork for ad ' + variant} />}
             <label className={s.field}>{asset ? 'Replace image' : 'Upload image'}
               <span className={s.sr}> for ad {variant}</span>
-              <input type="file" accept="image/png,image/jpeg,image/webp" disabled={approval.paidGeneration} onChange={event => {
+              <input type="file" accept="image/png,image/jpeg,image/webp" disabled={approval.paidGeneration || Object.values(artUploads).some(item => item.state === 'uploading')}
+                aria-describedby={[filenameId, statusId, artHintId, upload.state === 'error' ? errorId : ''].filter(Boolean).join(' ')}
+                aria-invalid={upload.state === 'error'} onChange={event => {
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = '';
-                if (file) void uploadArt(file, variant);
+                if (file) void startArtUpload(variant, file);
               }} />
             </label>
-            {asset && <button type="button" onClick={() => update({ ['art' + variant]: '' })}>Remove ad {variant} image</button>}
+            <div>
+              <p id={filenameId} className={s.muted} style={{ overflowWrap: 'anywhere' }}>
+                {upload.filename ? 'Selected file: ' + upload.filename : asset ? 'Current image is shown above.' : 'No file selected.'}
+              </p>
+              <p id={statusId} role="status" aria-live="polite" aria-atomic="true"
+                className={upload.state === 'uploading' || upload.state === 'success' ? s.note : undefined}>
+                {upload.state === 'uploading' ? `Uploading ${upload.filename}…` : upload.state === 'success' ? `${upload.filename} uploaded successfully.` : ''}
+              </p>
+              {upload.state === 'error' && <p id={errorId} role="alert" className={s.error}>
+                Upload failed: {upload.error || 'Something went wrong. Try again.'}
+              </p>}
+            </div>
+            {asset && <button type="button" disabled={Object.values(artUploads).some(item => item.state === 'uploading')} onClick={() => removeArtwork(variant)}>Remove ad {variant} image</button>}
           </div>;
         })}
       </div>
-      <p className={s.muted}>PNG, JPEG or WebP up to 10 MiB each. {supplied.length} of 4 supplied.</p>
+      <p id={artHintId} className={s.muted}>PNG, JPEG or WebP up to 10 MiB each. {supplied.length} of 4 supplied.</p>
       {supplied.length > 0 && !fullArt && <p className={s.note}>Add the remaining images or remove this set before you build.</p>}
     </section>
     <fieldset className={s.approvals}><legend>Owner approvals</legend>
