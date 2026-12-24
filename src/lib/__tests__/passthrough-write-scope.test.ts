@@ -565,16 +565,18 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // re-derived 2026-12-23 for CCLINK: POST /api/funnel-studio/link is called by
   // FunnelStudioConnect.tsx (verified tenant identity + registered owner, never a
   // bearer), adding one mutating, non-webhook route: 178 mutating, 171 non-webhook.
-  it('API routes exporting a mutating method: 178 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(178);
+  // re-derived 2026-12-23 for MOVEIN: POST /api/funnel-studio/move is the box engine's
+  // MC_API_TOKEN route: 179 mutating, 172 non-webhook; 57 patterns / 61 templates / 60 bearer-ONLY.
+  it('API routes exporting a mutating method: 179 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(179);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 171 (178 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(171);
+  it('non-webhook write routes: 172 (179 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(172);
   });
 
   it('interface call templates found by multi-line scanner', () => {
@@ -591,12 +593,12 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     expect(count).toBeGreaterThanOrEqual(40);
   });
 
-  it('bearer-ONLY-covered routes: 59 (56 patterns match 60 templates; 1 of them — UPDATE-014 /api/tasks/{id}/operator-preengine-recovery — is webhook-gated, so 60 − 1 = 59)', () => {
-    expect(bearerCoveredRoutes.size).toBe(59);
+  it('bearer-ONLY-covered routes: 60 (57 patterns match 61 templates; 1 of them — UPDATE-014 /api/tasks/{id}/operator-preengine-recovery — is webhook-gated, so 61 − 1 = 60)', () => {
+    expect(bearerCoveredRoutes.size).toBe(60);
   });
 
-  it('BEARER_REQUIRED_WRITE_ROUTES.length is 56, matching 60 route templates (52 single-route patterns + 4 collection-or-item ×2 = 60 templates across 56 patterns; 2026-12-23 F120 adds POST /api/funnel-studio/door to the 55-pattern F52 census, which added chat-decision, owner-questions chat-answer, /api/funnel-runs and /api/funnel-runs/{id}/events; the 2026-11-12 owner approvals inbox added POST /api/approval-requests, the agent door whose only browser touch is a GET of the same path; the HQ merge wave added POST /api/hq/activity, the signed producer ingest whose only browser touch is a GET of the same path; the Skill 71 wave added POST /api/skill-runs/ingest, the run-events producer ingest whose only browser touch is a GET of /api/skill-runs; the 2026-10-22 launch ingest wave (audit lane L12/UL-022 + U052 census repair) added POST /api/launch-runs/ingest, the launch producer ingest whose only browser touch is a GET of /api/launch-runs)', () => {
-    expect(BEARER_REQUIRED_WRITE_ROUTES.length).toBe(56);
+  it('BEARER_REQUIRED_WRITE_ROUTES.length is 57, matching 61 route templates (53 single-route patterns + 4 collection-or-item ×2 = 61 templates across 57 patterns; 2026-12-23 MOVEIN adds POST /api/funnel-studio/move; 2026-12-23 F120 adds POST /api/funnel-studio/door to the 55-pattern F52 census, which added chat-decision, owner-questions chat-answer, /api/funnel-runs and /api/funnel-runs/{id}/events; the 2026-11-12 owner approvals inbox added POST /api/approval-requests, the agent door whose only browser touch is a GET of the same path; the HQ merge wave added POST /api/hq/activity, the signed producer ingest whose only browser touch is a GET of the same path; the Skill 71 wave added POST /api/skill-runs/ingest, the run-events producer ingest whose only browser touch is a GET of /api/skill-runs; the 2026-10-22 launch ingest wave (audit lane L12/UL-022 + U052 census repair) added POST /api/launch-runs/ingest, the launch producer ingest whose only browser touch is a GET of /api/launch-runs)', () => {
+    expect(BEARER_REQUIRED_WRITE_ROUTES.length).toBe(57);
   });
 
   it('route-list membership: BEARER_REQUIRED_WRITE_ROUTES includes /api/weight-profiles', () => {
@@ -619,6 +621,7 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     expect(requiresBearerForWrite('/api/funnel-studio/pass', 'POST')).toBe(false);
     expect(requiresBearerForWrite('/api/funnel-studio/link', 'POST')).toBe(false);
     expect(requiresBearerForWrite('/api/funnel-studio/door', 'POST')).toBe(true);
+    expect(requiresBearerForWrite('/api/funnel-studio/move', 'POST')).toBe(true);
   });
 
   // ---- Derivation test: every reachable route is classified ---------------
