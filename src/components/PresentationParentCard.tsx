@@ -38,6 +38,7 @@ import {
   PlayCircle,
   AlertCircle,
   Clock,
+  Download,
   Square,
 } from 'lucide-react';
 import PhaseStepper from '@/components/PhaseStepper';
@@ -140,6 +141,54 @@ interface ChildrenResponse {
   aggregate: AggregateData;
 }
 
+// ── U30 — the lane card the run folder gives (RUN/CONTRACT.md) ──────────────
+
+export interface LaneBarData {
+  label: string;
+  done: number;
+  total: number;
+}
+
+export interface LaneChoiceData {
+  key: string;
+  label: string;
+  image?: string | null;
+  image_url?: string | null;
+  recommended?: boolean;
+}
+
+export interface LaneDecisionData {
+  id: string;
+  unit: string;
+  question: string;
+  choices: LaneChoiceData[];
+  recommended?: string | null;
+  opened_at?: string | null;
+}
+
+export interface LaneFileData {
+  what: string;
+  file: string;
+  bytes?: number | null;
+  href: string;
+}
+
+export interface LaneCardData {
+  run?: string | null;
+  title?: string | null;
+  state?: string | null;
+  bars: LaneBarData[];
+  decisions: LaneDecisionData[];
+  files: LaneFileData[];
+}
+
+/**
+ * U30 — how often the open card re-reads the run folder. The runner writes the
+ * run folder only (no board events), so a short poll keeps the bars on the
+ * card equal to the ledger at the same moment.
+ */
+const U30_LANE_POLL_MS = 5000;
+
 export interface PresentationParentCardProps {
   taskId: string;
   /** Pre-fetched data from the board's initial load. When absent the
@@ -175,6 +224,9 @@ export interface PresentationParentCardProps {
    *  shared BlockedPanel shows real block state. Optional — the standalone
    *  children preview renders without it. */
   parentTask?: Task | null;
+  /** U30 — pre-fetched lane card (the run folder read). When absent the card
+   *  fetches it on mount from /api/presentations/<taskId>/stage-timings. */
+  initialLaneCard?: LaneCardData | null;
 }
 
 // ── Status helpers ───────────────────────────────────────────────────────
@@ -211,6 +263,7 @@ function childStatusLabel(status: string): string {
 export default function PresentationParentCard({
   taskId,
   initialData,
+  initialLaneCard,
   onOpenChild,
   onOpenParent,
   isDragging,
@@ -240,6 +293,56 @@ export default function PresentationParentCard({
   taskIdRef.current = taskId;
   // Collapsed state — children are visible by default
   const [collapsed, setCollapsed] = useState(false);
+
+  // ── U30 — the lane card read from the task's bound run folder ─────────────
+  // Additive: null on old-engine runs, where the existing parent card face is
+  // unchanged. The run folder is read through the stage-timings route, which
+  // already answers this card's per-task timing read.
+  const [laneCard, setLaneCard] = useState<LaneCardData | null>(initialLaneCard ?? null);
+  const [laneNotice, setLaneNotice] = useState<string | null>(null);
+  const laneAbortRef = useRef<AbortController | null>(null);
+
+  const fetchLaneCard = useCallback(async () => {
+    const mine = taskIdRef.current;
+    laneAbortRef.current?.abort();
+    const controller = new AbortController();
+    laneAbortRef.current = controller;
+    try {
+      const res = await fetch(`/api/presentations/${encodeURIComponent(mine)}/stage-timings`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (taskIdRef.current !== mine) return;
+      if (!res.ok) return;
+      const json = (await res.json()) as { lane_card?: LaneCardData | null };
+      if (taskIdRef.current !== mine) return;
+      // Only a response that actually carries the key replaces state: an older
+      // route or a stub without lane_card leaves the last known numbers.
+      if (json && Object.prototype.hasOwnProperty.call(json, 'lane_card')) {
+        setLaneCard(json.lane_card ?? null);
+      }
+    } catch {
+      // Additive read: a failure keeps the last known numbers on the card.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialLaneCard) setLaneCard(initialLaneCard);
+  }, [initialLaneCard]);
+
+  useEffect(() => {
+    void fetchLaneCard();
+    const timer = setInterval(() => { void fetchLaneCard(); }, U30_LANE_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      laneAbortRef.current?.abort();
+    };
+  }, [fetchLaneCard, taskId]);
+
+  const noteLaneAnswer = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setLaneNotice('Open your approvals inbox to send this answer.');
+  };
 
   // FIX 51b — MR-45 bulk-select parity: the parent card participates in the
   // SAME selection set flat TaskCards use, so bulk move/archive/assign and
@@ -612,6 +715,129 @@ export default function PresentationParentCard({
           preferGeneric={false}
         />
       </div>
+
+      {/* ── U30 — the lane card: bars from the ledger, open decisions, files ──
+          Read from the run folder (RUN/CONTRACT.md): one bar per chosen lane
+          with the ledger's own numbers, every open decision with its buttons,
+          and a link to each finished file. Plain words only. */}
+      {laneCard && (
+        <div
+          className="border-t border-gray-100 px-4 lg:px-5 py-3 space-y-3"
+          data-testid="presentation-lane-card"
+        >
+          {laneCard.bars.length > 0 && (
+            <div className="space-y-1.5" data-testid="presentation-lane-bars">
+              {laneCard.bars.map((bar) => {
+                const percent = bar.total > 0 ? Math.round((bar.done / bar.total) * 100) : 0;
+                const label = `${bar.label} ${bar.done} of ${bar.total}`;
+                return (
+                  <div key={bar.label} data-testid={`lane-bar-${bar.label.toLowerCase().replace(/\s+/g, '-')}`}>
+                    <p className="text-xs font-medium text-gray-800" data-testid="lane-bar-label">
+                      {label}
+                    </p>
+                    <div
+                      className="mt-1 h-1.5 w-full rounded-full bg-gray-100 overflow-hidden"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={bar.total}
+                      aria-valuenow={bar.done}
+                      aria-label={label}
+                    >
+                      <div className="h-full rounded-full bg-brand-500" style={{ width: `${percent}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {laneCard.decisions.length > 0 && (
+            <div className="space-y-2" data-testid="presentation-lane-decisions">
+              <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+                <AlertCircle className="w-3.5 h-3.5" />
+                Needs you
+              </p>
+              {laneCard.decisions.map((decision, index) => (
+                <div
+                  key={`${decision.id}-${index}`}
+                  className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2"
+                  data-testid={`lane-decision-${index}`}
+                >
+                  <p className="text-xs font-semibold text-amber-900 leading-snug" data-testid="lane-decision-question">
+                    {decision.question}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {decision.choices.map((choice) => (
+                      <button
+                        key={choice.key}
+                        type="button"
+                        onClick={noteLaneAnswer}
+                        data-testid={`lane-decision-choice-${index}-${choice.key}`}
+                        data-recommended={choice.recommended ? 'true' : undefined}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          choice.recommended
+                            ? 'border-amber-400 bg-white text-amber-900 hover:bg-amber-100'
+                            : 'border-amber-200 bg-white text-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        {choice.image_url && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={choice.image_url}
+                            alt={choice.label}
+                            className="h-10 w-16 rounded object-cover"
+                          />
+                        )}
+                        <span>{choice.label}</span>
+                        {choice.recommended && (
+                          <span className="rounded-full bg-amber-200 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                            Recommended
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {laneNotice && (
+                <p role="status" className="text-[11px] text-amber-800" data-testid="lane-decision-note">
+                  {laneNotice}{' '}
+                  <a
+                    href="/approvals"
+                    className="font-semibold underline underline-offset-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    Open approvals
+                  </a>
+                </p>
+              )}
+            </div>
+          )}
+
+          {laneCard.files.length > 0 && (
+            <div data-testid="presentation-lane-files">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 mb-1">
+                Finished files
+              </p>
+              <ul className="space-y-1">
+                {laneCard.files.map((file) => (
+                  <li key={file.file}>
+                    <a
+                      href={file.href}
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 underline underline-offset-2 hover:text-brand-900"
+                      data-testid="lane-file-link"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {file.what}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── Children rows ──────────────────────────────────────────────── */}
       {!collapsed && (
