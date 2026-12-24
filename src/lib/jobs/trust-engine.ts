@@ -84,6 +84,7 @@ import { checkPlainMessage, buildPlainMessage } from '@/lib/plain-message';
 import {
   composeApprovalExpired,
   composeApprovalReminder,
+  MIRROR_REQUESTED_BY,
   planAnswersLines,
   shortCodeOf,
   MAX_APPROVAL_REMINDERS,
@@ -1912,24 +1913,25 @@ export function loadOpenFanoutItems(): FanoutItem[] {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; status: string; expires_at: string; tenant_id: string;
-      plan_answers: string | null;
+      plan_answers: string | null; requested_by: string;
     }>(
-      `SELECT request_id, title, summary, status, expires_at, tenant_id, plan_answers
+      `SELECT request_id, title, summary, status, expires_at, tenant_id, plan_answers, requested_by
          FROM approval_requests WHERE status = 'pending' AND expires_at > ?
         ORDER BY created_at ASC LIMIT 50`,
       [new Date().toISOString()],
     );
     for (const r of rows) {
-      const code = r.request_id.slice(0, 6);
+      const code = shortCodeOf(r.request_id);
       const planLines = planAnswersLines(parseStoredPlanAnswers(r.plan_answers));
+      const mirrored = r.requested_by === MIRROR_REQUESTED_BY; // answered on the page, never by a chat reply
       items.push({
         item_id: r.request_id, code, kind: 'approval_request', title: r.title, task_id: null,
         plan_lines: planLines,
-        what_happened: [r.summary.trim() || `An approval is waiting: ${r.title}.`, ...planLines].join('\n'),
+        what_happened: [mirrored ? 'A plan is waiting for your yes.' : r.summary.trim() || `An approval is waiting: ${r.title}.`, ...planLines].join('\n'),
         // WS22-f: eight words, so the labelled sentence stays inside E1's 15.
         why_it_matters: 'The agent waits for your yes.',
-        best_next_step: `Reply YES with code ${code} to approve.`,
-        other_choices: `Or reply with code ${code} and say what to change.`,
+        best_next_step: mirrored ? 'Open Approvals and read it all.' : `Reply YES with code ${code} to approve.`,
+        other_choices: mirrored ? 'Answer it in Funnel Studio.' : `Or reply with code ${code} and say what to change.`,
       });
     }
   } catch { /* table absent */ }
@@ -2001,9 +2003,9 @@ export function sweepApprovalNotices(opts: {
   try {
     const rows = queryAll<{
       request_id: string; title: string; summary: string; created_at: string; expires_at: string; status: string;
-      plan_answers: string | null;
+      plan_answers: string | null; requested_by: string;
     }>(
-      `SELECT request_id, title, summary, created_at, expires_at, status, plan_answers FROM approval_requests
+      `SELECT request_id, title, summary, created_at, expires_at, status, plan_answers, requested_by FROM approval_requests
         WHERE status = 'pending' ORDER BY created_at ASC LIMIT 100`,
     );
     for (const r of rows) {
@@ -2030,7 +2032,7 @@ export function sweepApprovalNotices(opts: {
       )?.at ?? null;
       if (last && now.getTime() - Date.parse(last) < APPROVAL_REMINDER_AFTER_MS) continue;
       const message = composeApprovalReminder({
-        title: r.title, summary: r.summary, short_code: shortCode,
+        title: r.title, summary: r.summary, short_code: shortCode, requested_by: r.requested_by,
         plan_answers: parseStoredPlanAnswers(r.plan_answers),
       });
       const key = `reminder:${r.request_id}:${sent + 1}`;

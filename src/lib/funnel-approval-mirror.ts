@@ -36,10 +36,10 @@ import {
   type FunnelStudioPass,
 } from '@/lib/funnel-studio-pair';
 import { getFunnelApproval, recordFunnelApproval } from '@/lib/funnel-runs';
-import type { ApprovalRequest } from '@/lib/approval-requests';
+import { MIRROR_REQUESTED_BY, type ApprovalRequest } from '@/lib/approval-requests';
+import { parsePlanAnswers, type PlanAnswers } from '@/lib/launch-approvals';
 
-/** Marks the inbox rows this module mirrors from the app. */
-export const MIRROR_REQUESTED_BY = 'funnel-studio';
+export { MIRROR_REQUESTED_BY };
 
 /** The label of the link the owner sees on a mirrored approval. */
 export const MIRROR_LINK_LABEL = 'Open in Funnel Studio';
@@ -71,7 +71,9 @@ export function mirrorDecisionRequestKey(approvalId: string, decision: MirrorDec
 
 const ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
 const TIME_PATTERN = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\dZ$/;
-const LINE_PATTERN = /^[^\r\n]{1,300}$/;
+// The engine counts whole characters, so these do too (the `u` flag): an emoji is one, not two.
+const LINE_PATTERN = /^[^\r\n]{1,300}$/u;
+const PLAN_PATTERN = /^[^\r\n]{1,2500}$/u;
 const ACTION_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 const HTTPS_PATTERN = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?([/?#][^\s]*)?$/;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
@@ -114,6 +116,8 @@ export interface AppApprovalRequest {
   amount: { amount_minor: number; currency: string } | null;
   expires_at: string;
   undo: string;
+  /** The owner's two answers for a drafted follow-up; only a plan_build request carries them. */
+  plan_answers?: PlanAnswers;
 }
 
 export interface AppApprovalVersion {
@@ -171,6 +175,7 @@ interface ApprovalRequestRow {
   plan_sha256: string;
   cap_minor: number | null;
   currency: string | null;
+  plan_answers: string | null;
   title: string;
   summary: string;
   preview_json: string;
@@ -279,7 +284,7 @@ function validatePublishDetail(raw: unknown): string | null {
 function validateRequest(raw: unknown): string | null {
   if (!isObj(raw)) return 'request must be an object';
   for (const key of REQUEST_KEYS) if (!(key in raw)) return `request.${key} is required`;
-  const wrong = onlyKeys(raw, REQUEST_KEYS);
+  const wrong = onlyKeys(raw, [...REQUEST_KEYS, 'plan_answers']);
   if (wrong) return `request: ${wrong}`;
   if (!isOneOf(APPROVAL_KINDS, raw.kind)) return `request.kind must be one of ${APPROVAL_KINDS.join(', ')}`;
   if (typeof raw.action !== 'string' || !ACTION_PATTERN.test(raw.action)) {
@@ -293,7 +298,9 @@ function validateRequest(raw: unknown): string | null {
   if (raw.object.revision !== undefined && !(Number.isInteger(raw.object.revision) && (raw.object.revision as number) >= 1)) {
     return 'request.object.revision must be a positive integer';
   }
-  if (!isLine(raw.plan)) return 'request.plan must be one plain line';
+  if (typeof raw.plan !== 'string' || !PLAN_PATTERN.test(raw.plan)) {
+    return 'request.plan must be one plain line of at most 2500 characters';
+  }
   if (!isLine(raw.audience)) return 'request.audience must be one plain line';
   if (!isLine(raw.undo)) return 'request.undo must be one plain line';
   if (!isTime(raw.expires_at)) return 'request.expires_at must be a UTC time';
@@ -307,6 +314,10 @@ function validateRequest(raw: unknown): string | null {
     if (typeof raw.amount.currency !== 'string' || !CURRENCY_PATTERN.test(raw.amount.currency)) {
       return 'request.amount.currency must be three capital letters';
     }
+  }
+  if ('plan_answers' in raw) {
+    if (raw.kind !== 'plan_build') return 'only a plan_build approval carries plan_answers';
+    if (!parsePlanAnswers(raw.plan_answers)) return 'request.plan_answers is not one of the two follow-up answers';
   }
   return null;
 }
@@ -377,7 +388,7 @@ function mirrorTenantId(explicit?: string): string | null {
   return null;
 }
 
-/** Plain text the owner reads: plan, audience, action, object, amount, undo, and for a publish approval what goes live and where. */
+/** Everything the owner reads before the yes: the same lines the app shows (its approvalDisplay), whole, never cut. */
 export function appApprovalSummary(approval: AppApproval): string {
   const request = approval.request;
   const obj = request.object;
@@ -385,20 +396,29 @@ export function appApprovalSummary(approval: AppApproval): string {
     `Plan: ${request.plan}`,
     `Audience: ${request.audience}`,
     `Action: ${request.action}`,
-    `Object: ${obj.kind} ${obj.id}${obj.revision !== undefined ? ` revision ${obj.revision}` : ''}`,
+    `Object: ${obj.kind} ${obj.id}${obj.revision !== undefined ? `, revision ${obj.revision}` : ''}`,
   ];
   if (request.amount) lines.push(`Amount: ${request.amount.amount_minor} ${request.amount.currency} (minor units)`);
-  lines.push(`Undo: ${request.undo}`);
+  if (request.plan_answers) {
+    const times = request.plan_answers.reentry === 'ONCE' ? 'once only' : 'more than once';
+    lines.push(`Follow-up: only drafted, not switched on; one person can go through it ${times}.`);
+  }
+  lines.push(`Expires: ${request.expires_at}`, `Undo: ${request.undo}`);
   if (approval.publish_detail) {
     for (const page of approval.publish_detail.pages) {
-      lines.push(`Goes live: ${page.page_name} (${page.page_id}) at ${page.address}; split: ${page.split ?? 'none'}`);
+      lines.push(`Goes live: ${page.page_name} (${page.page_id}) at ${page.address}. Split: ${page.split ?? 'none'}.`);
       for (const version of page.versions) {
         const look = version.look_lines.length ? `${version.look} - ${version.look_lines.join(' ')}` : version.look;
-        lines.push(`  Version ${version.version} (${version.version_name}): look ${look}`);
+        lines.push(
+          `Version ${version.version} (${version.version_name}): Look: ${look.endsWith('.') ? look : `${look}.`}`,
+          `Pictures: phone ${version.narrow_picture_ref ?? 'none'}, desktop ${version.wide_picture_ref ?? 'none'}.`,
+          ...version.measured_checks.map((check) =>
+            `Check ${check.check_name}: ${check.passed ? 'Passed' : 'Failed'}${check.detail ? ` (${check.detail})` : ''}.`),
+        );
       }
     }
   }
-  return lines.join('\n').slice(0, 4000);
+  return lines.join('\n');
 }
 
 /** The hash the inbox row binds the approval to, over every field of the yes. */
@@ -486,9 +506,10 @@ export function mirrorAppApproval(approvalRaw: unknown, options: MirrorOptions =
   const summary = appApprovalSummary(approval);
   const previewJson = mirroredPreview(approval, pairing.app_address);
   const planSha = approvalPlanSha256(approval);
-  const title = approval.request.plan.slice(0, 200);
+  const title = Array.from(approval.request.plan).slice(0, 200).join('');
   const capMinor = approval.request.amount ? approval.request.amount.amount_minor : null;
   const currency = approval.request.amount ? approval.request.amount.currency : null;
+  const planAnswers = approval.request.plan_answers ? JSON.stringify(parsePlanAnswers(approval.request.plan_answers)) : null;
 
   return transaction(() => {
     const projected = recordFunnelApproval(
@@ -510,6 +531,7 @@ export function mirrorAppApproval(approvalRaw: unknown, options: MirrorOptions =
         current.plan_sha256 === planSha &&
         current.cap_minor === capMinor &&
         current.currency === currency &&
+        current.plan_answers === planAnswers &&
         current.title === title &&
         current.summary === summary &&
         current.preview_json === previewJson &&
@@ -522,12 +544,12 @@ export function mirrorAppApproval(approvalRaw: unknown, options: MirrorOptions =
         run(
           `UPDATE approval_requests
               SET kind = ?, location_id = ?, action = ?, object_key = ?, plan_sha256 = ?, cap_minor = ?, currency = ?,
-                  title = ?, summary = ?, preview_json = ?, status = ?, expires_at = ?,
+                  plan_answers = ?, title = ?, summary = ?, preview_json = ?, status = ?, expires_at = ?,
                   decided_at = ?, decided_by = ?, decision_note = ?
             WHERE request_id = ? AND tenant_id = ? AND requested_by = ?`,
           [
             approval.request.kind, approval.location_id, approval.request.action, approval.request.object.id, planSha,
-            capMinor, currency, title, summary, previewJson, rowStatus, expiresAt,
+            capMinor, currency, planAnswers, title, summary, previewJson, rowStatus, expiresAt,
             decidedAt, decidedBy, note, approval.approval_id, tenantId, MIRROR_REQUESTED_BY,
           ],
         );
@@ -546,12 +568,12 @@ export function mirrorAppApproval(approvalRaw: unknown, options: MirrorOptions =
     run(
       `INSERT INTO approval_requests
          (request_id, tenant_id, kind, location_id, action, object_key, plan_sha256, cap_minor, currency,
-          title, summary, preview_json, requested_by, status, expires_at, valid_until, created_at,
+          plan_answers, title, summary, preview_json, requested_by, status, expires_at, valid_until, created_at,
           decided_at, decided_by, decision_note, approval_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)`,
       [
         approval.approval_id, tenantId, approval.request.kind, approval.location_id, approval.request.action,
-        approval.request.object.id, planSha, capMinor, currency, title, summary, previewJson, MIRROR_REQUESTED_BY,
+        approval.request.object.id, planSha, capMinor, currency, planAnswers, title, summary, previewJson, MIRROR_REQUESTED_BY,
         rowStatus, expiresAt, nowIso, decidedAt, decidedBy, null,
       ],
     );
