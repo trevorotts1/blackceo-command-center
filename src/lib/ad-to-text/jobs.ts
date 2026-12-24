@@ -101,10 +101,11 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const c=id?campaign(db,p,id):rows[0]||create(db,p);
  if(!rows.length)rows.push(c);
  const r=linked(db,c,c.runId);
+ const live=linked(db,c,c.live);
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  inboundIssue:inboundIssue(db,p,c.id,c.revision),handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
+  liveRevision:live?.revision,inboundIssue:live ? inboundIssue(db,p,c.id,live.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
  requireThat(raw && typeof raw==='object' && !Array.isArray(raw) && Object.keys(raw).length<100,'Please shorten your answers.');

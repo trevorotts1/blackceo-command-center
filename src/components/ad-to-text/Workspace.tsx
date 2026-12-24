@@ -84,7 +84,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   }, [csrf, draftMode, id, step]);
 
   useEffect(() => {
-    if (busy || (!session.transfer && (draftMode || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
+    if (busy || (!session.transfer && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
     let alive = true;
     let polling = false;
     const interval = window.setInterval(async () => {
@@ -92,13 +92,20 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       polling = true;
       try {
         const next = await getSession(id);
-        if (alive) { if (!draftMode) draftRef.current = next.draft; setSession(next); }
+        if (alive) {
+          if (draftMode) {
+            setSession(value => value.draft.id !== next.draft.id ? value :
+              value.draft.revision === next.draft.revision && draftRef.current.revision === next.draft.revision &&
+              value.draft.status.toLowerCase() === 'draft' && next.draft.status.toLowerCase() === 'draft'
+              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue } : { ...value, inboundIssue: undefined });
+          } else { draftRef.current = next.draft; setSession(next); }
+        }
       } catch (reason) {
         if (alive) setError(message(reason));
       } finally { polling = false; }
-    }, ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
+    }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
-  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state]);
+  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision]);
 
   const save = useCallback((targetStep: number, options?: { force?: boolean; prune?: boolean }) => {
     const payloadAnswers = options?.prune ? activeAnswers(answerRef.current) : answerRef.current;
@@ -343,6 +350,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     </header>
     {notice && <p className={s.note} role="status">{notice}</p>}
     {error && <div className={s.error} role="alert">{error}{conflict && <button type="button" disabled={busy} onClick={() => void reconcile()}>Apply my changes to the latest draft</button>}</div>}
+    {draftMode && session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go HighLevel before replying.</p>}
     {draftMode ? <>
       <div className={s.row}>
         <p className={s.muted} aria-live="polite">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Draft saved'}</p>
