@@ -1,3 +1,10 @@
+## [Unreleased] - 2026-12-24 - Presentation Dept phase one: the lane card and picture-choice approvals
+
+- `src/components/PresentationParentCard.tsx`: a presentation task with a run folder shows its lane card: one progress bar per chosen lane with the same numbers as the ledger, every open decision with its question, one button per choice with the `Recommended` tag and picture, and a link to each finished file. A task with no run folder keeps the old card.
+- `src/app/api/presentations/[taskId]/stage-timings/route.ts`: the existing GET adds `lane_card`, read fresh from the run folder on every request, and `?file=` serves one file from inside the run's contract folders only; another task's run folder stays out of reach.
+- `src/app/api/approval-requests/route.ts`: POST accepts an optional `choices` list (1 to 4 choices: key, label, optional picture, optional `recommended`) and GET/POST return it; a bad list is refused `400 invalid_choices` before anything is stored.
+- `src/app/approvals/page.tsx`, `src/components/approvals/ApprovalCard.tsx`, `src/components/approvals/DecisionButtons.tsx`: a pending decision with choices shows on `/approvals` and on the card as its question, one button per choice with its picture and the `Recommended` tag, under a `Needs you` badge. Clicking a choice records that choice through the approvals decision door (first answer wins); the card then shows `Already answered: B.` and keeps the choices as tiles. Plain approvals are unchanged.
+
 ## [v8.0.47] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.46
 
 - Merge pull request #1063 from trevorotts1/batch/blackceo-command-center/20261224-021031-n1
