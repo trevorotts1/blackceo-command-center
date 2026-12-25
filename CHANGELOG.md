@@ -9,6 +9,10 @@
 - The yes is bound to those words and that account. It permits nothing else.
 - For every kind: asking again for the same words or plan after the yes ran out or was taken back makes a new request. Before, a yes that was taken back (or ended before its request did) was handed back as `approved`, so nobody could ever ask again.
 - Tests: `tests/unit/copy-approval-kind.test.ts`; `tests/fixtures/owner-approval-contract.json` stays byte for byte the same as the Onboarding copy.
+## [Unreleased] - 2026-12-25 - Only the paired company's owner links Funnel Studio and moves the campaigns
+
+- `src/app/api/funnel-studio/link/route.ts`: on a Command Center shared by several registered companies, the owner of another company is refused (`403 move_other_company`) on every form of this route: the counts, the list of sign-in values, the move and the link. The company comes from the verified sign-in, never from a header. When the paired address belongs to no registered company, everybody is refused. A Command Center with one company, or with no connection yet, answers as before.
+- Test: `tests/unit/funnel-studio-campaigns.test.ts`.
 
 ## [v8.0.63] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.62
 
