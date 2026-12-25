@@ -50,7 +50,7 @@ import {
   verifyExactOrigin,
   verifyFetchMetadata,
 } from '@/lib/auth/owner-login';
-import { resolveOwnerChatId } from '@/lib/notify';
+import { ownerLoginPreflight } from '@/lib/auth/owner-mapping';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -115,6 +115,16 @@ export async function POST(req: NextRequest) {
     // 6. This installation must be able to authorize this owner at all.
     if (!registrationAllowsOwnerLogin(host)) return deny('owner_ticket_invalid', 403);
 
+    // 6b. Scoped owner mapping: the CURRENT owner mapping must still authorise
+    // this subject. A removed or changed mapping must never be redeemable with
+    // an old ticket. An operator id is the owner only through this mapping.
+    const currentOwner = ownerLoginPreflight(host);
+    if (!currentOwner.ok) {
+      if (currentOwner.code === 'owner_record_missing') return deny('owner_ticket_invalid', 403);
+      return deny('owner_mapping_unavailable', 503);
+    }
+    if (ownerSubjectForChatId(currentOwner.ownerChatId) !== grant.subject) return deny('owner_ticket_invalid', 403);
+
     // 7. A service bearer is not a browser owner. Refuse outright rather than
     //    silently falling back to one (S7 line 269).
     if (req.headers.get('authorization')) return deny('owner_bearer_not_accepted', 403);
@@ -123,7 +133,11 @@ export async function POST(req: NextRequest) {
     //    Same stable subject continues; a different principal is told to sign
     //    out and back in — private transcripts are never merged implicitly.
     const existing = await resolveOwnerBrowserIdentity(req);
-    if (existing && existing.subject !== grant.subject) {
+    // Access-only identity uses the verified email as its subject; the owner
+    // session subject is invited-owner:<hash>. They are different namespaces,
+    // so an Access identity cannot be compared as an existing owner session.
+    // Only a durable session cookie for a different subject blocks the switch.
+    if (existing?.via === 'session' && existing.subject !== grant.subject) {
       return deny('identity_switch_requires_signout', 409);
     }
 
@@ -170,7 +184,11 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   try {
     const identity = await resolveOwnerBrowserIdentity(req);
-    if (!identity) return deny('owner_session_missing', 403);
+    // Session contract (task159): a verified CF Access identity identifies the
+    // browser but is NOT an owner session. This GET reports only the signed
+    // mc_tenant_session cookie; Access-only (or stale/tampered) requests get
+    // the exact negative control, never the via:'access' fallback 200.
+    if (!identity || identity.via !== 'session') return deny('owner_session_missing', 403);
     // Reports scope only. No ticket, no token, no cookie value, no gateway key.
     return NextResponse.json(
       {
@@ -215,8 +233,8 @@ export async function PATCH(req: NextRequest) {
     // owner record (the same source the mint script consults). The browser
     // identity helper resolves FROM the request's own cookie, so it can only
     // echo the session's subject — it can never detect a removed mapping.
-    const currentOwner = resolveOwnerChatId();
-    if (!currentOwner || ownerSubjectForChatId(currentOwner) !== active.subject) {
+    const currentOwner = ownerLoginPreflight(host);
+    if (!currentOwner.ok || ownerSubjectForChatId(currentOwner.ownerChatId) !== active.subject) {
       return deny('owner_session_renewal_refused', 403);
     }
     const current = await resolveOwnerBrowserIdentity(req);
@@ -255,7 +273,9 @@ export async function DELETE(req: NextRequest) {
     // S7 line 277: DELETE requires a verified existing browser identity too —
     // it is not part of the unauthenticated redemption exemption.
     const identity = await resolveOwnerBrowserIdentity(req);
-    if (!identity) return deny('owner_session_missing', 403);
+    // Same session-only contract as GET: an Access-only identity has no local
+    // session cookie to clear and must not pass via the Access fallback.
+    if (!identity || identity.via !== 'session') return deny('owner_session_missing', 403);
 
     const response = NextResponse.json({ ok: true, cleared: true, via: identity.via }, { headers });
     response.cookies.set(TENANT_SESSION_COOKIE, '', {

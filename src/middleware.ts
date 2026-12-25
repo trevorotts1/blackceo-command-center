@@ -778,29 +778,32 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // never imported here — the exemption is a path decision, not a grant check.
   if (pathname === '/owner-login' || pathname === '/api/auth/owner-session') {
     // Method scope is the exemption: ONLY the data-free landing read and the
-    // self-authenticating redemption ride it. Any other verb on either path
-    // fails closed to its own refusal below — it must never NextResponse.next()
-    // into the shell lock's page fallthrough (POST /owner-login) or the Layer 2
-    // bearer gate's fallthrough.
+    // self-authenticating redemption ride it. Non-exempt owner-session verbs
+    // (GET/PATCH/DELETE) fall through to the standard Access/session gate and
+    // then to the route's own identity check (owner_session_missing).
     const ownerLoginExempt =
       (pathname === '/owner-login' && (request.method === 'GET' || request.method === 'HEAD')) ||
       (pathname === '/api/auth/owner-session' && request.method === 'POST');
-    if (!ownerLoginExempt) {
+    if (!ownerLoginExempt && pathname === '/owner-login') {
       return NextResponse.json({ error: 'owner_login_method_refused' }, { status: 403, headers: { 'cache-control': 'private, no-store' } });
     }
-    try {
-      const registration = tenantRegistration(requestHost(request));
-      if (registration.kind !== 'self') {
-        return NextResponse.json({ error: 'hq_direct_origin_required' }, { status: 403, headers: { 'cache-control': 'private, no-store' } });
+    if (ownerLoginExempt) {
+      try {
+        const registration = tenantRegistration(requestHost(request));
+        if (registration.kind !== 'self') {
+          return NextResponse.json({ error: 'hq_direct_origin_required' }, { status: 403, headers: { 'cache-control': 'private, no-store' } });
+        }
+      } catch {
+        return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This sign-in link is not valid for this address. Ask your support contact for a new private link.' });
       }
-    } catch {
-      return tenantRefusalResponse(request, { error: 'unregistered_hostname', message: 'This sign-in link is not valid for this address. Ask your support contact for a new private link.' });
+      const response = NextResponse.next();
+      if (pathname === '/owner-login') await setCsrfCookieIfMissing(response, request);
+      return response;
     }
-    const response = NextResponse.next();
-    if (pathname === '/owner-login') await setCsrfCookieIfMissing(response, request);
-    return response;
+    // /api/auth/owner-session GET/PATCH/DELETE: continue below (CF Access +
+    // tenant identity), so the route's own handler can return owner_session_missing
+    // or the authenticated 200 response.
   }
-
   // F27 social-theme mini app: every route under /api/social-theme/* verifies
   // its own narrow, expiry-bound capability itself — the social-theme session
   // cookie (HMAC grant bound to session+company+cycle, purpose

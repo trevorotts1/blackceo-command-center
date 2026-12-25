@@ -117,6 +117,17 @@ function atsSelect(text) {
 }
 
 const viewed = new Set();
+// A sticky action is only helpful while it fits above the copy. When enlarged
+// text makes the action too tall for the remaining viewport, let the page
+// scroll normally instead of covering the heading.
+function fitAction() {
+  const action = root.querySelector('.ats-action');
+  const copy = action && action.previousElementSibling;
+  if (!action || !copy) return;
+  const wouldCover = window.innerHeight - action.getBoundingClientRect().height < copy.getBoundingClientRect().bottom;
+  root.toggleAttribute('data-action-static', wouldCover);
+}
+
 function prepare() {
   if (!root.isConnected) return;
   // A scan opens the same creative on the phone. Only that phone issues a code.
@@ -161,9 +172,13 @@ function prepare() {
     viewed.add(draft.code);
     record('view');
   }
+  fitAction();
 }
 
 prepare();
 desktop.addEventListener?.('change', prepare);
 window.addEventListener('pageshow', event => { if (event.persisted) prepare(); });
+const actionNode = root.querySelector('.ats-action');
+if (actionNode && typeof ResizeObserver === 'function') new ResizeObserver(fitAction).observe(actionNode);
+window.addEventListener('resize', fitAction);
 `;

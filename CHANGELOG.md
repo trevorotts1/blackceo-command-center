@@ -3,7 +3,30 @@
 - New approval kind `copy`, through the same door as the other kinds: `src/lib/launch-approvals.ts`, `src/lib/approval-requests.ts`, and migration 197 `approval_kinds_copy`, which lets both approval tables store it and keeps every row. Skill 6 already asked for this kind and Command Center could not give it, so a page whose words we write waited for good after the owner's yes.
 - A `copy` request must carry the whole text, and its `plan_sha256` must be the sha256 of that text; otherwise it is refused `400 copy_words_mismatch`. The owner reads every word on the approval page. The text may be 200,000 characters long; other kinds keep 20,000.
 - The yes is bound to those words and that account. It permits nothing else.
+- For every kind: asking again for the same words or plan after the yes ran out or was taken back makes a new request. Before, a yes that was taken back (or ended before its request did) was handed back as `approved`, so nobody could ever ask again.
 - Tests: `tests/unit/copy-approval-kind.test.ts`; `tests/fixtures/owner-approval-contract.json` stays byte for byte the same as the Onboarding copy.
+
+## [v8.0.62] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.61
+
+- Merge pull request #1096 from trevorotts1/batch/blackceo-command-center/20261225-170640-n1
+
+## [v8.0.61] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.60
+
+- Merge pull request #1094 from trevorotts1/batch/blackceo-command-center/20261225-164553-n2
+
+## [v8.0.60] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.59
+
+- Merge pull request #1092 from trevorotts1/batch/blackceo-command-center/20261225-163130-n1
+
+## [Unreleased] - 2026-12-25 - Scoped owner mapping for operator-owned owner login
+
+- `src/lib/auth/owner-mapping.ts`, `scripts/owner-mapping.ts`, `docs/OWNER_MAPPING.md`: a scoped, validated owner mapping for an operator-owned (self-kind) installation. `mint-owner-login.ts`, owner-session POST and PATCH now call the fail-closed preflight; an operator id is the owner only through the approved mapping (never from the id or the legacy marker alone). Normal client-owner behaviour is unchanged. Includes check/provision/repair commands and 17 new tests.
+- `src/app/owner-login/page.tsx`: friendly `owner_mapping_unavailable` text and a post-SSO return hint (no raw JSON).
+
+
+## [v8.0.59] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.58
+
+- Merge pull request #1091 from trevorotts1/batch/blackceo-command-center/20261225-155130-n1
 
 ## [v8.0.58] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.57
 
