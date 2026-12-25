@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { checkFunnelStudioDoorCall } from '../door/_contract';
-import { tenantRegistration } from '@/lib/auth/tenant-context';
+import { ownCompany } from '@/lib/funnel-studio-campaigns';
 import { callFunnelStudioDoor, pairedAppForBox, refuse } from '@/lib/funnel-studio-door';
 import { canonicalJson, type FunnelStudioPairing } from '@/lib/funnel-studio-pair';
 
@@ -15,15 +15,6 @@ export const revalidate = 0;
  * so the ids are changed here and nowhere else. Box token only.
  */
 type Json = Record<string, unknown>;
-
-/** The company id the box's engine uses, or null when this box has no clear own company. */
-function ownCompany(pairing: FunnelStudioPairing): string | null {
-  try {
-    return tenantRegistration(new URL(pairing.box_address).hostname.toLowerCase()).companyId;
-  } catch {
-    return null;
-  }
-}
 
 function anotherCompany(pairing: FunnelStudioPairing, clientId: unknown): NextResponse | null {
   if (typeof clientId === 'string' && clientId && clientId === ownCompany(pairing)) return null;

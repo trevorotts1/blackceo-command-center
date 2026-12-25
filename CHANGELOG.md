@@ -1,7 +1,13 @@
+<<<<<<< HEAD
 ## [Unreleased] - 2026-12-24 - Settings shows "Connect Funnel Studio" once the live site answers
 
 - `src/lib/funnel-studio-pair.ts`: the live app's address is set to `https://funnel-studio-live.vercel.app`, for every box. A box shows the connect card only when that address answers; an address or `off` set on the box itself still wins.
 - Test: `tests/unit/funnel-studio-pair.test.ts` (`LIVE`).
+=======
+## [v8.0.56] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.55
+
+- Merge pull request #1084 from trevorotts1/batch/blackceo-command-center/20261225-092051-n1
+>>>>>>> origin/main
 
 ## [v8.0.55] - 2026-12-24 - Auto-tagged: shipped changes merged since v8.0.54
 
