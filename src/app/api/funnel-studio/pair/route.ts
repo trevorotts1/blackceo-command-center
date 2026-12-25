@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
+import { notThePairedCompany } from '@/lib/funnel-studio-campaigns';
 import {
   funnelStudioAppAnswers,
   funnelStudioConnectionStatus,
@@ -16,7 +17,8 @@ const NO_STORE = { 'cache-control': 'no-store' };
 /**
  * GET /api/funnel-studio/pair — whether this Command Center is paired, and
  * `app_ready: true` when the app has an address and answers there.
- * Safe fields only; the private half is never returned.
+ * Safe fields only; the private half is never returned. Once paired, the answer
+ * is given to the paired company only.
  */
 export async function GET(request: NextRequest) {
   let ctx;
@@ -34,6 +36,8 @@ export async function GET(request: NextRequest) {
       { status: 403, headers: NO_STORE },
     );
   }
+  const other = notThePairedCompany(ctx);
+  if (other) return NextResponse.json(other, { status: 403, headers: NO_STORE });
   const ready = await funnelStudioAppAnswers();
   return NextResponse.json({ ...funnelStudioConnectionStatus(), ...(ready ? { app_ready: true } : {}) }, { status: 200, headers: NO_STORE });
 }

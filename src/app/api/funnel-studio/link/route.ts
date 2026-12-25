@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
-import { campaignsOnBox, moveCampaigns, ownCompany } from '@/lib/funnel-studio-campaigns';
+import { campaignsOnBox, moveCampaigns, notThePairedCompany } from '@/lib/funnel-studio-campaigns';
 import { cafSignInOnBox, sendCafSignInToApp } from '@/lib/funnel-studio-caf-link';
 import { FunnelStudioError, loadFunnelStudioPairing, registeredFunnelStudioOwner } from '@/lib/funnel-studio-pair';
 
@@ -17,11 +17,8 @@ async function ownerOf(request: NextRequest): Promise<string | NextResponse> {
     const ctx = await resolveTenantContext(request);
     const owner = registeredFunnelStudioOwner(ctx);
     if (!owner) return answer({ error: 'owner_required', message: 'Only the signed-in registered owner can do this.' }, 403);
-    const pairing = loadFunnelStudioPairing();
-    if (pairing && ctx.companyId !== ownCompany(pairing)) {
-      return answer({ error: 'move_other_company', message: 'That is not the company this Command Center is connected to the app for.' }, 403);
-    }
-    return owner;
+    const other = notThePairedCompany(ctx);
+    return other ? answer(other, 403) : owner;
   } catch (err) {
     if (err instanceof TenantAccessError) return answer({ error: 'tenant_identity_required' }, 403);
     return failed(err, 'The Funnel Studio connection on this box could not be read.');
