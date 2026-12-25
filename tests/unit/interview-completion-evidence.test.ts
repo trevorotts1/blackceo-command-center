@@ -63,7 +63,7 @@ let csrfToken = '';
 test.before(async () => {
   const db = await import('../../src/lib/db');
   getDb = db.getDb; closeDb = db.closeDb;
-  getDb(); // runs migrations including 197
+  getDb(); // runs migrations including 198
   const tenant = await import('../../src/lib/auth/tenant-context');
   signTenantGrant = tenant.signTenantGrant;
   const csrf = await import('../../src/lib/csrf-protection');
@@ -320,8 +320,8 @@ test('evidence-store outage is 503 retryable from state and gate-status, never 2
   const g = await gateGET(getReq('/api/interview/gate-status'));
   assert.equal(g.status, 503); assert.equal((await g.json()).retryable, true);
   const migrations = (await import('../../src/lib/db/migrations')).migrations as any[];
-  const m197 = migrations.find((m) => m.id === '197'); assert.ok(m197);
-  m197.up(getDb());
+  const m198 = migrations.find((m) => m.id === '198'); assert.ok(m198);
+  m198.up(getDb());
   const s2 = await stateGET(getReq('/api/interview/state'));
   assert.equal(s2.status, 200);
   assert.equal((await s2.json()).interviewComplete, false);
