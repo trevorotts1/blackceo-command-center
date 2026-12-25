@@ -707,12 +707,6 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     // its designed caller is the operator's browser console, whose UI is not
     // wired to it yet. Documented residual.
     '/api/interview/prior-completion',
-    // task-199 / return-owner recovery (POST only): explicit owner-session
-    // evidence record after a verified self-tenant session + CSRF + same-origin.
-    // Body may carry only confirmed:true + evidenceSha256 + evidenceRef; scope
-    // comes only from resolveInterviewTenant. Not bearer-listed (owner browser
-    // channel); no UI control is wired yet. Documented residual.
-    '/api/interview/completion-recovery',
     '/api/council/sessions/{id}', // DELETE (tombstone delete, CWE-050)
     '/api/council/sessions/{id}/archive',
     '/api/council/sessions/{id}/cancel',
