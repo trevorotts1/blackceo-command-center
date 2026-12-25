@@ -15,8 +15,12 @@ async function bannerState(): Promise<{ complete: boolean; placeholder: boolean 
     if (!r.ok) return null;
     const d = await r.json().catch(() => null);
     if (!d || typeof d !== 'object') return null;
+    // A 200 with body ok:false is a failed snapshot (outer catch), never a
+    // definitive 'incomplete'. Treat it as unknown so the banner stays hidden.
+    if (d.ok !== true) return null;
+    if (d.completionStatus === 'unavailable') return null;
     return {
-      complete: d.interviewComplete === true || d.buildCompleted === true || d.priorCompletionDeclared === true,
+      complete: d.interviewComplete === true || d.buildCompleted === true || d.priorCompletionDeclared === true || d.completionStatus === 'complete',
       placeholder: d.standardPlaceholder === true,
     };
   } catch { return null; }

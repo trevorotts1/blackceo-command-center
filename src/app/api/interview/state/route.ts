@@ -1,4 +1,5 @@
 import { priorCompletion } from '@/lib/interview/prior-completion';
+import { evaluateSelfInterviewCompletion, type SelfCompletionEvaluation } from '@/lib/interview/completion-evaluator';
 import { standardPlaceholderActive } from '@/lib/interview/build-verification';
 import { queryAll, queryOne, run } from '@/lib/db';
 import { ensureTenantInterview, tenantAnswers } from '@/lib/interview/remote-store';
@@ -292,9 +293,16 @@ export async function GET(request: NextRequest) {
   const tenant = await resolveInterviewTenant(request);
   const refusedTenant = refuseUnverifiedTenant(tenant);
   if (refusedTenant) return refusedTenant;
-  let priorCompletionDeclared: boolean;
+  let priorCompletionDeclared = false;
   try { priorCompletionDeclared = priorCompletion(tenant.context!) !== null; }
-  catch { return NextResponse.json({ error: 'completion_state_unavailable' }, { status: 503 }); }
+  catch { /* declaration-table outage is not an interview answer */ }
+  let selfCompletion: SelfCompletionEvaluation | null = null;
+  if (tenant.kind === 'self') {
+    selfCompletion = evaluateSelfInterviewCompletion(tenant.context!, { subject: tenant.context!.subject });
+    if (selfCompletion.retryable) {
+      return NextResponse.json({ error: 'completion_state_unavailable', retryable: true }, { status: 503 });
+    }
+  }
   if (tenant.kind === 'client' && tenant.client) {
     // The client's OWN state — never the operator's files, and never the stub
     // this branch used to return. Before this, answeredIds was hardcoded to []
@@ -414,6 +422,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const snap = await getInterviewGateSnapshot({ customDeptIds, implicitYesCustomIds });
+    const effectiveInterviewComplete = selfCompletion ? selfCompletion.interviewComplete : snap.interviewComplete;
+    const effectiveBuildCompleted = selfCompletion ? selfCompletion.buildCompleted : snap.buildCompleted;
 
     // READ-MIRROR refresh (P2-2). Re-sync the interview_sessions/interview_answers
     // index FROM the canonical files this GET just read. READ-ONLY on the session
@@ -441,7 +451,7 @@ export async function GET(request: NextRequest) {
         ? snap.progress.questionCountPlanned
         : null;
 
-    const percent = snap.interviewComplete
+    const percent = effectiveInterviewComplete
       ? 100
       : derivedPercent(lastQuestionNumber, questionCountPlanned);
 
@@ -496,8 +506,12 @@ export async function GET(request: NextRequest) {
       // Top-level lifecycle signals (drive the locked-shell + redirect logic).
       priorCompletionDeclared,
       standardPlaceholder: standardPlaceholderActive((snap.buildState as Record<string, unknown> | null) ?? null),
-      interviewComplete: snap.interviewComplete,
-      buildCompleted: snap.buildCompleted,
+      interviewComplete: effectiveInterviewComplete,
+      buildCompleted: effectiveBuildCompleted,
+      completionStatus: effectiveInterviewComplete ? 'complete' : (selfCompletion?.stateOutcome === 'unreadable' ? 'unavailable' : 'incomplete'),
+      completionSource: selfCompletion?.completionSource ?? null,
+      completionEvidenceRecovered: selfCompletion ? Boolean(selfCompletion.durableEvidence && !selfCompletion.canonicalInterviewComplete) : false,
+      completionStateIdentity: selfCompletion?.stateIdentity ?? null,
       qcStatus: snap.qcStatus,
 
       // ── Progress rail ────────────────────────────────────────────────
@@ -565,6 +579,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
+        error: 'completion_state_unavailable',
+        retryable: true,
+        completionStatus: 'unavailable',
+        completionSource: selfCompletion?.completionSource ?? null,
         priorCompletionDeclared,
         standardPlaceholder: false,
         session: { interviewSessionId: null },
@@ -576,8 +594,8 @@ export async function GET(request: NextRequest) {
           complete: false,
         },
         knownContext: {},
-        interviewComplete: false,
-        buildCompleted: false,
+        interviewComplete: selfCompletion?.interviewComplete === true,
+        buildCompleted: selfCompletion?.buildCompleted === true,
         qcStatus: 'pending',
         gate: null,
         progress: { lastQuestionNumber: null, phasesComplete: [], percent: 0 },
@@ -606,7 +624,7 @@ export async function GET(request: NextRequest) {
         canonicalFloor: null,
         flags,
       },
-      { status: 200 },
+      { status: 503 },
     );
   }
 }

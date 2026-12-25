@@ -51,8 +51,9 @@ import fs from 'fs';
 import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveWorkspaceDir } from '@/lib/interview/paths';
-import { readBuildState, readStandardPrebuild } from '@/lib/interview/seam';
-import { interviewStatus, readCompletionReceipt } from '@/lib/interview/interview-status';
+import { readStandardPrebuild } from '@/lib/interview/seam';
+import { interviewStatus } from '@/lib/interview/interview-status';
+import { evaluateSelfInterviewCompletion } from '@/lib/interview/completion-evaluator';
 import { resolveInterviewTenant, refuseUnverifiedTenant, tenantForHost } from '@/lib/interview/tenant';
 import { INTERNAL_GATE_HEADER, INTERNAL_HOST_HEADER, verifyInternalGateToken } from '@/lib/interview/internal-call';
 
@@ -90,13 +91,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     : await resolveInterviewTenant(request);
   const refusedTenant = refuseUnverifiedTenant(tenant);
   if (refusedTenant) return refusedTenant;
-  let priorCompletionDeclared: boolean;
-  try {
-    const scope = internalOk ? tenantRegistration(new URL(`http://${claimedHost}`).hostname) : tenant.context!;
-    priorCompletionDeclared = priorCompletion(scope) !== null;
-  } catch {
-    return NextResponse.json({ error: 'completion_state_unavailable' }, { status: 503 });
-  }
+  const scope = internalOk ? tenantRegistration(new URL(`http://${claimedHost}`).hostname) : tenant.context!;
+  let priorCompletionDeclared = false;
+  try { priorCompletionDeclared = priorCompletion(scope) !== null; }
+  catch { /* declaration-table outage is not an interview answer */ }
   if (tenant.kind === 'client' && tenant.client) {
     const complete = tenant.client.interview_complete === true;
     return NextResponse.json({
@@ -108,19 +106,20 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       status: interviewStatus({ interviewComplete: complete }, { declared: priorCompletionDeclared }),
     });
   }
-  const bs = readBuildState();
-  // Completion is terminal. The build-state file is rewritten by many scripts,
-  // so a read can land mid-write (null) or on a copy without the flag. DONE-B
-  // (DEC6): a completion RECEIPT — DONE-A's create-only record of an accepted
-  // completion — and the existing marker latch both outrank an explicit false:
-  // a repair script that rewrites the flag to false must not un-finish a client.
-  // An explicit interviewComplete=false with neither of those still locks
-  // (DONE-5).
+  // ONE evaluator with /api/interview/state and refreshInterviewGate: canonical
+  // build-state + receipt + latch + durable tenant-scoped evidence, with tenant
+  // identity verdicts and absent-vs-unreadable. Unreadable without durable
+  // evidence is 503 retryable, never a 200 "not complete".
+  const completion = evaluateSelfInterviewCompletion(scope, { subject: tenant.context?.subject });
+  if (completion.retryable) {
+    return NextResponse.json({ error: 'completion_state_unavailable', retryable: true }, { status: 503 });
+  }
+  const bs = completion.buildState;
   const live = bs?.interviewComplete;
   const latchPath = path.join(resolveWorkspaceDir(), '.interview-complete-latch.json');
-  const receipt = readCompletionReceipt();
-  let interviewComplete = live === true || receipt !== null;
-  if (live === true) {
+  const receipt = completion.receipt;
+  const interviewComplete = completion.interviewComplete;
+  if (live === true && completion.stateIdentity !== 'mismatched' && completion.stateIdentity !== 'legacy-unbound') {
     if (!fs.existsSync(latchPath)) {
       try {
         const tmp = `${latchPath}.${process.pid}.tmp`;
@@ -128,21 +127,19 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         fs.renameSync(tmp, latchPath);
       } catch { /* best effort; the live read still answers */ }
     }
-  } else if (typeof live !== 'boolean') {
-    interviewComplete = interviewComplete || fs.existsSync(latchPath);
   }
-  // DONE-B / DONE-3: `buildCompleted` uses the interview page's rule
-  // (seam.ts:1521 getInterviewGateSnapshot), so a recorded "build completed"
-  // time opens the dashboard. Before this line the page said "finished" and the
-  // lock said "not finished", sending the client in a circle. ONE rule, both
-  // surfaces.
-  const buildCompleted = typeof bs?.buildCompletedAt === 'string' && bs.buildCompletedAt.trim() !== '';
+  let status = interviewStatus(bs, { declared: priorCompletionDeclared, receipt });
+  if (interviewComplete && status !== 'BUILDING' && status !== 'BUILT') status = 'COMPLETE';
   return NextResponse.json({
     priorCompletionDeclared,
     interviewComplete,
-    buildCompleted,
+    buildCompleted: completion.buildCompleted,
+    completionStatus: completion.retryable ? 'unavailable' : (interviewComplete ? 'complete' : 'incomplete'),
+    completionSource: completion.completionSource,
+    completionEvidenceRecovered: Boolean(completion.durableEvidence && !completion.canonicalInterviewComplete),
+    completionStateIdentity: completion.stateIdentity,
     standardReady: readStandardPrebuild(bs).standardReady,
     standardPlaceholder: standardPlaceholderActive(bs),
-    status: interviewStatus(bs, { declared: priorCompletionDeclared, receipt }),
+    status,
   });
 }

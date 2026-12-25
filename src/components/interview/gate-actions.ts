@@ -1,5 +1,6 @@
 'use server';
 import { priorCompletion } from '@/lib/interview/prior-completion';
+import { evaluateSelfInterviewCompletion, type SelfCompletionEvaluation } from '@/lib/interview/completion-evaluator';
 import { verifiedBuild } from '@/lib/interview/build-verification';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
 import { getClient } from '@/lib/clients';
@@ -34,7 +35,6 @@ import { getClient } from '@/lib/clients';
  */
 
 import { cookies, headers } from 'next/headers';
-import { readBuildState } from '@/lib/interview/seam';
 import { interviewStatus, opensShell } from '@/lib/interview/interview-status';
 import { INTERVIEW_COOKIE_NAME, INTERVIEW_BYPASS_COOKIE_NAME, LATCH_COOKIE_NAME, signInterviewToken, signInterviewBypassToken, signLatchToken } from '@/lib/interview/gate-cookie';
 
@@ -63,17 +63,24 @@ import { INTERVIEW_COOKIE_NAME, INTERVIEW_BYPASS_COOKIE_NAME, LATCH_COOKIE_NAME,
  * of an incomplete interview) DOES admit the dashboard. A bare standardReady
  * still does not. The placeholder is never interview completion.
  */
-function deriveInterviewComplete(): boolean {
-  const bs = readBuildState();
+/**
+ * Turn the shared evaluator's verdict into shell-lock admission. This is the
+ * same admission rule /api/interview/gate-status and the middleware fallback
+ * use, so the signed cookie cannot disagree with them.
+ *   • COMPLETE / BUILDING / BUILT / PLACEHOLDER open the shell (existing doctrine);
+ *   • a mismatched or legacy-unbound state never opens it;
+ *   • durable tenant-scoped evidence is COMPLETE even when files are gone;
+ *   • an unreadable state (retryable) must not mint a false cookie.
+ */
+function shellOpenForEvaluation(ev: SelfCompletionEvaluation): boolean {
+  if (ev.interviewComplete) return true; // includes durable tenant-scoped evidence
+  if (ev.stateIdentity === 'mismatched' || ev.stateIdentity === 'legacy-unbound') return false;
+  const bs = ev.buildState;
   if (!bs) return false;
-  const status = interviewStatus(bs);
+  const status = interviewStatus(bs, { receipt: ev.receipt });
   // BUILT keeps this lock's own stricter receipt check (buildId match,
   // version 1, no unmet requirements) — EXCEPT when the interview itself is
-  // complete. Completion is terminal (interface contract S-1), and the Shell
-  // lock row of 2.3 opens on COMPLETE, BUILDING, BUILT, PLACEHOLDER and
-  // DECLARED, so a completed interview whose build receipt has drifted must
-  // not be locked out of its own dashboard. An interview that was never
-  // completed still needs the receipt, so a half-verified one cannot open it.
+  // complete (handled above by ev.interviewComplete).
   if (status === 'BUILT') return bs.interviewComplete === true || verifiedBuild(bs);
   return opensShell(status);
 }
@@ -98,7 +105,20 @@ export async function refreshInterviewGate(): Promise<void> {
     } catch { /* An absent cookie also preserves the middleware's locked state. */ }
     return;
   }
-  const complete=priorCompletion(context) !== null || (context.kind==='self' ? deriveInterviewComplete() : getClient(context.clientId!)?.interview_complete===true);
+  let priorDeclared = false;
+  try { priorDeclared = priorCompletion(context) !== null; } catch { /* treats declaration-table outage as absent */ }
+  let complete = priorDeclared;
+  if (!complete) {
+    if (context.kind === 'self') {
+      try {
+        const ev = evaluateSelfInterviewCompletion(context, { subject: context.subject });
+        if (ev.retryable) return; // unavailable: leave the gate locked and retry later
+        complete = shellOpenForEvaluation(ev);
+      } catch { complete = false; }
+    } else {
+      complete = getClient(context.clientId!)?.interview_complete === true;
+    }
+  }
   const scope=`${context.tenantId}:${context.installationId}:${context.host}`;
   const { value, maxAge } = await signInterviewToken(complete,scope);
   try {
