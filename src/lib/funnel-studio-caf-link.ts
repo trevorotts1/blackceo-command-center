@@ -128,6 +128,15 @@ export function cafSignInOnBox(): CafSignInOnBox {
   return { values, ready: found.location_id !== null && found.private_token !== null };
 }
 
+/** What the owner can do about a refusal, in this Command Center's own words. */
+const REFUSED: Record<string, string> = {
+  caf_account_taken: 'This Convert & Flow account is linked to another company in Funnel Studio, so it was not linked here.',
+  caf_another_account: 'Funnel Studio already works with another Convert & Flow account for your company, so nothing was changed.',
+  caf_account_not_confirmed:
+    'Convert & Flow did not confirm this location id with this private token, so nothing was changed. The private integration must be allowed to view its own location.',
+  caf_not_answering: 'Convert & Flow did not answer, so nothing was changed. Try again in a minute.',
+};
+
 async function postToApp(
   url: string,
   body: unknown,
@@ -151,7 +160,7 @@ async function postToApp(
     // Only the app's short code is passed on, never its text: that answer follows a request holding the values.
     const code = typeof json.refusal === 'string' && /^[a-z_]{1,64}$/.test(json.refusal) ? json.refusal : 'link_failed';
     const status = response.status >= 400 && response.status < 500 ? response.status : 502;
-    throw new FunnelStudioError(status, code, `Funnel Studio did not accept the sign-in (${code.replace(/_/g, ' ')}).`);
+    throw new FunnelStudioError(status, code, REFUSED[code] ?? `Funnel Studio did not accept the sign-in (${code.replace(/_/g, ' ')}).`);
   }
   return { response, json };
 }

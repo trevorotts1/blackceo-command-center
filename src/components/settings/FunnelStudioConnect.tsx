@@ -24,8 +24,19 @@ interface CafSignInAnswer {
   values?: { name: string; found: boolean }[];
   ready?: boolean;
   linked?: boolean;
+  nothing_to_move?: boolean;
   message?: string;
 }
+
+interface CampaignsAnswer {
+  campaigns?: number;
+  pages?: number;
+  quizzes?: number;
+  moved?: boolean;
+  message?: string;
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * CCLINK: bring the Convert & Flow sign-in from this box. The owner sees the
@@ -34,13 +45,13 @@ interface CafSignInAnswer {
 function BringCafSignIn() {
   const [found, setFound] = useState<CafSignInAnswer | null>(null);
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState<CafSignInAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const ask = async (send: boolean) => {
     setBusy(true);
     setError(null);
-    setSent(false);
+    setSent(null);
     try {
       const res = await fetch(
         '/api/funnel-studio/link',
@@ -54,7 +65,7 @@ function BringCafSignIn() {
       );
       const body = (await res.json().catch(() => null)) as CafSignInAnswer | null;
       if (!res.ok || !body) throw new Error(body?.message || 'The Convert & Flow sign-in could not be sent.');
-      setSent(body.linked === true);
+      setSent(body.linked ? body : null);
       setFound(body.linked ? null : body);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The Convert & Flow sign-in could not be sent.');
@@ -72,6 +83,9 @@ function BringCafSignIn() {
               ? 'These will be sent to Funnel Studio once. Only the names are shown here.'
               : "This box does not hold the Convert & Flow account's location id and private token, so nothing can be sent. Add them on this box first."}
           </p>
+          {found.ready ? (
+            <p>If this box holds no campaign, Funnel Studio is told so too, and new campaigns then start there.</p>
+          ) : null}
           {found.ready && found.values?.some((value) => !value.found) ? (
             <p>Funnel Studio will ask you to sign in to Convert &amp; Flow before it puts the first page there.</p>
           ) : null}
@@ -116,9 +130,101 @@ function BringCafSignIn() {
       )}
       {sent ? (
         <p className="text-emerald-700" role="status">
-          Convert &amp; Flow is linked in Funnel Studio.
+          Convert &amp; Flow is linked in Funnel Studio.{' '}
+          {sent.nothing_to_move
+            ? 'Nothing on this box is left to move. If Funnel Studio is not on yet, BlackCEO support can switch it on now.'
+            : 'Next, move your campaigns below.'}
         </p>
       ) : null}
+      {error ? (
+        <p className="text-red-600" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Move this box's campaigns into Funnel Studio: the owner sees how many there
+ * are, then says yes. Pressing again after a failure goes on where it stopped.
+ */
+function MoveCampaigns() {
+  const [found, setFound] = useState<CampaignsAnswer | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const ask = async (move: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = move
+        ? await fetch('/api/funnel-studio/link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ owner_approved: true, what: 'campaigns' }),
+          })
+        : await fetch('/api/funnel-studio/link?what=campaigns', { cache: 'no-store' });
+      const body = (await res.json().catch(() => null)) as CampaignsAnswer | null;
+      if (!res.ok || !body) throw new Error(body?.message || 'The answer did not arrive. Press again; nothing is moved twice.');
+      setFound(body);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The answer did not arrive. Press again; nothing is moved twice.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const campaigns = found?.campaigns ?? 0;
+  return (
+    <div className="space-y-3 text-sm text-gray-700">
+      {found?.moved ? (
+        <p className="text-emerald-700" role="status">
+          Your campaigns are in Funnel Studio. If it is not on yet, BlackCEO support can switch it on now.
+        </p>
+      ) : found ? (
+        <>
+          <p>
+            {campaigns > 0
+              ? `This box holds ${count(campaigns, 'campaign', 'campaigns')}. They move to Funnel Studio once. This box keeps them to read and no longer changes them.`
+              : 'This box holds no campaign, so there is nothing to move. Funnel Studio only needs to be told.'}{' '}
+            New campaigns then start in Funnel Studio.
+          </p>
+          {found.pages || found.quizzes ? (
+            <p>
+              This box also holds {count(found.pages ?? 0, 'page', 'pages')} and {count(found.quizzes ?? 0, 'quiz', 'quizzes')}. Those
+              stay here to read and are not in Funnel Studio.
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => ask(true)}
+              disabled={busy}
+              className="rounded-xl bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {busy ? 'Moving…' : campaigns > 0 ? 'Yes, move them' : 'Yes, tell Funnel Studio'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFound(null)}
+              disabled={busy}
+              className="rounded-xl border border-gray-300 px-4 py-2 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => ask(false)}
+          disabled={busy}
+          className="rounded-xl border border-gray-300 px-4 py-2 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+        >
+          {busy ? 'Looking…' : 'Move my campaigns from this box'}
+        </button>
+      )}
       {error ? (
         <p className="text-red-600" role="alert">
           {error}
@@ -215,6 +321,7 @@ export default function FunnelStudioConnect({ initialStatus }: FunnelStudioConne
             </div>
           </div>
           <BringCafSignIn />
+          <MoveCampaigns />
           </>
         ) : (
           <form onSubmit={connect} className="space-y-3">
