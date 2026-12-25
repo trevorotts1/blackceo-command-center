@@ -5,7 +5,7 @@
  */
 import { execFile } from 'node:child_process';
 import { resolveFunnelEngine } from '@/lib/funnel-engine-path';
-import { tenantRegistration } from '@/lib/auth/tenant-context';
+import { tenantRegistration, type TenantContext } from '@/lib/auth/tenant-context';
 import { FunnelStudioError, loadFunnelStudioPairing, type FunnelStudioPairing } from '@/lib/funnel-studio-pair';
 
 /** The company id the box's engine uses, or null when this box has no clear own company. */
@@ -15,6 +15,13 @@ export function ownCompany(pairing: FunnelStudioPairing): string | null {
   } catch {
     return null;
   }
+}
+
+/** The Funnel Studio answers are given to the paired company only; for another company this is the answer instead. Null: go on. */
+export function notThePairedCompany(ctx: TenantContext): { error: string; message: string } | null {
+  const pairing = loadFunnelStudioPairing();
+  if (!pairing || ctx.companyId === ownCompany(pairing)) return null;
+  return { error: 'move_other_company', message: 'That is not the company this Command Center is connected to the app for.' };
 }
 
 export interface CampaignsOnBox {

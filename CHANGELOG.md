@@ -1,6 +1,10 @@
 ## [v8.0.67] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.66
 
 - Merge pull request #1108 from trevorotts1/batch/blackceo-command-center/20261225-192243-n1
+## [Unreleased] - 2026-12-25 - The Funnel Studio pass and pairing answers are given to the paired company only
+
+- `POST /api/funnel-studio/pass` and `GET /api/funnel-studio/pair` answer the paired company, by the verified sign-in; any other company gets `403 move_other_company`. The link route uses the same shared check, `notThePairedCompany` in `src/lib/funnel-studio-campaigns.ts`. A Command Center with one company, or with no connection yet, answers as before.
+- Test: `tests/unit/funnel-studio-pair.test.ts`.
 
 ## [v8.0.66] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.65
 
