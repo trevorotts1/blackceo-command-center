@@ -608,6 +608,31 @@ DEPT_DOMAIN_TAGS = {
 # returns {} so every lookup falls back to [] — never a crash, never a write.
 _DEPT_HOME_INDEX = None
 
+# Z16 (2026-12-13): the same bytes also ship EMBEDDED under a presentation
+# package, where "one folder up from scripts/" is <resources>/ — a directory
+# that package has never carried the map in. The selector then lost every
+# department lookup (index 0 entries) while the canonical copy answered 103,
+# so the department and the dashboard picked different coaching pools from the
+# same selector. The map ships beside the selector in every embed, so the walk
+# is: the historical parent, then each ancestor up to three (the package keeps
+# it at resources/department-groups.json). First hit wins, so the canonical
+# install resolves exactly as before; a missing map still returns {}.
+_DEPT_GROUPS_DIRS_UP = (2, 1, 3)
+
+
+def _dept_groups_path() -> Path:
+    """The nearest department-groups.json above this file (see _DEPT_GROUPS_DIRS_UP).
+
+    Returns the historical parent path when none exists, so the caller's
+    is_file() test stays the single "is there a map" answer.
+    """
+    here = Path(__file__).resolve()
+    for up in _DEPT_GROUPS_DIRS_UP:
+        candidate = here.parents[up - 1] / "department-groups.json"
+        if candidate.is_file():
+            return candidate
+    return here.parent.parent / "department-groups.json"
+
 
 def _dept_home_index() -> dict:
     """identity -> home department id, from department-groups.json.
@@ -622,7 +647,7 @@ def _dept_home_index() -> dict:
         return _DEPT_HOME_INDEX
     index: dict = {}
     try:
-        groups_path = Path(__file__).resolve().parent.parent / "department-groups.json"
+        groups_path = _dept_groups_path()
         data = json.loads(groups_path.read_text(encoding="utf-8"))
         for dept_id, group in (data.get("departments") or {}).items():
             if not isinstance(group, dict):
@@ -636,6 +661,62 @@ def _dept_home_index() -> dict:
         index = {}
     _DEPT_HOME_INDEX = index
     return index
+
+
+def _dept_physical_home() -> dict:
+    """identity -> the department whose FOLDER holds it, when that is not its owning
+    department (General Task: owned by `general`, folder under `operations-delivery`).
+
+    Read from department_groups.PHYSICAL_HOME when that loader is importable beside this
+    file (the loader value wins when present). The packaged embed has no loader beside
+    it, so it carries an inline fallback of the same one-entry value
+    {'general-task': 'operations-delivery'} — PHYSICAL_HOME appears twice in the file
+    (definition site + inline fallback) and the text says so."""
+    try:
+        import department_groups  # type: ignore  # local module, same folder
+        return dict(getattr(department_groups, "PHYSICAL_HOME", {}) or {})
+    except Exception:
+        # ponytail: package embed has no department_groups.py; inline fallback keeps
+        # union parity. Upgrade: ship loader beside embed selector in vendoring pass.
+        return {"general-task": "operations-delivery"}
+
+def _dept_union_from_groups(department: str) -> list:
+    """WS13 (Dec 8): the ordered UNION of everything a department SERVES, generated from
+    department-groups.json by this one function so the five persona maps cannot drift.
+
+    "Serves" is its own specialties, plus every identity whose PHYSICAL_HOME is this
+    department (General Task is owned by `general` but its folder, and so its work, sits
+    under operations-delivery — T7/T8/T12 define the union that way and T11 reads THIS
+    function's answer, so the two cannot disagree).
+
+    Returns [] when the id is not one of the eleven department ids, when the file cannot be
+    read, or when nothing it serves has a pool. An empty answer means 'this is not a
+    department id' (the caller keeps its current behaviour); it is never narrowed to
+    ['leadership'] and never replaces a specialty's own entry.
+    """
+    if not department:
+        return []
+    try:
+        groups_path = _dept_groups_path()
+        data = json.loads(groups_path.read_text(encoding="utf-8"))
+        groups = data.get("departments") or {}
+    except Exception:
+        return []
+    group = groups.get(department)
+    if not isinstance(group, dict):
+        return []
+    identities = [s for s in (group.get("specialties") or []) if isinstance(s, str)]
+    for identity, home in _dept_physical_home().items():
+        if home == department and identity not in identities:
+            identities.append(identity)
+    tags = []
+    for identity in identities:
+        pool = DEPT_DOMAIN_TAGS.get(identity)
+        for t in (pool or []):
+            n = _norm_tag(t)
+            if n and n not in tags:
+                tags.append(n)
+    return tags
 
 
 def _dept_tags(department: str) -> list:
@@ -660,6 +741,13 @@ def _dept_tags(department: str) -> list:
         inherited = DEPT_DOMAIN_TAGS.get(home)
         if inherited:
             return list(inherited)
+    # WS13 item 2: a TRULY unknown id still falls back ([] = no department filter),
+    # and it is LOGGED with the id so a routing fault is visible instead of silent.
+    # A known department is never logged: its own row or its home answers above.
+    if department not in _dept_home_index():
+        print(f"[persona-selector] WARN: unknown department id {department!r} — "
+              f"no department filter (Stage B keys off the task category alone)",
+              file=sys.stderr)
     return []
 
 
@@ -723,12 +811,36 @@ _NO_SHRINK_RETIRED_TAGS = {
 }
 
 
+# A department-group identifier (ROW D3): the ten departments + general. Their heads
+# did not exist when _NO_SHRINK_FILTERED_TEAMS was frozen, so the membership gate
+# below dropped every one of them to [] — the generic pool — while T7/T8 stayed
+# green because they read DEPT_DOMAIN_TAGS and never the function Stage B calls.
+# A department id is filtered, never unfiltered: its DEPT_DOMAIN_TAGS entry is the
+# union of its specialties, which is already the no-shrink answer for it, and a
+# department that inherited tags never had an unfiltered past to preserve.
+_DEPARTMENT_GROUP_IDS = frozenset((
+    "creative-media",
+    "customer-success",
+    "finance-legal",
+    "leadership-planning",
+    "marketing-growth",
+    "operations-delivery",
+    "personal-assistance",
+    "quality-reliability",
+    "sales-partnerships",
+    "technology-automation",
+))
+
 def _stage_b_dept_tags(department: str) -> list:
     """Department tags Stage B filters by (NO-SHRINK rule above).
 
     [] means "no department filter" (the full pool, task category permitting).
     """
-    if not department or department not in _NO_SHRINK_FILTERED_TEAMS:
+    if not department:
+        return []
+    if department not in _NO_SHRINK_FILTERED_TEAMS:
+        if department in _DEPARTMENT_GROUP_IDS:
+            return list(_dept_tags(department))
         return []
     tags = list(_dept_tags(department))
     for t in _NO_SHRINK_RETIRED_TAGS.get(department, []):
@@ -821,6 +933,15 @@ PERSPECTIVE_BONUS_PER_TAG = 0.025 # per overlapping lens, summed then capped
 # pool either way.
 SHORTLIST_FAVOR_BONUS = 0.02
 HOME_DEPT_FAVOR_BONUS = 0.03  # D-05: favor-only nudge for the team's own domains
+# Z27: a specialty (custom-tag) match names the TOPIC; on a craft task the CRAFT
+# decides who does the work. Without this factor a finance persona whose
+# 'cash-flow' tag matched an SEO blog request out-scored every copywriter (C07),
+# and a launch-marketing persona beat the film editor on a montage request (C16)
+# — the topic bonus (cap 0.40) swamped the craft-domain bonus (cap 0.18) for a
+# persona whose domains are disjoint from the task's craft. 0.25 leaves an
+# off-craft topic match at most 0.10, below a full craft match (0.18). Still
+# additive-only and never-to-zero: the persona stays in the pool and still scores.
+CRAFT_OFFDOMAIN_SPECIALTY_FACTOR = 0.25
 
 # Maps each perspectiveTags vocab entry → task-text trigger phrases. Only the lens
 # a task EXPLICITLY invokes earns a bonus; no match → 0.0 for everyone.
@@ -2714,6 +2835,14 @@ def select_persona(task: str, department: str, mode: str, weights: dict,
     # persona can win a craft task on a near-tie. Nudge personas whose domains
     # overlap the team's home-department tags up by a small, CAPPED amount.
     # It FAVORS, it never limits: no persona is removed, filtered or zero-scored.
+    #
+    # Z27: GRADED by the share of the team's own domains the persona carries
+    # (cap * |overlap| / |home tags|), the same shape as craft_domain_bonus().
+    # A FLAT bonus treated one accidental tag overlap the same as a persona that
+    # lives in the team's whole domain set, so on "Plan the logistics for the
+    # live workshop event" a marketing persona (strategy-innovation only) tied
+    # the operations personas it should have lost to (C60). The cap is
+    # unchanged, so this re-ranks ties and never inflates scores.
     _home_tags = {_norm_tag(t) for t in _dept_tags(department)}
     _pc_home = paths.get("persona_categories")
     if _home_tags and _pc_home and Path(_pc_home).exists():
@@ -2724,10 +2853,13 @@ def select_persona(task: str, department: str, mode: str, weights: dict,
         for s in scored:
             _info = _home_meta.get(s["persona_id"], {}) or {}
             _ptags = {_norm_tag(t) for t in (_info.get("domain") or [])}
-            if _ptags & _home_tags:
-                s["home_dept_favor_bonus"] = HOME_DEPT_FAVOR_BONUS
-                s["base_score"] = round(s["base_score"] + HOME_DEPT_FAVOR_BONUS, 4)
-                s["score"] = round(s["score"] + HOME_DEPT_FAVOR_BONUS, 4)
+            _overlap = _ptags & _home_tags
+            if _overlap:
+                _favor = round(HOME_DEPT_FAVOR_BONUS * len(_overlap) / len(_home_tags), 4)
+                if _favor > 0.0:
+                    s["home_dept_favor_bonus"] = _favor
+                    s["base_score"] = round(s["base_score"] + _favor, 4)
+                    s["score"] = round(s["score"] + _favor, 4)
 
     # ── Specialty (custom-tag) specialist bonus — DEPARTMENT-AGNOSTIC, additive-only ──
     # Reward the persona whose DISTINCTIVE custom[] specialty tags the task explicitly
@@ -2736,6 +2868,13 @@ def select_persona(task: str, department: str, mode: str, weights: dict,
     # true specialist beats a generic on-brand persona REGARDLESS of department. A task
     # that names no custom tag yields an empty hit set -> +0.0 for everyone (inert on
     # ordinary tasks). Never reduces, eliminates, or zero-scores any persona.
+    #
+    # Z27: on a CRAFT task (CRAFT_PRIMARY_DOMAINS has this category) a specialty
+    # match on a persona whose OWN domains are disjoint from that craft is a TOPIC
+    # signal, not a craft claim — it is scaled by CRAFT_OFFDOMAIN_SPECIALTY_FACTOR
+    # and the reason is recorded, so the craft specialist wins the craft task while
+    # the off-craft expert still scores, stays in the pool and is still reported.
+    # Craft tasks only: on a strategy/sales/finance task the factor never applies.
     pc_file_sp = paths.get("persona_categories")
     personas_meta_sp: dict = {}
     if pc_file_sp and Path(pc_file_sp).exists():
@@ -2751,10 +2890,16 @@ def select_persona(task: str, department: str, mode: str, weights: dict,
             if hits:
                 sbonus = specialty_domain_bonus(len(hits), s["layers"]["task_fit"])
                 if sbonus > 0.0:
-                    s["specialty_tag_bonus"] = round(sbonus, 4)
-                    s["specialty_tags_matched"] = sorted(hits)
-                    s["base_score"] = round(s["base_score"] + sbonus, 4)
-                    s["score"] = round(s["score"] + sbonus, 4)
+                    _pdom = {_norm_tag(t) for t in (pinfo.get("domain") or [])}
+                    _off = bool(craft_primary) and not (_pdom & craft_primary)
+                    if _off:
+                        sbonus = round(sbonus * CRAFT_OFFDOMAIN_SPECIALTY_FACTOR, 4)
+                        s["specialty_craft_offdomain"] = True
+                    if sbonus > 0.0:
+                        s["specialty_tag_bonus"] = round(sbonus, 4)
+                        s["specialty_tags_matched"] = sorted(hits)
+                        s["base_score"] = round(s["base_score"] + sbonus, 4)
+                        s["score"] = round(s["score"] + sbonus, 4)
 
     # ── SOP persona-hint bonus (F3.4 / F4.2) — additive-only, never-to-zero ────
     # Reward a persona the governing SOP explicitly hinted (sops.persona_hints).
@@ -2891,6 +3036,36 @@ def select_persona(task: str, department: str, mode: str, weights: dict,
             "variety_factor": top.get("variety_factor", 1.0),
         },
         "breakdown": {"top_3": scored[:3]},
+    }
+    # Z27 B3: the compact selection reason + the visible fallback. Every bonus that
+    # moved this pick is named with its value, so a reader can see WHY the persona
+    # won without re-deriving the ranking. `fallback` appears only when a real
+    # signal was absent (off-craft topic match downgraded, or no meaning ranking),
+    # never as a silent substitution — the chosen persona is always the scored one.
+    _reasons = []
+    for _k, _label in (("craft_domain_bonus", "craft-domain match"),
+                       ("specialty_tag_bonus", "named specialty"),
+                       ("home_dept_favor_bonus", "team-domain overlap"),
+                       ("shortlist_favor_bonus", "department shortlist"),
+                       ("sop_hint_bonus", "SOP persona hint"),
+                       ("perspective_bonus", "audience perspective"),
+                       ("appendix_completeness_bonus", "complete playbook appendix")):
+        _v = top.get(_k)
+        if _v:
+            _reasons.append("%s (+%.3f)" % (_label, _v))
+    result["selection_reason"] = ("picked on " + ", ".join(_reasons)) if _reasons else (
+        "picked on task fit and company fit — no craft, specialty, shortlist or SOP signal")
+    if top.get("specialty_craft_offdomain"):
+        result["selection_reason"] += (
+            "; named-specialty match was off this task's craft and was down-weighted")
+    # `fallback_state`, never `fallback` — that key is the F3.2 degradation signal
+    # _selection_is_degraded() reads, and reporting a healthy pick as degraded would
+    # turn every --strict consumer non-zero.
+    result["fallback_state"] = {
+        "meaning_ranking": not have_semantic_rank,
+        "off_craft_specialty": bool(top.get("specialty_craft_offdomain")),
+        "pool": funnel.get("pool", len(all_personas)),
+        "candidates": len(personas),
     }
     # P-05: the tie is reported on the selection itself (not only in the warning),
     # so a caller can treat an honest tie differently from a confident pick even
@@ -3138,6 +3313,48 @@ def _strict_exit(strict: bool, degraded: bool) -> int:
     return STRICT_DEGRADED_EXIT if (strict and degraded) else 0
 
 
+def pool_for(identity: str, as_json: bool = True, categories_data=None, candidates=None) -> int:
+    """WS13 check R2/R3 (Dec 8): the ORDERED persona pool for a specialty or department id.
+
+    A department id is resolved FIRST by the generated union (_dept_union_from_groups), so
+    a department never falls to the generic ['leadership'] pool; a specialty id keeps its own
+    entry byte-for-byte (_dept_tags). The answer is the ordered list of persona ids Stage B
+    would keep for that id with no task text, from persona-categories.json. Read-only: no
+    model call, no DB read, no write.
+    """
+    ident = _norm_tag(identity)
+    home = _dept_home_index() or {}
+    is_dept = ident in home and home.get(ident) == ident
+    tags = (_dept_union_from_groups(ident) if is_dept else []) or _dept_tags(ident)
+    if categories_data is None:
+        try:
+            cat_path = Path(__file__).resolve().parent.parent.parent / "22-book-to-persona-coaching-leadership-system" / "persona-categories.json"
+            categories_data = json.loads(cat_path.read_text(encoding="utf-8"))
+        except Exception:
+            categories_data = {}
+    personas_data = categories_data.get("personas", {}) or categories_data
+    if candidates is None:
+        candidates = sorted(personas_data.keys()) if isinstance(personas_data, dict) else []
+    tagset = {_norm_tag(t) for t in (tags or []) if t}
+    pool = []
+    for c in candidates:
+        info = personas_data.get(c, {}) if isinstance(personas_data, dict) else {}
+        raw = (info.get("domain") or info.get("domain_tags") or info.get("tags") or [])
+        if isinstance(raw, str):
+            raw = [raw]
+        ptags = {_norm_tag(t) for t in (raw if isinstance(raw, (list, tuple, set)) else [raw]) if t}
+        if not tagset or (ptags & tagset):
+            pool.append(c)
+    out = {"id": ident, "kind": "department" if is_dept else "specialty", "tags": tags, "pool": pool, "count": len(pool)}
+    if as_json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        print("%s (%s): %d persona(s); tags: %s" % (ident, out["kind"], out["count"], ", ".join(tags) or "none"))
+        for p in pool:
+            print("  " + p)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="v2.1-aware persona selector (stickiness + adaptive weights + behavioral profile)")
     parser.add_argument("--mode", default="select",
@@ -3250,8 +3467,17 @@ def main():
                              "forced. Accepts an inline JSON string or a @path to "
                              "a JSON file.")
     parser.add_argument("--no-llm", action="store_true",
-                        help="(--combined) force deterministic heuristic "
+                             help="(--combined) force deterministic heuristic "
                              "decomposition (no LLM call).")
+    parser.add_argument("--pool-for", default=None, metavar="ID",
+                        help="WS13 (Dec 8) checks R2/R3: print the ORDERED persona pool for a specialty or "
+                             "department id and exit. Read-only: makes no model call, writes nothing.")
+    # The spec spells the check `--pool-for <id> --json`. --json is an alias for
+    # --format json so that exact command line works; it only selects the output
+    # spelling and is inert everywhere else.
+    parser.add_argument("--json", action="store_true",
+                        help="Alias for --format json (WS13 R2/R3 spells the check "
+                             "`--pool-for <id> --json`).")
     parser.add_argument("--no-record", action="store_true",
                         help="Dry-run / no-persist: skip ALL DB + selection-log writes "
                              "(persona_assignment, persona_selection_log, and the "
@@ -3265,6 +3491,8 @@ def main():
     parser.add_argument("--task-output-file", help="(record-completion) path to task output file")
     parser.add_argument("--task-output", help="(record-completion) inline task output")
     args = parser.parse_args()
+    if getattr(args, "json", False):
+        args.format = "json"
 
     # PRD 1.5: normalise --department to the canonical slug form immediately after
     # parsing, before ANY DB write, stickiness key, or dir lookup.  This ensures
@@ -3276,6 +3504,11 @@ def main():
         if not args.department:
             print(json.dumps({"error": f"Invalid --department value {_raw_dept!r}: normalises to empty string"}))
             return 1
+
+    # WS13 checks R2/R3: --pool-for prints the pool and exits. Read-only: no DB, no model call, no write.
+    if args.pool_for:
+        pool_for(args.pool_for, as_json=(args.format == "json"))
+        return 0
 
     paths = get_openclaw_paths()
     _assert_persona_categories_canonical(paths)

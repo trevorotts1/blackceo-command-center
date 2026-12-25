@@ -445,6 +445,34 @@ def _telemetry_mirror_config() -> Optional[Dict[str, str]]:
         return None
     return {"base_url": base, "token": token, "secret": secret}
 
+def _cc_host_header(url):
+    """{"Host": <public host>} for a loopback Command Center call on a box whose
+    tenant registry has no loopback entry (else the call gets 403
+    unverified_tenant_registration), or {}. Uses shared-utils/cc_loopback_host.py;
+    when that is not found, no Host is sent (the old behaviour). Never raises."""
+    fn = getattr(_cc_host_header, "_fn", None)
+    if fn is None:
+        fn = lambda _url: {}  # noqa: E731
+        import importlib.util, os, pathlib
+        roots = [*pathlib.Path(__file__).resolve().parents,
+                 pathlib.Path(os.path.expanduser("~/.openclaw/skills")), pathlib.Path("/data/.openclaw/skills")]
+        for helper in (r / "shared-utils" / "cc_loopback_host.py" for r in roots):
+            if helper.is_file():
+                try:
+                    spec = importlib.util.spec_from_file_location("cc_loopback_host", helper)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    fn = mod.host_header_for
+                except Exception:
+                    pass
+                break
+        _cc_host_header._fn = fn
+    try:
+        return fn(url)
+    except Exception:
+        return {}
+
+
 def _post_stage_timings_cc(rows: List[Dict[str, Any]]) -> None:
     """FIX 5 (emitter): POST stage-timing rows to the CC ingest route.
 
@@ -475,6 +503,7 @@ def _post_stage_timings_cc(rows: List[Dict[str, Any]]) -> None:
                 headers["Authorization"] = f"Bearer {cfg['token']}"
             headers["x-webhook-signature"] = hmac.new(
                 cfg["secret"].encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+            headers.update(_cc_host_header(url))
             req = urllib.request.Request(url, data=raw_body, headers=headers,
                                          method="POST")
             try:
@@ -2649,10 +2678,37 @@ class Engine:
         except Exception:  # noqa: BLE001 -- context build never blocks
             _scoped_context = None
         try:
-            persona.resolve_for_phase(self.run_dir, phase.id,
-                                      persona_context=_scoped_context)
+            _resolved_bundle = persona.resolve_for_phase(
+                self.run_dir, phase.id, persona_context=_scoped_context)
         except (RuntimeError, TimeoutError) as exc:
             return self._fail_unit(phase, f"persona governance: {exc}")
+        # Z17/D1 — ONE write path through the engine: persona.py no longer
+        # writes state.json itself (its private load/save was erased by the
+        # engine's next checkpoint). Stamp bundle+decision on the
+        # authoritative in-memory record under the lock (FIX 109 pattern).
+        if isinstance(_resolved_bundle, dict):
+            try:
+                from . import persona_decision as _pd
+                _ctx = _scoped_context if isinstance(_scoped_context, dict) else {}
+                _decision = _pd.build(
+                    _resolved_bundle, phase=phase.id,
+                    executor=(_ctx.get("execution_persona") or {}).get("role", "") or "",
+                    executor_source=("persona_context.execution_persona"
+                                     if _ctx.get("execution_persona") else "unrecorded"),
+                    audience=str((_ctx.get("audience") or {}).get("value") or ""),
+                    audience_source=str((_ctx.get("audience") or {}).get("source") or ""),
+                    override=str((_ctx.get("client_voice") or {}).get("owner_voice", "") or ""),
+                    override_source=str((_ctx.get("client_voice") or {}).get("owner_voice_source", "") or ""),
+                    revision=str(_ctx.get("context_hash") or ""),
+                    revision_source="persona_context.context_hash",
+                    source=persona._decision_source(_resolved_bundle))
+                with self._state_lock:
+                    _ps = self._phase_state(phase.id)
+                    _ps["persona_bundle"] = _resolved_bundle
+                    _ps["persona_decision"] = _decision
+                    self.store.save(self.state)
+            except Exception:  # noqa: BLE001 -- record is additive, never blocks
+                pass
 
         with self._state_lock:
             if phase.id == "P4-RENDER" and self.board:
