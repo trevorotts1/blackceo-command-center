@@ -142,6 +142,13 @@ export function loadHqRosterFromDb(db: Database.Database, companyId: string): Hq
   }
 
   const installed = installedRuntimeIds();
+  // A box with no runtime directory tree has no runtime to resolve. Skipping the
+  // per-agent probe then is both faster and honest; it also avoids the resolver's
+  // loud "no specialist runtime" diagnostics on every HQ snapshot of such a box.
+  let hasRuntimeAgentsDir = false;
+  try {
+    hasRuntimeAgentsDir = fs.statSync(path.join(resolveOpenClawRuntimeRoot(), 'agents')).isDirectory();
+  } catch { hasRuntimeAgentsDir = false; }
   const rosterAgents: HqRosterAgentRow[] = agentRows.map((agent) => ({
     id: agent.id,
     workspaceId: agent.workspace_id,
@@ -152,7 +159,7 @@ export function loadHqRosterFromDb(db: Database.Database, companyId: string): Hq
     observedAt: typeof agent.updated_at === 'string' ? agent.updated_at : null,
     staffingRaw: typeof agent.specialist_type === 'string' ? agent.specialist_type : null,
     openclawAgentId: agent.openclaw_agent_id ?? null,
-    resolvedRuntimeId: resolvedRuntimeId(agent, agent.workspace_id),
+    resolvedRuntimeId: hasRuntimeAgentsDir ? resolvedRuntimeId(agent, agent.workspace_id) : null,
     activeTaskIds: activeByAgent.get(agent.id) ?? [],
   }));
 
