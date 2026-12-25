@@ -47,6 +47,8 @@ const MESSAGES: Record<string, string> = {
   identity_switch_requires_signout: 'You are already signed in as a different person. Sign out first, then open this link again. Sessions are never merged automatically.',
   owner_bearer_not_accepted: 'This request carried a server credential, not a browser sign-in. Open the link in a browser.',
   owner_session_unavailable: 'Sign-in is temporarily unavailable on this installation. Try again in a moment.',
+  owner_mapping_unavailable:
+    'Owner sign-in is not fully configured on this installation yet. Ask your operator to run the owner-mapping check, then open the private link again.',
 };
 
 export default function OwnerLoginPage() {
@@ -182,6 +184,7 @@ export default function OwnerLoginPage() {
 
         <p className="owner-login__hint">
           Sign-in links work once and expire after ten minutes. If yours has expired, ask your operator for a fresh one.
+          If Cloudflare just asked you to sign in, you are back in the right place: reopen the private link and press Sign in again.
         </p>
       </div>
     </main>

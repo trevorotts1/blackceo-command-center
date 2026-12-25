@@ -375,6 +375,34 @@ export function ownerSendsHeld(): boolean {
  * "the owner" (it records an undeliverable instead). Never guesses from
  * allowFrom order or from whichever chat has a session.
  */
+/**
+ * The explicit owner record exactly as recorded, WITHOUT the operator-id filter.
+ * Used only by the scoped owner mapping (src/lib/auth/owner-mapping.ts): an
+ * operator id may become the owner only through that validated record, never
+ * by inference from the id alone.
+ */
+export function resolveExplicitOwnerChatId(): string | null {
+  const key = 'OPENCLAW_OWNER_CHAT_ID';
+  const root = path.dirname(resolveWorkspaceBase());
+  const sources: Array<() => unknown> = [
+    () => process.env[key],
+    () => readDotenvVar(path.join(process.cwd(), '.env.local'), key),
+    () => configEnvVar(key),
+    () => readDotenvVar(path.join(root, 'secrets', '.env'), key),
+    () => readBuildState().ownerChat,
+  ];
+  for (const source of sources) {
+    const id = normalizeChatId(source() ?? '');
+    if (id) return id;
+  }
+  return null;
+}
+
+/** True only for a known operator id (the inverse guard); used by owner mapping. */
+export function isKnownOperatorChatId(v: unknown): boolean {
+  return !!validOperatorChatId(v);
+}
+
 export function resolveOwnerChatId(): string | null {
   const key = 'OPENCLAW_OWNER_CHAT_ID';
   const root = path.dirname(resolveWorkspaceBase());
