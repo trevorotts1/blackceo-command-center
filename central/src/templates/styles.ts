@@ -144,4 +144,9 @@ export const styles = String.raw`.ats-frame{container-type:inline-size;width:100
 .ats-frame.ats-live .ats-hero .ats-action{position:static}
 .ats-frame.ats-live .ats-hero details[open]{max-height:min(70svh,32rem)}
 }
+
+/* Enlarged text can make the sticky action taller than the free space above
+   the copy. The browser script sets data-action-static in that case so the
+   page scrolls normally instead of the action covering the heading. */
+.ats-frame.ats-live[data-action-static] .ats-hero .ats-action{position:static}
 `;
