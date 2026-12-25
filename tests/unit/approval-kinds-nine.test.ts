@@ -14,6 +14,7 @@
 import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { getDb } from '../../src/lib/db';
 import { migrations } from '../../src/lib/db/migrations';
@@ -24,7 +25,7 @@ import type { TenantContext } from '../../src/lib/auth/tenant-context';
 const HELPER_KINDS = [
   'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
   'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
-  'traffic_routing', 'paid_launch', 'report_delivery',
+  'traffic_routing', 'paid_launch', 'report_delivery', 'copy',
 ] as const;
 
 const AGENT: TenantContext = {
@@ -32,6 +33,7 @@ const AGENT: TenantContext = {
   kind: 'self', subject: 'operator:api', host: 'cc.f2.test', installationId: 'install-f2',
 };
 const PLAN = 'a1b2c3d4'.padEnd(64, '9');
+const COPY_WORDS = 'status: APPROVED\n\nBake better bread.\n';
 
 function body(kind: string, i: number) {
   return {
@@ -39,6 +41,7 @@ function body(kind: string, i: number) {
     plan_sha256: PLAN, title: `Approval for ${kind}`,
     summary: `Owner approval request of kind ${kind}.`, requested_by: 'agent',
     ...(kind === 'paid_asset_budget' ? { cap_minor: 2500, currency: 'USD' } : {}),
+    ...(kind === 'copy' ? { plan_sha256: createHash('sha256').update(COPY_WORDS).digest('hex'), preview: { text: COPY_WORDS } } : {}),
   };
 }
 
@@ -75,6 +78,7 @@ test('the approval_requests table accepts all nine kinds after the new migration
   assert.ok(funnelKinds, 'this suite assumes migration approval_kinds_funnel_three exists');
   funnelKinds.up(db);
   assert.doesNotThrow(() => funnelKinds.up(db), 'a re-run must be a no-op');
+  migrations.find((m) => m.name === 'approval_kinds_copy')!.up(db);
   db.prepare(`INSERT INTO approval_requests (request_id, tenant_id, kind, location_id, action, object_key,
     plan_sha256, title, summary, requested_by, expires_at, created_at)
     VALUES ('keep-me','t','publish','l','a','o',?,'T','S','agent','2099-01-01','2026-01-01')`).run(PLAN);
@@ -104,6 +108,7 @@ test('launch_approvals accepts all nine kinds after the new migration, guards in
   const funnelKinds = migrations.find((m) => m.name === 'approval_kinds_funnel_three');
   assert.ok(funnelKinds, 'this suite assumes migration approval_kinds_funnel_three exists');
   funnelKinds.up(db);
+  migrations.find((m) => m.name === 'approval_kinds_copy')!.up(db);
   HELPER_KINDS.forEach((kind, i) => {
     assert.doesNotThrow(() => db.prepare(`INSERT INTO launch_approvals (approval_id, tenant_id,
       client_identity_ref, kind, plan_hash, scope, expires_at, source_message_ref, created_at)
