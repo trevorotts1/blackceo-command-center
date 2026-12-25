@@ -11,3 +11,9 @@ export type Role=keyof typeof actions;
 export function serviceRole(action:string){
  return (Object.keys(actions) as Role[]).find(role=>(actions[role] as string[]).includes(action));
 }
+
+export function serviceCookieAllowed(cookie:string|null){
+ if(cookie===null)return true;
+ const parts=cookie.split(';').map(part=>part.trim()).filter(Boolean);
+ return parts.length>0&&parts.every(part=>part.split('=')[0].trim()==='CF_Authorization');
+}
