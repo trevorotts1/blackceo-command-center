@@ -6,6 +6,9 @@
 
 - `src/lib/funnel-studio-pair.ts`: the live app's address is set to `https://funnel-studio-live.vercel.app`, for every box. A box shows the connect card only when that address answers; an address or `off` set on the box itself still wins.
 - Test: `tests/unit/funnel-studio-pair.test.ts` (`LIVE`).
+## [Unreleased] - 2026-12-24 - Drama Studio phase one: one board card per run
+
+- `src/components/kanban/DramaRunCard.tsx`, `src/components/kanban/run-columns.ts`, `src/components/MissionQueue.tsx`, `src/lib/ad-campaigns.ts`, `src/app/api/ad-campaigns/[id]/decision/route.ts`: a Drama Studio run that sends the seven columns gets one board card, starting in Questions and moving forward only through the columns; the same run sent again returns the same card. A press on the board's `Needs you` button is kept once in one asked-and-answered row, the first answer wins, and a press after the answer or after the run ended is refused (`409`). A finished run opens again only when the client asks for a change; a `Change ...` option needs the client's words.
 
 ## [v8.0.56] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.55
 
