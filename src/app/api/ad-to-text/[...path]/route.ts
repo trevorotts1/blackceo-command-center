@@ -23,7 +23,7 @@ export const dynamic='force-dynamic';
 type Context={params:Promise<{path:string[]}>};
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 const json=(data:unknown,status=200)=>Response.json(data,{headers,status});
-import {serviceRole} from '@/lib/ad-to-text/service-actions';
+import {serviceRole,serviceCookieAllowed} from '@/lib/ad-to-text/service-actions';
 import {authenticate,consume} from '@/lib/ad-to-text/service-auth';
 const equals=(a:string,b:string)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 async function body(req:NextRequest,limit:number){
@@ -50,7 +50,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   const p=profile(t.companyId),base=boundOrigin(p,t);
   let signedBody='';
   if(worker){
-   requireThat(req.method==='POST'&&!req.headers.has('authorization')&&!req.headers.has('cookie')&&!req.headers.has('origin')&&
+   requireThat(req.method==='POST'&&!req.headers.has('authorization')&&serviceCookieAllowed(req.headers.get('cookie'))&&!req.headers.has('origin')&&
     process.env.DEMO_MODE!=='true'&&req.headers.get('content-type')==='application/json','Service access required.',403);
    signedBody=(await body(req,worker==='PORTAL'?15000000:2097152)).toString('utf8');
    authenticate(req.headers,p,worker,action,signedBody);
