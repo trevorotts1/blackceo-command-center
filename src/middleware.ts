@@ -1,4 +1,4 @@
-import {serviceRole} from '@/lib/ad-to-text/service-actions';
+import {serviceRole,serviceCookieAllowed} from '@/lib/ad-to-text/service-actions';
 import { resolveLaunchAccess, resolveTenantContext, tenantRegistration, requestHost } from '@/lib/auth/tenant-context';
 import { NextRequest, NextResponse } from 'next/server';
 import { recordCfAccessSeen } from '@/lib/probes/cloudflare-access-probe';
@@ -823,8 +823,11 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // verifies role, signed envelope, current installation and nonce before DB work.
   const prefix = '/api/ad-to-text/';
   if (request.method === 'POST' && pathname.startsWith(prefix) && serviceRole(pathname.slice(prefix.length))) {
+    // Cloudflare Access attaches its own CF_Authorization cookie to a service-token
+    // request. It is not an identity credential here: the HMAC signature below is
+    // still mandatory. Allow only that cookie name; refuse any other cookie.
     if (process.env.AD_TO_TEXT_ENABLED !== '1' || !request.headers.has('x-ats-signature') ||
-        request.headers.has('cookie') || request.headers.has('authorization') || request.headers.has('origin')) {
+        !serviceCookieAllowed(request.headers.get('cookie')) || request.headers.has('authorization') || request.headers.has('origin')) {
       return NextResponse.json({error:'service_identity_required'}, {status:403});
     }
     try {
