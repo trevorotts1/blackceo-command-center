@@ -1,3 +1,8 @@
+## [Unreleased] - 2026-12-25 - The Funnel Studio pass and pairing answers are given to the paired company only
+
+- `POST /api/funnel-studio/pass` and `GET /api/funnel-studio/pair` answer the paired company, by the verified sign-in; any other company gets `403 move_other_company`. The link route uses the same shared check, `notThePairedCompany` in `src/lib/funnel-studio-campaigns.ts`. A Command Center with one company, or with no connection yet, answers as before.
+- Test: `tests/unit/funnel-studio-pair.test.ts`.
+
 ## [Unreleased] - 2026-12-25 - Only the paired company's owner links Funnel Studio and moves the campaigns
 
 - `src/app/api/funnel-studio/link/route.ts`: on a Command Center shared by several registered companies, the owner of another company is refused (`403 move_other_company`) on every form of this route: the counts, the list of sign-in values, the move and the link. The company comes from the verified sign-in, never from a header. When the paired address belongs to no registered company, everybody is refused. A Command Center with one company, or with no connection yet, answers as before.

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
+import { notThePairedCompany } from '@/lib/funnel-studio-campaigns';
 import {
   createFunnelStudioPass,
   FunnelStudioError,
@@ -15,7 +16,8 @@ const NO_STORE = { 'cache-control': 'no-store' };
  * POST /api/funnel-studio/pass — one 60-second pass for the signed-in
  * registered owner of the paired box. The request body is never read: the
  * company comes from the paired box and the owner from the verified identity,
- * so no input can change either. Unpaired answers "not connected".
+ * so no input can change either. The pass is given to the paired company only.
+ * Unpaired answers "not connected".
  */
 export async function POST(request: NextRequest) {
   let ctx;
@@ -36,6 +38,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const other = notThePairedCompany(ctx);
+    if (other) return NextResponse.json(other, { status: 403, headers: NO_STORE });
     const pass = createFunnelStudioPass({ identity });
     return NextResponse.json(pass, { status: 200, headers: NO_STORE });
   } catch (err) {

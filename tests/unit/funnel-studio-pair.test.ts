@@ -353,6 +353,78 @@ test('F117-A2: pass names the paired company and verified owner only, whatever t
 });
 
 // ---------------------------------------------------------------------------
+// The pass and the pairing answer are given to the paired company only.
+// ---------------------------------------------------------------------------
+
+test('the pass and the pairing answer are given to the paired company only', async (t) => {
+  const oneCompany = process.env.MC_TENANT_REGISTRY_JSON!;
+  const mock = mockFetch((call) => (call.method === 'POST' ? appAcceptingPairing()(call) : new Response('')));
+  t.after(() => {
+    mock.restore();
+    process.env.MC_TENANT_REGISTRY_JSON = oneCompany;
+  });
+  const other = { tenantId: 'tenant-second', companyId: 'second', installationId: 'install-second' };
+  const severalCompanies = JSON.stringify({
+    ...JSON.parse(oneCompany),
+    'cc.second.test': { ...other, kind: 'self', subjects: ['owner_second'] },
+  });
+  process.env.MC_TENANT_REGISTRY_JSON = severalCompanies;
+  const paired = { host: HOST, cookie: await cookieFor(OWNER) };
+  const second = {
+    host: 'cc.second.test',
+    cookie: `mc_tenant_session=${await signTenantGrant({
+      purpose: 'session', ...other, subject: 'owner_second', host: 'cc.second.test', exp: Math.floor(Date.now() / 1000) + 3600, nonce: 'n-second',
+    })}`,
+  };
+  const pass = (asker: typeof paired) =>
+    passPost(new Request(`http://${asker.host}/api/funnel-studio/pass`, { method: 'POST', headers: asker }) as never);
+  const status = (asker: typeof paired) =>
+    pairGet(new Request(`http://${asker.host}/api/funnel-studio/pair`, { headers: asker }) as never);
+  const said = async (res: Response) => ({ status: res.status, json: (await res.json()) as Record<string, unknown> });
+  const bothOf = async (asker: typeof paired) => [await said(await pass(asker)), await said(await status(asker))];
+
+  // Not connected yet: the same answer for every company.
+  process.env.FUNNEL_STUDIO_APP_URL = 'https://several.example.test';
+  for (const asker of [paired, second]) {
+    assert.deepEqual(await bothOf(asker), [
+      { status: 409, json: { error: 'not_connected', message: 'not connected', connected: false } },
+      { status: 200, json: { connected: false, app_ready: true } },
+    ]);
+  }
+
+  assert.equal((await pairPost(req('/api/funnel-studio/pair', { method: 'POST', cookie: paired.cookie, body: { code: CODE } }) as never)).status, 201);
+  const refused = Array(2).fill({
+    status: 403,
+    json: { error: 'move_other_company', message: 'That is not the company this Command Center is connected to the app for.' },
+  });
+  const connected = {
+    connected: true, box_id: 'box_from_app', company_id: 'company_from_app', app_address: 'https://several.example.test',
+    box_address: BOX, paired_at: '2026-12-23T12:00:00Z', app_ready: true,
+  };
+  for (const registry of [oneCompany, severalCompanies]) {
+    process.env.MC_TENANT_REGISTRY_JSON = registry;
+    const [passed, state] = await bothOf(paired);
+    assert.deepEqual(
+      [passed.status, passed.json.company_id, passed.json.box_id, passed.json.owner_id, passed.json.audience],
+      [200, 'company_from_app', 'box_from_app', OWNER, 'https://several.example.test'],
+    );
+    assert.deepEqual(state, { status: 200, json: connected });
+  }
+  assert.deepEqual(await bothOf(second), refused);
+
+  // A connection that can not be read answers as a failure, to every company.
+  getDb().exec('ALTER TABLE funnel_studio_pairing RENAME TO pairing_away');
+  try {
+    for (const asker of [paired, second]) {
+      assert.deepEqual(await said(await pass(asker)), { status: 500, json: { error: 'pass_failed', message: 'A pass could not be made.' } });
+      await assert.rejects(status(asker), /funnel_studio_pairing/);
+    }
+  } finally {
+    getDb().exec('ALTER TABLE pairing_away RENAME TO funnel_studio_pairing');
+  }
+});
+
+// ---------------------------------------------------------------------------
 // F117-A3 — the private half is never returned, logged or written to the database.
 // ---------------------------------------------------------------------------
 
