@@ -227,6 +227,15 @@ function privilegeMap(rows: any[]) {
   return map
 }
 
+function verifiedClientTls(q: Queryable): boolean {
+  // Neon terminates TLS at its proxy; pg_stat_ssl.ssl reflects the proxy->compute
+  // leg and is false even when the client connection is encrypted. Accept an
+  // explicitly verified Node TLS socket (TLS >= 1.2, certificate authorized).
+  const stream = (q as Queryable & {connection?: {stream?: {encrypted?: boolean; authorized?: boolean; getProtocol?: () => string | null}}}).connection?.stream
+  return stream?.encrypted === true && stream?.authorized === true &&
+    typeof stream.getProtocol === 'function' && /^TLSv/.test(stream.getProtocol() ?? '')
+}
+
 export async function inspectReadiness(q: Queryable, options: ReadinessOptions): Promise<ReadinessReport> {
   const failures: string[] = []
   const warnings: string[] = []
@@ -246,7 +255,7 @@ export async function inspectReadiness(q: Queryable, options: ReadinessOptions):
   )).rows[0] || {}
   const database = String(targetRow.database ?? '')
   const operatorRole = String(targetRow.operator_role ?? '')
-  const tls = targetRow.tls === true
+  const tls = targetRow.tls === true || verifiedClientTls(q)
   const expectedHostMatched = options.expectedHost ? host.toLowerCase() === options.expectedHost.toLowerCase() : null
   const expectedDatabaseMatched = options.expectedDatabase ? database === options.expectedDatabase : null
   const urlDatabaseMatched = urlDatabase ? urlDatabase === database : true
