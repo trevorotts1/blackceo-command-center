@@ -493,18 +493,24 @@ async function main() {
       // spells it `Object.entries(roster.value)`; 2026.9.6 refactored the
       // reader into collectAgentEntries() with `for (const id in roster.value)`
       // plus an `Object.hasOwn(roster.value, id)` guard. Either spelling proves
-      // the keyed read — a symbol renamed to a third spelling fails loudly here,
-      // never silently.
-      const consumerDot = grepDist(dist, 'Object\\.entries\\(\\s*roster\\.value\\s*\\)');
-      const consumerForIn = grepDist(dist, 'for\\s*\\(\\s*(const|let|var)\\s+\\w+\\s+in\\s+roster\\.value\\s*\\)');
-      const consumerSearchOk = consumerDot.ok && consumerForIn.ok;
-      const consumerFiles = [...(consumerDot.files || []), ...(consumerForIn.files || [])];
-      const consumerSpelling = (consumerDot.files || []).length
-        ? '`Object.entries(roster.value)`'
-        : '`for (const id in roster.value)` + `Object.hasOwn(roster.value, id)`';
+      // the keyed read. Do not anchor on the local variable's name: the
+      // 2026.12.21 build minifies it (`for (const i in r.value)`), so search
+      // the body that calls readAgentRosterProperty. 2026.9.4 has no
+      // collectAgentEntries helper; listAgentEntriesWithSource() holds the same
+      // Object.entries(roster.value) read there.
+      const consumer = bodiesFor(dist, 'function (collectAgentEntries|listAgentEntriesWithSource)', 2500);
+      const consumerBodies = consumer.ok
+        ? consumer.bodies.filter(({ body }) => /readAgentRosterProperty\s*\(/.test(body))
+        : [];
+      const consumerDot = consumerBodies.filter(({ body }) => /Object\.entries\(\s*[A-Za-z_$][\w$]*\.value\s*\)/.test(body));
+      const consumerForIn = consumerBodies.filter(({ body }) => /for\s*\(\s*(?:const|let|var)\s+\w+\s+in\s+[A-Za-z_$][\w$]*\.value\s*\)/.test(body));
+      const consumerFiles = [...new Set([...consumerDot, ...consumerForIn].map(({ file }) => file))];
+      const consumerSpelling = consumerDot.length
+        ? '`Object.entries(<entry>.value)`'
+        : '`for (const id in <entry>.value)` + `Object.hasOwn(<entry>.value, id)`';
       if (!proved) fail(name, `no copy of readAgentRosterProperty checks "entries" before "list" (${seen.join('; ') || 'no readable body'})`);
-      else if (!consumerSearchOk) undetermined(name, `precedence proved in ${path.basename(proved)}, but the keyed-read consumer search failed: ${[consumerDot.error, consumerForIn.error].filter(Boolean).join('; ')}`);
-      else if (!consumerFiles.length) fail(name, 'no keyed-record read of the entries roster found — searched `Object.entries(roster.value)` (2026.9.4 spelling) and `for (const id in roster.value)` (2026.9.6 collectAgentEntries spelling); the entries roster may no longer be read as a keyed record');
+      else if (!consumer.ok) undetermined(name, `precedence proved in ${path.basename(proved)}, but the keyed-read consumer search failed: ${consumer.error}`);
+      else if (!consumerFiles.length) fail(name, 'no keyed-record read of the entries roster found in a collectAgentEntries body that calls readAgentRosterProperty — searched any local identifier for Object.entries(x.value) or for (... in x.value)');
       else pass(name, `\`entries\` is checked before \`list\` (proved in ${path.basename(proved)} of ${found.bodies.length} copies); read as a keyed record via ${consumerSpelling}`);
     }
   }

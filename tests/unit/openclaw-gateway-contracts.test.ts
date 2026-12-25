@@ -393,6 +393,7 @@ function writeFakeDist(opts: {
   listBeforeEntries?: boolean;
   dropRateLimit?: boolean;
   minifiedFirst?: boolean;
+  rosterLocalRenamed?: boolean;
 } = {}): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-fake-oc-dist-'));
   fs.mkdirSync(path.join(root, 'gateway', 'protocol'), { recursive: true });
@@ -415,6 +416,10 @@ export const SessionsSendParamsSchema = ${JSON.stringify(closed(['key', 'message
 export const SessionsListParamsSchema = ${JSON.stringify(closed(['limit'], []))};
 `);
 
+  const collectAgentEntriesBody = opts.rosterLocalRenamed
+    ? 'const r = readAgentRosterProperty(cfg); for (const i in r.value) { if (!Object.hasOwn(r.value, i)) continue; const e = r.value[i]; void i, e; }'
+    : 'const roster = readAgentRosterProperty(cfg); for (const [id, e] of Object.entries( roster.value )) void id, e;';
+
   // The readable chunk, as upstream ships it.
   const readable = `
 ${opts.dropSessionsListBuilder ? '' : 'function buildSessionsListResult(params, list, sessions) { return { ts: 0, count: sessions.length, sessions }; }'}
@@ -426,7 +431,7 @@ ${opts.listBeforeEntries
       ? '  const list = raw.agents["list"]; if (list !== undefined) return { kind: "list", value: list };\n  const entries = raw.agents["entries"]; if (entries !== undefined) return { kind: "entries", value: entries };'
       : '  const entries = raw.agents["entries"]; if (entries !== undefined) return { kind: "entries", value: entries };\n  const list = raw.agents["list"]; if (list !== undefined) return { kind: "list", value: list };'}
 }
-function collectAgentEntries(cfg) { const roster = readAgentRosterProperty(cfg); for (const [id, e] of Object.entries( roster.value )) void id, e; }
+function collectAgentEntries(cfg) { ${collectAgentEntriesBody} }
 function resolveDefaultAgentMaxConcurrent() { return Math.min(MAX_AGENT_MAX_CONCURRENT, Math.max(MIN_AGENT_MAX_CONCURRENT, os.availableParallelism())); }
 function resolveSessionModelRef(cfg, entry) { return { p: entry?.providerOverride, m: entry?.modelOverride }; }
 const CONFIG_DOCS = { "models.providers.*.apiKey": "Provider credential." };
@@ -465,6 +470,14 @@ test('the contract guard PASSES a clean dist — in either file order, minified 
     const { code, out } = runGuard(writeFakeDist({ minifiedFirst }));
     assert.equal(code, 0, `a clean dist must pass with minifiedFirst=${minifiedFirst}:\n${out}`);
     assert.match(out, /all 10 hard contracts hold/);
+  }
+});
+
+test('the contract guard accepts a minifier-renamed roster local inside collectAgentEntries (2026.12.21)', () => {
+  for (const minifiedFirst of [false, true]) {
+    const { code, out } = runGuard(writeFakeDist({ rosterLocalRenamed: true, minifiedFirst }));
+    assert.equal(code, 0, `a minifier-renamed roster local must PASS (minifiedFirst=${minifiedFirst}):\n${out}`);
+    assert.match(out, /read as a keyed record via/);
   }
 });
 
