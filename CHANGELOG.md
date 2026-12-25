@@ -1,3 +1,7 @@
+## [v8.0.64] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.63
+
+- Merge pull request #1103 from trevorotts1/batch/blackceo-command-center/20261225-181711-n1
+
 ## [Unreleased] - 2026-12-25 - The owner can say yes to a page's words
 
 - New approval kind `copy`, through the same door as the other kinds: `src/lib/launch-approvals.ts`, `src/lib/approval-requests.ts`, and migration 197 `approval_kinds_copy`, which lets both approval tables store it and keeps every row. Skill 6 already asked for this kind and Command Center could not give it, so a page whose words we write waited for good after the owner's yes.
