@@ -147,7 +147,7 @@ export function loadHqRosterFromDb(db: Database.Database, companyId: string): Hq
     workspaceId: agent.workspace_id,
     displayName: agent.name ?? '',
     role: agent.role ?? '',
-    isMaster: agent.is_master === true || agent.is_master === 1 || agent.is_master === '1',
+    isMaster: agent.is_master === true,
     status: typeof agent.status === 'string' ? agent.status : null,
     observedAt: typeof agent.updated_at === 'string' ? agent.updated_at : null,
     staffingRaw: typeof agent.specialist_type === 'string' ? agent.specialist_type : null,
