@@ -37,7 +37,7 @@ async function handle(req: NextRequest, method: 'POST' | 'DELETE') {
     const revision = Number(q.get('revision'));
     if (!uuid.test(campaignId) || !Number.isSafeInteger(revision)) throw new Issue('staging_invalid_campaign', 400);
     const c = campaign(db, p, campaignId);
-    return json({ ok: true, ...abandonStaging(db, p, c, { revision }) });
+    return json({ ok: true, ...abandonStaging(db, p, c, { revision }, owner) });
   } catch (e) {
     if (e instanceof Issue) return json({ error: e.message }, e.status);
     return json({ error: 'staging_failed' }, 500);

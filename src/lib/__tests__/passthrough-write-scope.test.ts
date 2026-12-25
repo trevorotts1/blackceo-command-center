@@ -588,16 +588,16 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // passthrough (src/middleware.ts:954-975) and the handler's own tenant
   // recheck, so it must NOT join BEARER_REQUIRED_WRITE_ROUTES and bearer
   // totals stand (55 patterns / 59 templates / 58 bearer-ONLY).
-  it('API routes exporting a mutating method: 180 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(180);
+  it('API routes exporting a mutating method: 181 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(181);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 173 (180 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(173);
+  it('non-webhook write routes: 174 (181 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(174);
   });
 
   it('interface call templates found by multi-line scanner', () => {
@@ -758,6 +758,12 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     // of band; this diagnostics drawer no longer calls any mutating route.
     // Bearer-listing it would 401 a console channel that no longer exists.
     '/api/system/bootstrap',
+    // U052 (task-177) pre-activation staging (POST only): owner-session-only browser route,
+    // not a bearer route and not yet interface-called. Requires a verified mc_tenant_session
+    // + exact Origin + signed CSRF (bearer returns 403 owner_bearer_not_accepted). Not in
+    // BEARER_REQUIRED_WRITE_ROUTES (that would 401 its legitimate owner browser); stays
+    // explicitly non-gate and performs no send/build.
+    '/api/ad-to-text/stage',
   ];
 
   it('every reachable mutating route is either in BEARER_REQUIRED_WRITE_ROUTES, called by the interface, or a documented unwired console route (exact residual enforced)', () => {

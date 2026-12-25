@@ -60,8 +60,9 @@ test('tampered staged authorization fails closed and never creates a run; abando
  await assert.rejects(async()=>submit(db,campaign(db,p,CAMPAIGN),p,BODY),(e:any)=>e.status===409);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,0);
  // abandon removes the stage (reversible); a fresh stage is allowed
- const ab=abandonStaging(db,p,campaign(db,p,CAMPAIGN),{revision:3}); assert.equal(ab.abandoned,true);
- assert.equal((db.prepare('SELECT count(*) c FROM ats_stage').get() as any).c,0);
+ const ab=abandonStaging(db,p,campaign(db,p,CAMPAIGN),{revision:3},owner); assert.equal(ab.abandoned,true); assert.equal(ab.state,'abandoned');
+ const abRow:any=db.prepare('SELECT state,abandonedAt,abandonedBy FROM ats_stage WHERE stagingId=?').get(out.stage.stagingId); assert.equal(abRow.state,'abandoned'); assert.equal(abRow.abandonedBy,OWNER_SUBJECT); assert.ok(Number.isInteger(abRow.abandonedAt));
+ assert.equal((db.prepare('SELECT count(*) c FROM ats_stage').get() as any).c,1);
  const out2=await stageSubmission(db,p,campaign(db,p,CAMPAIGN),BODY,owner,FRAGMENT,now); assert.equal(out2.created,true); assert.notEqual(out2.stage.stagingId,out.stage.stagingId);
 });
 test('strict owner-session auth: valid session accepted; session-less, bearer, wrong csrf/origin rejected',async()=>{

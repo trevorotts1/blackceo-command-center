@@ -205,7 +205,7 @@ export async function stageSubmission(db:DB,p:Profile,c:Campaign,b:Body,owner:{s
  const window=stagingCandidateWindow(process.env,now);
  const prepared=prepareSubmission(db,c,p,b);
  const ownerRef=digest(p.ownerSubject), answersDigest=stagingAnswersDigest(prepared.a);
- const existing=db.prepare('SELECT * FROM ats_stage WHERE campaign=? AND revision=?').get(c.id,c.revision) as any;
+ const existing=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,c.revision) as any;
  if(existing){
   if(existing.state==='consumed')throw new Issue('staging_already_consumed',409);
   const same=existing.ownerRef===ownerRef&&existing.ownerSessionSubject===owner.subject&&existing.answersDigest===answersDigest&&existing.approvals===JSON.stringify(prepared.approvals)&&existing.capCents===prepared.capCents&&existing.candidatePointerRef===window.candidatePointerRef&&existing.candidateGrantSha256===window.candidateGrantSha256&&existing.candidateExpiresAt===window.candidateExpiresAt&&existing.permissionRevision===p.permissionRevision&&existing.installationId===p.installationId;
@@ -230,12 +230,18 @@ export async function stageSubmission(db:DB,p:Profile,c:Campaign,b:Body,owner:{s
  db.prepare('INSERT INTO ats_stage (campaign,revision,stagingId,state,reservedRunId,visitScope,planDigest,fragmentDigest,answersDigest,job,fragment,approvals,capCents,installationId,permissionRevision,ownerRef,ownerSessionSubject,candidatePointerRef,candidateGrantSha256,candidateExpiresAt,createdAt,expiresAt,stagingAuthorizationRef,stagingAuthorizationSignature) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.campaign,row.revision,row.stagingId,row.state,row.reservedRunId,row.visitScope,row.planDigest,row.fragmentDigest,row.answersDigest,row.job,row.fragment,row.approvals,row.capCents,row.installationId,row.permissionRevision,row.ownerRef,row.ownerSessionSubject,row.candidatePointerRef,row.candidateGrantSha256,row.candidateExpiresAt,row.createdAt,row.expiresAt,row.stagingAuthorizationRef,row.stagingAuthorizationSignature);
  return {stage:stagingView(row),created:true};
 }
-export function abandonStaging(db:DB,p:Profile,c:Campaign,b:{revision:number}){
- const row=db.prepare('SELECT * FROM ats_stage WHERE campaign=? AND revision=?').get(c.id,b.revision) as any;
- if(!row)throw new Issue('staging_not_found',404);
- if(row.state==='consumed')throw new Issue('staging_already_consumed',409);
- db.prepare("DELETE FROM ats_stage WHERE campaign=? AND revision=? AND state='staged'").run(c.id,b.revision);
- return {campaignId:c.id,revision:b.revision,abandoned:true};
+export function abandonStaging(db:DB,p:Profile,c:Campaign,b:{revision:number},actor:{subject:string}){
+ const row=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,b.revision) as any;
+ if(!row){
+  const latest=db.prepare('SELECT * FROM ats_stage WHERE campaign=? AND revision=? ORDER BY createdAt DESC LIMIT 1').get(c.id,b.revision) as any;
+  if(latest?.state==='consumed')throw new Issue('staging_already_consumed',409);
+  if(latest?.state==='abandoned')return {campaignId:c.id,revision:b.revision,abandoned:true,state:'abandoned',stagingId:latest.stagingId,abandonedAt:latest.abandonedAt,abandonedBy:latest.abandonedBy,alreadyAbandoned:true};
+  throw new Issue('staging_not_found',404);
+ }
+ const abandonedAt=Date.now();
+ const changed=db.prepare("UPDATE ats_stage SET state='abandoned',abandonedAt=?,abandonedBy=? WHERE stagingId=? AND state='staged'").run(abandonedAt,actor.subject,row.stagingId);
+ requireThat(Number(changed.changes)===1,'Review the staged plan again.',409);
+ return {campaignId:c.id,revision:b.revision,abandoned:true,state:'abandoned',stagingId:row.stagingId,abandonedAt,abandonedBy:actor.subject};
 }
 function consumeStagingSubmission(db:DB,c:Campaign,p:Profile,prepared:{a:Answers;approvals:Body;capCents:number},row:any,now:number){
  const window=stagingCandidateWindow(process.env,now);
@@ -267,7 +273,7 @@ export function submit(db:DB,c:Campaign,p:Profile,b:Body){
  }
  requireThat(c.revision===b.revision&&c.status==='Draft'&&!locked(db,c.id),'Reopen the current draft.',409);
  const prepared=prepareSubmission(db,c,p,b);
- const stage=db.prepare('SELECT * FROM ats_stage WHERE campaign=? AND revision=?').get(c.id,c.revision) as any;
+ const stage=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,c.revision) as any;
  if(stage)return consumeStagingSubmission(db,c,p,prepared,stage,Date.now());
  return enqueue(db,{...c,answers:JSON.stringify(prepared.a)},p,{approvals:prepared.approvals,capCents:prepared.capCents});
 }
