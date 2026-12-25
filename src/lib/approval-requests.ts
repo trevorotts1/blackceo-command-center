@@ -307,7 +307,8 @@ export function formatCap(capMinor: number | null, currency: string | null): str
  * AGENT DOOR: register "this needs the owner's yes". Only the operator/agent
  * bearer (`operator:api`) may call this; an owner session is refused because
  * the owner's way to decide is the page, not authoring requests. Registering
- * the same unexpired pending/approved plan again returns the stored request.
+ * the same unexpired pending/approved plan again returns the stored request,
+ * unless its yes has run out or was taken back: then a new request is made.
  */
 export function createApprovalRequest(ctx: TenantContext, body: unknown): RequestResult {
   if (ctx.subject !== 'operator:api') return refuse(403, 'agent_token_required', 'requests are registered by the agent');
@@ -380,8 +381,10 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
        WHERE tenant_id = ? AND kind = ? AND location_id = ? AND action = ? AND object_key = ? AND plan_sha256 = ?
          AND cap_minor IS ? AND currency IS ? AND plan_answers IS ?
          AND status IN ('pending','approved') AND expires_at > ?
+         AND NOT EXISTS (SELECT 1 FROM launch_approvals la WHERE la.approval_id = approval_requests.approval_id
+                           AND la.tenant_id = approval_requests.tenant_id AND (la.revoked = 1 OR la.expires_at <= ?))
        ORDER BY created_at DESC`,
-    [ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, storedPlanAnswers, new Date(now).toISOString()],
+    [ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, storedPlanAnswers, new Date(now).toISOString(), new Date(now).toISOString()],
   )[0];
   if (existing) return { status: 200, payload: { ...toRequest(existing, now), replayed: true } };
 

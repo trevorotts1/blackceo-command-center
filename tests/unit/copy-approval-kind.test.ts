@@ -79,6 +79,34 @@ test('the owner reads every word, says yes, and the record is bound to those wor
   assert.ok(String(rec.scope).startsWith('{"location_id":"loc_COPYTEST",'), String(rec.scope));
 });
 
+test('asking again: a waiting question and a live yes are reused, a yes that ran out or was taken back is not', async () => {
+  const { decideApprovalRequest } = await import('../../src/lib/approval-requests');
+  const { run } = await import('../../src/lib/db');
+  for (const kind of ['copy', 'publish']) {
+    for (const dead of ['taken back', 'run out']) {
+      // The owner had 20 days to answer, so the request outlives the yes (7 days).
+      const b = body({ kind, object_key: `again-${kind}-${dead}`, expires_at: new Date(Date.now() + 20 * 86_400_000).toISOString() });
+      const first = await ask(b);
+      assert.equal(first.status, 201, JSON.stringify(first.json));
+      assert.equal((await ask(b)).json.request_id, first.json.request_id, 'still waiting');
+      const id = String(decideApprovalRequest(owner, first.json.request_id, { decision: 'approve' }).payload.approval_id);
+      assert.equal((await ask(b)).json.approval_id, id, 'the yes still counts');
+
+      const realNow = Date.now;
+      if (dead === 'taken back') run('UPDATE launch_approvals SET revoked = 1 WHERE approval_id = ?', [id]);
+      else Date.now = () => realNow() + 8 * 86_400_000;
+      try {
+        const again = await ask({ ...b, expires_at: undefined });
+        assert.equal(again.status, 201, `${kind} ${dead}: ${JSON.stringify(again.json)}`);
+        assert.notEqual(again.json.request_id, first.json.request_id);
+        assert.equal(again.json.status, 'pending');
+        assert.equal(again.json.approval_id, null);
+        assert.equal((await ask({ ...b, expires_at: undefined })).json.request_id, again.json.request_id, 'the new question is asked once');
+      } finally { Date.now = realNow; }
+    }
+  }
+});
+
 test('words that are missing, blank, cut or changed are refused, in a dry run too', async () => {
   for (const [over, error] of [
     [{ preview: undefined }, 'copy_words_mismatch'],
