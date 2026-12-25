@@ -19,6 +19,7 @@ function req(method:string, path:string, token=jwt()){ return new NextRequest(OR
 test('isolated middleware allows exact POST /api/ad-to-text/stage with verified Access at ENABLED=0 but still closes other paths',async()=>{
  const ok=await middleware(req('POST','/api/ad-to-text/stage')); assert.notEqual(ok.status,404); assert.ok(ok.headers.get('x-middleware-next') === '1' || ok.status===200, 'stage should pass to handler');
  const other=await middleware(req('POST','/api/ad-to-text/other')); assert.equal(other.status,404);
+ const delStage=await middleware(req('DELETE','/api/ad-to-text/stage')); assert.notEqual(delStage.status,404); assert.ok(delStage.headers.get('x-middleware-next') === '1' || delStage.status===200, 'DELETE signed abandon must stay reachable preactivation');
  const getStage=await middleware(req('GET','/api/ad-to-text/stage')); assert.equal(getStage.status,404);
  const noAccess=await middleware(new NextRequest(ORIGIN+'/api/ad-to-text/stage',{method:'POST',headers:{host:HOST}})); assert.equal(noAccess.status,404);
 });

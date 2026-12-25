@@ -611,8 +611,8 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     const read = request.method === 'GET' || request.method === 'HEAD';
     const host = request.headers.get('host');
     // Pre-activation staging is the one owner-session write allowed before AD_TO_TEXT_ENABLED=1.
-    // Exact path/method only; the route handler itself requires a verified owner session + CSRF.
-    const preactivationStage = request.method === 'POST' && pathname === '/api/ad-to-text/stage';
+    // Exact path + POST stage / DELETE audited abandon only; the route handler itself requires a verified owner session + CSRF.
+    const preactivationStage = (request.method === 'POST' || request.method === 'DELETE') && pathname === '/api/ad-to-text/stage';
     if (read && pathname === '/api/health' && host === '127.0.0.1:' + process.env.PORT) return NextResponse.next();
     if (process.env.AD_TO_TEXT_PILOT_ONLY !== '1' || (process.env.AD_TO_TEXT_ENABLED !== '1' && !preactivationStage) ||
         !host || 'https://' + host !== process.env.CC_PUBLIC_URL) return closed();
