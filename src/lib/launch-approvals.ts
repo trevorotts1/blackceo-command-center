@@ -32,6 +32,7 @@ export const APPROVAL_KINDS = [
   'traffic_routing',
   'paid_launch',
   'report_delivery',
+  'copy',
 ] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 

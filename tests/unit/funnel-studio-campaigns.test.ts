@@ -58,15 +58,17 @@ const engine = (over: object = {}) => fs.writeFileSync(state, JSON.stringify({ a
 const box = () => JSON.parse(fs.readFileSync(state, 'utf8')) as { asked: string[][]; moved: boolean };
 const moves = () => box().asked.filter((words) => !words.includes('--look')).length;
 
-async function request(method: 'GET' | 'POST', body?: unknown, subject: string | null = OWNER) {
-  const headers: Record<string, string> = { host: HOST, 'content-type': 'application/json' };
+type Asker = { host: string; tenantId: string; companyId: string; installationId: string };
+const PAIRED: Asker = { host: HOST, tenantId: 'tenant-movebutton', companyId: 'box-company', installationId: 'install-movebutton' };
+
+async function request(method: 'GET' | 'POST', body?: unknown, subject: string | null = OWNER, { host, ...asker } = PAIRED, query = method === 'GET' ? '?what=campaigns' : '') {
+  const headers: Record<string, string> = { host, 'content-type': 'application/json' };
   if (subject) {
     headers.cookie = `mc_tenant_session=${await signTenantGrant({
-      purpose: 'session', tenantId: 'tenant-movebutton', companyId: 'box-company', subject, host: HOST,
-      installationId: 'install-movebutton', exp: Math.floor(Date.now() / 1000) + 3600, nonce: `n-${Math.random()}`,
+      purpose: 'session', ...asker, subject, host, exp: Math.floor(Date.now() / 1000) + 3600, nonce: `n-${Math.random()}`,
     })}`;
   }
-  const req = new Request(`http://${HOST}/api/funnel-studio/link${method === 'GET' ? '?what=campaigns' : ''}`, {
+  const req = new Request(`http://${host}/api/funnel-studio/link${query}`, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
   const res = await (method === 'GET' ? GET : POST)(req as never);
@@ -114,6 +116,49 @@ test('nobody but the registered owner, nothing without the yes, nothing before p
   assert.equal((await request('GET')).json.error, 'not_connected');
   assert.equal((await request('POST', YES)).json.error, 'not_connected');
   assert.deepEqual(box().asked, []);
+});
+
+test('on a Command Center several companies share, only the paired company sees the counts and starts the move', async (t) => {
+  const oneCompany = process.env.MC_TENANT_REGISTRY_JSON;
+  t.after(() => { process.env.MC_TENANT_REGISTRY_JSON = oneCompany; });
+  const other: Asker = { host: 'cc.other.test', tenantId: 'tenant-other', companyId: 'other-company', installationId: 'install-other' };
+  const { host, ...registration } = other;
+  process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ ...JSON.parse(oneCompany!), [host]: { ...registration, kind: 'self', subjects: ['owner_other'] } });
+  const askAll = async (asker: Asker, subject: string) => [
+    await request('GET', undefined, subject, asker),
+    await request('GET', undefined, subject, asker, ''),
+    await request('POST', YES, subject, asker),
+    await request('POST', { owner_approved: true }, subject, asker),
+  ];
+  const NOT_YOURS = { status: 403, json: { error: 'move_other_company', message: 'That is not the company this Command Center is connected to the app for.' } };
+  let sent = 0;
+  const app = globalThis.fetch;
+  globalThis.fetch = ((...call: Parameters<typeof fetch>) => { sent += 1; return app(...call); }) as typeof fetch;
+
+  engine({ campaigns: 3, pages: 2 });
+  assert.deepEqual(await askAll(other, 'owner_other'), Array(4).fill(NOT_YOURS), 'neither the counts nor the paired company');
+  assert.deepEqual([box().asked, sent], [[], 0], 'the engine was not asked and nothing was sent to the app');
+
+  assert.deepEqual((await askAll(PAIRED, OWNER)).map((answer) => answer.status), [200, 200, 200, 201], 'the paired company works as before');
+
+  // A paired address that can not be read, or that no company is registered at: nobody is known to be the right one.
+  engine({ campaigns: 3 });
+  sent = 0;
+  for (const address of ['', 'not an address', 'https://cc.gone.test']) {
+    getDb().prepare('UPDATE funnel_studio_pairing SET box_address = ?').run(address);
+    assert.deepEqual([...(await askAll(other, 'owner_other')), ...(await askAll(PAIRED, OWNER))], Array(8).fill(NOT_YOURS), address);
+  }
+  getDb().exec('ALTER TABLE funnel_studio_pairing RENAME TO pairing_away');
+  try {
+    const unread = { status: 500, json: { error: 'link_failed', message: 'The Funnel Studio connection on this box could not be read.' } };
+    assert.deepEqual(await askAll(other, 'owner_other'), Array(4).fill(unread));
+  } finally {
+    getDb().exec('ALTER TABLE pairing_away RENAME TO funnel_studio_pairing');
+  }
+  // The asker's own address belongs to no company any more.
+  process.env.MC_TENANT_REGISTRY_JSON = oneCompany;
+  assert.equal((await request('GET', undefined, 'owner_other', other)).json.error, 'tenant_identity_required');
+  assert.deepEqual([box().asked, sent], [[], 0]);
 });
 
 test('a failure is said in plain words and the next press works', async () => {
