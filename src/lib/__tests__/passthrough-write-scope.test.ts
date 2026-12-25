@@ -588,16 +588,16 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // passthrough (src/middleware.ts:954-975) and the handler's own tenant
   // recheck, so it must NOT join BEARER_REQUIRED_WRITE_ROUTES and bearer
   // totals stand (55 patterns / 59 templates / 58 bearer-ONLY).
-  it('API routes exporting a mutating method: 181 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(181);
+  it('API routes exporting a mutating method: 182 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(182);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 174 (181 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(174);
+  it('non-webhook write routes: 175 (182 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(175);
   });
 
   it('interface call templates found by multi-line scanner', () => {

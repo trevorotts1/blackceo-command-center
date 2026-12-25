@@ -53,41 +53,48 @@ export async function checkInterviewCompleteViaFallback(host?: string | null): P
  * locked out by a failed CHECK — only by a definitive "incomplete" answer.
  */
 export async function checkInterviewGateStatus(host?: string | null): Promise<boolean | null> {
-  try {
-    const port = process.env.CC_PORT || process.env.PORT || '4000';
-    const url = `http://127.0.0.1:${port}${GATE_STATUS_PATH}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3_000); // 3s timeout
-    // 2026-08-17: the Host-spoofing guard requires Cloudflare edge provenance
-    // before honoring a client hostname. This loopback call is server-to-server
-    // and has none, so without an attestation it is refused (403) and every
-    // client tenant fail-closes to /interview — locked out of their own
-    // dashboard. Prove we hold the box secret instead; a plain marker header
-    // would be forgeable by anything that can reach the origin.
-    const headers: Record<string, string> = {};
-    if (host) {
-      // `Host` is a FORBIDDEN header in the Fetch spec: Node's fetch (undici)
-      // silently DROPS it, so on the Node middleware runtime the receiver only
-      // ever saw 127.0.0.1 and the host-bound HMAC could never match. Send the
-      // claimed host in a normal x- header, which survives; keep `host` too so
-      // an Edge-runtime build keeps behaving exactly as before.
-      headers[INTERNAL_HOST_HEADER] = host;
-      headers.host = host;
-      headers[INTERNAL_GATE_HEADER] = await mintInternalGateToken(host);
-    }
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: host ? headers : undefined,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-    const body = (await res.json()) as GateStatusResponse;
-    return body.interviewComplete === true || body.buildCompleted === true || body.priorCompletionDeclared === true
-      || body.standardPlaceholder === true;
-  } catch {
-    // Any failure (network, timeout, bad JSON) → unknown; callers without a
-    // valid complete cookie still fail closed.
-    return null;
+  const port = process.env.CC_PORT || process.env.PORT || '4000';
+  const url = `http://127.0.0.1:${port}${GATE_STATUS_PATH}`;
+  // 2026-08-17: the Host-spoofing guard requires Cloudflare edge provenance
+  // before honoring a client hostname. This loopback call is server-to-server
+  // and has none, so without an attestation it is refused (403) and every
+  // client tenant fail-closes to /interview — locked out of their own
+  // dashboard. Prove we hold the box secret instead; a plain marker header
+  // would be forgeable by anything that can reach the origin.
+  const headers: Record<string, string> = {};
+  if (host) {
+    // `Host` is a FORBIDDEN header in the Fetch spec: Node's fetch (undici)
+    // silently DROPS it, so on the Node middleware runtime the receiver only
+    // ever saw 127.0.0.1 and the host-bound HMAC could never match. Send the
+    // claimed host in a normal x- header, which survives; keep `host` too so
+    // an Edge-runtime build keeps behaving exactly as before.
+    headers[INTERNAL_HOST_HEADER] = host;
+    headers.host = host;
+    headers[INTERNAL_GATE_HEADER] = await mintInternalGateToken(host);
   }
+  // Bounded retry for unavailable storage: a 5xx/timeout/network blip is
+  // unknown, not incomplete. Two attempts total, then null -> middleware
+  // stays fail-closed. A definitive 200 body is never retried.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3_000);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: host ? headers : undefined,
+      });
+      clearTimeout(timeout);
+      if (res.ok) {
+        const body = (await res.json()) as GateStatusResponse;
+        return body.interviewComplete === true || body.buildCompleted === true || body.priorCompletionDeclared === true
+          || body.standardPlaceholder === true;
+      }
+      if (res.status < 500) return null; // definitive refusal, not retryable
+    } catch {
+      clearTimeout(timeout);
+    }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return null;
 }

@@ -273,15 +273,31 @@ export class InterviewScriptMissingError extends Error {
 
 /* ───────────────────────────── Read / parse ────────────────────────────────── */
 
-/** Read + parse .workforce-build-state.json. Returns null on absence / bad JSON. */
-export function readBuildState(): BuildState | null {
+/** Explicit outcome of reading the canonical build-state file. */
+export type BuildStateReadOutcome =
+  | { outcome: 'ok'; state: BuildState }
+  | { outcome: 'absent'; state: null }
+  | { outcome: 'unreadable'; state: null };
+
+/**
+ * Read .workforce-build-state.json WITHOUT collapsing absence and unreadability.
+ * Missing file is 'absent' (new/incomplete box); a present but unparseable or
+ * unreadable file is 'unreadable' and must never be reported as 'not complete'.
+ */
+export function readBuildStateOutcome(): BuildStateReadOutcome {
   const p = buildStatePath();
   try {
-    if (!fs.existsSync(p)) return null;
-    return JSON.parse(fs.readFileSync(p, 'utf-8')) as BuildState;
+    if (!fs.existsSync(p)) return { outcome: 'absent', state: null };
+    const state = JSON.parse(fs.readFileSync(p, 'utf-8')) as BuildState;
+    return { outcome: 'ok', state };
   } catch {
-    return null;
+    return { outcome: 'unreadable', state: null };
   }
+}
+
+/** Read + parse .workforce-build-state.json. Returns null on absence / bad JSON. */
+export function readBuildState(): BuildState | null {
+  return readBuildStateOutcome().state;
 }
 
 /** Convenience: interviewProgress (or empty object) from the live build-state. */

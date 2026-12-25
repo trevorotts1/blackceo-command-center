@@ -260,12 +260,26 @@ export function writeDepartmentsJson(): void {
  * We flip only the two doctrine terminal fields the setter reads
  * (buildCompletedAt / interviewComplete); we never forge the signed cookie.
  */
+// #1097 completion evidence is terminal. These E2E cases flip the fixture state
+// back to incomplete to simulate a fresh lock scenario, so a false reset must
+// also clear the fixture DB's durable evidence rows (production never does this).
+function clearCompletionEvidence(): void {
+  try {
+    if (!fs.existsSync(DB_PATH)) return;
+    const db = new Database(DB_PATH);
+    db.pragma('busy_timeout = 2000');
+    try { db.prepare('DELETE FROM interview_completion_evidence').run(); } catch { /* table absent before migrations */ }
+    finally { db.close(); }
+  } catch { /* fixture cleanup is best-effort */ }
+}
+
 export function writeBuildState(complete: boolean): void {
   ensureWorkspace();
   const state = complete
     ? { interviewComplete: true, interviewCompletedAt: new Date().toISOString() }
     : { interviewComplete: false };
   fs.writeFileSync(BUILD_STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, 'utf-8');
+  if (!complete) clearCompletionEvidence();
 }
 
 /**
@@ -304,6 +318,7 @@ export function writeStandardPrebuildState(complete: boolean): void {
     source: 'tests/integration/interview-lock.fixture.ts',
   };
   fs.writeFileSync(BUILD_STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, 'utf-8');
+  if (!complete) clearCompletionEvidence();
 }
 
 /** Real enrollment/session payload format, signed with the isolated server secret. */

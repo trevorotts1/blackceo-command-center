@@ -182,13 +182,20 @@ test('an unstamped state with no completion flag still reads incomplete',async()
  writeState(fresh());
 });
 
-test('the login gate admits an unstamped but completed interview',async()=>{
+test('the login gate admits an unstamped but completed interview; completion evidence is terminal',async()=>{
  const {GET:gateStatus}=await import('../../src/app/api/interview/gate-status/route');
  writeState({interviewComplete:true,buildType:'legacy'});
  const admitted=await gateStatus(req() as never);
  assert.equal((await admitted.json()).interviewComplete,true,'the shell lock reads the flag itself, so a missing stamp never locks a client out');
+ // #1097: that positive unstamped read lazily recorded durable tenant-scoped
+ // build-state evidence. Completion is terminal (the DONE-B rule that a repair
+ // script flipping the flag false cannot un-finish a client), so keep admitting.
  writeState({interviewComplete:false,buildType:'legacy'});
+ const terminal=await gateStatus(req() as never);
+ assert.equal((await terminal.json()).interviewComplete,true,'durable completion evidence outranks a rewritten false flag');
+ // Remove that evidence to model an actually-unfinished scope: locked again.
+ db.run("DELETE FROM interview_completion_evidence WHERE tenant_id='launch-tenant' AND company_id='launch-company' AND installation_id='launch-install'");
  const refused=await gateStatus(req() as never);
- assert.equal((await refused.json()).interviewComplete,false,'and an unfinished interview is still locked');
+ assert.equal((await refused.json()).interviewComplete,false,'a genuinely unfinished interview with no evidence is still locked');
  writeState(fresh());
 });
