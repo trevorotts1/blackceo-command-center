@@ -22,6 +22,7 @@ import {
   canonicalJson,
   configuredFunnelStudioAppAddress,
   createFunnelStudioPass,
+  FUNNEL_STUDIO_APP_URL_ENV_NAMES,
   funnelStudioPrivateKeyPath,
   ownerIdForIdentity,
 } from '../../src/lib/funnel-studio-pair';
@@ -606,6 +607,26 @@ test('DOOR: app_ready only when the app has an address and answers; an unpaired 
       (err: { digest?: string }) => err.digest?.split(';')[2] === to,
     );
   }
+});
+
+test('LIVE: a box with no address of its own uses the live app, and shows it only when it answers', async () => {
+  for (const name of FUNNEL_STUDIO_APP_URL_ENV_NAMES) delete process.env[name];
+  assert.equal(configuredFunnelStudioAppAddress(), 'https://funnel-studio-live.vercel.app');
+
+  const cookie = await cookieFor(OWNER);
+  for (const [status, body] of [[404, { connected: false }], [200, { connected: false, app_ready: true }]] as const) {
+    const mock = mockFetch(() => new Response('', { status }));
+    try {
+      const res = await pairGet(req('/api/funnel-studio/pair', { cookie }) as never);
+      assert.deepEqual(await res.json(), body);
+      assert.deepEqual(mock.calls.map((call) => call.url), ['https://funnel-studio-live.vercel.app/embed']);
+    } finally {
+      mock.restore();
+    }
+  }
+
+  process.env.FUNNEL_STUDIO_APP_URL = 'off';
+  assert.equal(configuredFunnelStudioAppAddress(), null);
 });
 
 test('migration 196 is additive, idempotent, single-row and holds no private key column', () => {

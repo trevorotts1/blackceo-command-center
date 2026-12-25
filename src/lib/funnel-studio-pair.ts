@@ -40,7 +40,7 @@ export const FUNNEL_STUDIO_APP_URL_ENV_NAMES = [
  * update, and nobody types it. Empty means the app is not live yet, so no box
  * shows it. A value under one of the names above wins on that box ("off" closes it).
  */
-export const FUNNEL_STUDIO_LIVE_APP_URL = '';
+export const FUNNEL_STUDIO_LIVE_APP_URL = 'https://funnel-studio-live.vercel.app';
 
 /** Optional override for the private-key file; default sits beside the database. */
 export const FUNNEL_STUDIO_PRIVATE_KEY_FILE_ENV = 'FUNNEL_STUDIO_PRIVATE_KEY_FILE';
