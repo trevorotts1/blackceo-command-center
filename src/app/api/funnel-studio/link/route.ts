@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * POST /api/funnel-studio/link — the owner's yes: send the three values to the
+ * POST /api/funnel-studio/link — the owner's yes: send the values to the
  * app once, signed with the pairing key. The answer says only that it worked.
  */
 export async function POST(request: NextRequest) {

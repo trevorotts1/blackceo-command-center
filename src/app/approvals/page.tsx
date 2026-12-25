@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { resolveLaunchAccess } from '@/lib/auth/tenant-context';
 import { listAttention, type AttentionRow } from '@/lib/attention';
 import { listApprovalRequests } from '@/lib/approval-requests';
-import { ApprovalCard } from '@/components/approvals/ApprovalCard';
+import { ApprovalCard, approvalChoices } from '@/components/approvals/ApprovalCard';
 
 export const dynamic = 'force-dynamic';
 
@@ -77,20 +77,35 @@ export default async function ApprovalsPage() {
     );
   }
   const earlier = items.filter((i) => i.status !== 'pending');
+  // U31 — a pending approval that carries choices is a decision (R42): show it
+  // in full on this page, with its pictures and buttons, instead of a plain
+  // "waiting" row that only links away.
+  const decisions = items.filter((i) => i.status === 'pending' && approvalChoices(i).length > 0);
+  const decisionKeys = new Set(decisions.map((i) => `approval:${i.request_id}`));
+  const attentionItems = attention.items.filter((row) => !decisionKeys.has(row.key));
   return (
     <div className="mx-auto max-w-3xl px-4 py-8 space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-gray-900">Approvals — Waiting on you</h1>
         <Link href="/" className="text-sm text-brand-700 underline">Back to dashboard</Link>
       </div>
-      {attention.items.length === 0 ? (
+      {attentionItems.length === 0 && decisions.length === 0 ? (
         <p className="rounded-xl bg-gray-50 border border-gray-200 p-6 text-gray-700" data-testid="attention-empty">
           Nothing is waiting for you right now.
         </p>
       ) : (
-        <div className="space-y-4" data-testid="attention-list" data-count={attention.count}>
-          {attention.items.map((item) => <AttentionCard key={item.key} item={item} />)}
-        </div>
+        <>
+          {decisions.length > 0 ? (
+            <div className="space-y-4" data-testid="approval-decisions">
+              {decisions.map((i) => <ApprovalCard key={i.request_id} item={i} />)}
+            </div>
+          ) : null}
+          {attentionItems.length > 0 ? (
+            <div className="space-y-4" data-testid="attention-list" data-count={attentionItems.length}>
+              {attentionItems.map((item) => <AttentionCard key={item.key} item={item} />)}
+            </div>
+          ) : null}
+        </>
       )}
       {earlier.length > 0 ? (
         <>
