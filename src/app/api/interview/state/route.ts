@@ -294,11 +294,14 @@ export async function GET(request: NextRequest) {
   const refusedTenant = refuseUnverifiedTenant(tenant);
   if (refusedTenant) return refusedTenant;
   let priorCompletionDeclared = false;
+  let priorCompletionUnavailable = false;
   try { priorCompletionDeclared = priorCompletion(tenant.context!) !== null; }
-  catch { /* declaration-table outage is not an interview answer */ }
+  catch { priorCompletionUnavailable = true; /* outage, never a completed or failed declaration */ }
   let selfCompletion: SelfCompletionEvaluation | null = null;
   if (tenant.kind === 'self') {
-    selfCompletion = evaluateSelfInterviewCompletion(tenant.context!, { subject: tenant.context!.subject });
+    selfCompletion = evaluateSelfInterviewCompletion(tenant.context!, {
+      subject: tenant.context!.subject, priorCompletionUnavailable,
+    });
     if (selfCompletion.retryable) {
       return NextResponse.json({ error: 'completion_state_unavailable', retryable: true }, { status: 503 });
     }
@@ -505,7 +508,9 @@ export async function GET(request: NextRequest) {
 
       // Top-level lifecycle signals (drive the locked-shell + redirect logic).
       priorCompletionDeclared,
-      standardPlaceholder: standardPlaceholderActive((snap.buildState as Record<string, unknown> | null) ?? null),
+      standardPlaceholder: selfCompletion && (selfCompletion.stateIdentity === 'mismatched' || selfCompletion.stateIdentity === 'legacy-unbound')
+        ? false
+        : standardPlaceholderActive((snap.buildState as Record<string, unknown> | null) ?? null),
       interviewComplete: effectiveInterviewComplete,
       buildCompleted: effectiveBuildCompleted,
       completionStatus: effectiveInterviewComplete ? 'complete' : (selfCompletion?.stateOutcome === 'unreadable' ? 'unavailable' : 'incomplete'),

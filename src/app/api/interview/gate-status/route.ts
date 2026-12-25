@@ -93,8 +93,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   if (refusedTenant) return refusedTenant;
   const scope = internalOk ? tenantRegistration(new URL(`http://${claimedHost}`).hostname) : tenant.context!;
   let priorCompletionDeclared = false;
+  let priorCompletionUnavailable = false;
   try { priorCompletionDeclared = priorCompletion(scope) !== null; }
-  catch { /* declaration-table outage is not an interview answer */ }
+  catch { priorCompletionUnavailable = true; /* outage, never a declaration */ }
   if (tenant.kind === 'client' && tenant.client) {
     const complete = tenant.client.interview_complete === true;
     return NextResponse.json({
@@ -110,16 +111,24 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // build-state + receipt + latch + durable tenant-scoped evidence, with tenant
   // identity verdicts and absent-vs-unreadable. Unreadable without durable
   // evidence is 503 retryable, never a 200 "not complete".
-  const completion = evaluateSelfInterviewCompletion(scope, { subject: tenant.context?.subject });
+  const completion = evaluateSelfInterviewCompletion(scope, {
+    subject: tenant.context?.subject, priorCompletionUnavailable,
+  });
   if (completion.retryable) {
     return NextResponse.json({ error: 'completion_state_unavailable', retryable: true }, { status: 503 });
   }
   const bs = completion.buildState;
+  const identityBlocked = completion.stateIdentity === 'mismatched' || completion.stateIdentity === 'legacy-unbound';
+  // Any consumer of status/standardPlaceholder/standardReady sees an identity-
+  // guarded state: a mismatched or legacy-unbound state must never read COMPLETE
+  // or carry a placeholder admission. {} (not null) avoids readStandardPrebuild
+  // falling back to a fresh unfiltered read.
+  const gateBs: any = identityBlocked ? {} : bs;
   const live = bs?.interviewComplete;
   const latchPath = path.join(resolveWorkspaceDir(), '.interview-complete-latch.json');
   const receipt = completion.receipt;
   const interviewComplete = completion.interviewComplete;
-  if (live === true && completion.stateIdentity !== 'mismatched' && completion.stateIdentity !== 'legacy-unbound') {
+  if (live === true && !identityBlocked) {
     if (!fs.existsSync(latchPath)) {
       try {
         const tmp = `${latchPath}.${process.pid}.tmp`;
@@ -128,7 +137,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       } catch { /* best effort; the live read still answers */ }
     }
   }
-  let status = interviewStatus(bs, { declared: priorCompletionDeclared, receipt });
+  let status = interviewStatus(gateBs, { declared: priorCompletionDeclared, receipt: identityBlocked ? null : receipt });
   if (interviewComplete && status !== 'BUILDING' && status !== 'BUILT') status = 'COMPLETE';
   return NextResponse.json({
     priorCompletionDeclared,
@@ -138,8 +147,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     completionSource: completion.completionSource,
     completionEvidenceRecovered: Boolean(completion.durableEvidence && !completion.canonicalInterviewComplete),
     completionStateIdentity: completion.stateIdentity,
-    standardReady: readStandardPrebuild(bs).standardReady,
-    standardPlaceholder: standardPlaceholderActive(bs),
+    standardReady: readStandardPrebuild(gateBs).standardReady,
+    standardPlaceholder: standardPlaceholderActive(gateBs),
     status,
   });
 }

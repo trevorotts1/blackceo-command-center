@@ -210,33 +210,3 @@ export function recordOwnerRecoveryEvidence(
     details: { recoveredBy: input.recordedBy },
   });
 }
-
-/** Explicit legacy reconciliation from a completed pre-stamp build-state. */
-export function reconcileLegacyCompletionEvidence(
-  scope: CompletionEvidenceScope,
-  legacyBuildState: unknown,
-  opts: { ownerSubject?: string | null; observedAt?: string } = {},
-): InterviewCompletionEvidence {
-  assertScope(scope);
-  const state = legacyBuildState as Record<string, unknown> | null;
-  if (!state || state.interviewComplete !== true) {
-    throw new Error('legacy evidence does not say interviewComplete: true');
-  }
-  for (const key of ['tenantId', 'companyId', 'installationId'] as const) {
-    const stamped = state[key];
-    if (typeof stamped === 'string' && stamped.length > 0 && stamped !== scope[key]) {
-      throw new Error('legacy evidence belongs to a different tenant');
-    }
-  }
-  const built = evidenceFromBuildState(state);
-  if (!built) throw new Error('legacy evidence is not a completion state');
-  return recordCompletionEvidence(scope, {
-    ...built,
-    evidenceKind: 'owner-recovery',
-    evidenceRef: built.evidenceRef + ':legacy-reconcile',
-    ownerSubject: opts.ownerSubject ?? null,
-    observedAt: opts.observedAt,
-    recordedBy: 'system:legacy-reconcile',
-    details: { ...(built.details ?? {}), reconciledFrom: 'legacy-build-state' },
-  });
-}

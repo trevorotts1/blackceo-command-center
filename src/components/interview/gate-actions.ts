@@ -106,12 +106,16 @@ export async function refreshInterviewGate(): Promise<void> {
     return;
   }
   let priorDeclared = false;
-  try { priorDeclared = priorCompletion(context) !== null; } catch { /* treats declaration-table outage as absent */ }
+  let priorUnavailable = false;
+  try { priorDeclared = priorCompletion(context) !== null; }
+  catch { priorUnavailable = true; /* outage, not an absent declaration */ }
   let complete = priorDeclared;
   if (!complete) {
     if (context.kind === 'self') {
       try {
-        const ev = evaluateSelfInterviewCompletion(context, { subject: context.subject });
+        const ev = evaluateSelfInterviewCompletion(context, {
+          subject: context.subject, priorCompletionUnavailable: priorUnavailable,
+        });
         if (ev.retryable) return; // unavailable: leave the gate locked and retry later
         complete = shellOpenForEvaluation(ev);
       } catch { complete = false; }

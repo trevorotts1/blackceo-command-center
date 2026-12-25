@@ -29,8 +29,10 @@ Object.assign(process.env, {
   HOME: sandboxHome,
   OPENCLAW_ROOT: path.join(sandboxHome, '.openclaw'),
   MC_TENANT_REGISTRY_JSON: JSON.stringify({ [host]: reg }),
+  OPENCLAW_OWNER_CHAT_ID: '15550001111',
   OPENCLAW_WORKSPACE_ROOT: workspace,
   OPENCLAW_SKILL23_SCRIPTS: workspace,
+  MC_API_TOKEN: 'returning-fixture-api-token',
   MC_TENANT_SESSION_SECRET: 'returning-fixture-session-secret',
   MC_CSRF_COOKIE_SECRET: 'returning-fixture-csrf-secret',
   MC_INTERVIEW_COOKIE_SECRET: 'returning-fixture-interview-secret',
@@ -41,7 +43,7 @@ const statePath = path.join(workspace, '.workforce-build-state.json');
 const discovery = path.join(workspace, 'company-discovery');
 const receiptPath = path.join(discovery, 'interview-completion-receipt.json');
 const latchPath = path.join(workspace, '.interview-complete-latch.json');
-const ownerSubject = 'invited-owner:returning-owner';
+const ownerSubject = 'invited-owner:' + createHash('sha256').update('15550001111').digest('hex');
 
 function sha(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 
@@ -223,14 +225,13 @@ test('prior-completion declaration remains shell-only: priorCompletionDeclared t
   assert.deepEqual(evidenceRows(), []);
 });
 
-test('explicit owner-session recovery: checks auth, rejects scope injection, records once, then state/gate open', async () => {
+test('explicit owner-session recovery: owner-only, precondition, digest match, one record, state/gate open', async () => {
   reset();
-  writeState({ ...legacyState, commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' } });
-  const before = fs.readFileSync(statePath, 'utf8');
-  const evidenceSha = sha('legacy completed interview document');
-  const failure = await stateGET(getReq('/api/interview/state')).then(r => r.json());
-  assert.equal(failure.interviewComplete, false);
-
+  const legacyUnbound = {
+    ...legacyState,
+    commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' },
+  };
+  const evidenceSha = sha(JSON.stringify(legacyUnbound));
   const csrfCookie = `mc_tenant_session=${sessionToken}; mc_csrf_token=${csrfToken}`;
   const post = (headers: Record<string, string> = {}, body: any = { confirmed: true, evidenceSha256: evidenceSha, evidenceRef: 'legacy:blackceo:2026-06-14' }, includeCsrf = true) =>
     recoveryPOST(new NextRequest(origin + '/api/interview/completion-recovery', {
@@ -240,8 +241,20 @@ test('explicit owner-session recovery: checks auth, rejects scope injection, rec
       body: JSON.stringify(body),
     }));
 
+  // Fresh/incomplete owner cannot use this route as a blanket completion flag.
+  writeState({ interviewComplete: false, interviewProgress: { lastQuestionNumber: 1 } });
+  const fresh = await post();
+  assert.equal(fresh.status, 409);
+  assert.equal((await fresh.json()).error, 'recovery_precondition_unmet');
+
+  writeState(legacyUnbound);
+  const before = fs.readFileSync(statePath, 'utf8');
+  const failure = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(failure.interviewComplete, false);
+
   assert.equal((await post({}, undefined as any, false)).status, 403);
   assert.equal((await post({ origin: 'https://foreign.example' })).status, 403);
+  assert.equal((await post({ origin: 'http://' + host })).status, 403);
   const noSession = await recoveryPOST(new NextRequest(origin + '/api/interview/completion-recovery', {
     method: 'POST', headers: { host, origin, 'content-type': 'application/json' },
     body: JSON.stringify({ confirmed: true, evidenceSha256: evidenceSha, evidenceRef: 'x' }),
@@ -250,6 +263,15 @@ test('explicit owner-session recovery: checks auth, rejects scope injection, rec
   assert.equal((await post({}, { confirmed: true, evidenceSha256: evidenceSha, evidenceRef: 'x', tenantId: 'other' })).status, 400);
   assert.equal((await post({}, { confirmed: true, evidenceSha256: 'no', evidenceRef: 'x' })).status, 400);
   assert.equal((await post({}, { confirmed: false, evidenceSha256: evidenceSha, evidenceRef: 'x' })).status, 400);
+  const wrongDigest = await post({}, { confirmed: true, evidenceSha256: 'a'.repeat(64), evidenceRef: 'wrong' });
+  assert.equal(wrongDigest.status, 409);
+  assert.equal((await wrongDigest.json()).error, 'evidence_digest_mismatch');
+  // A same-tenant non-owner session is not the owner and must be refused.
+  const otherToken = await signTenantGrant({ purpose: 'session', ...reg, host, subject: 'invited-owner:' + sha('other-chat'),
+    exp: Math.floor(Date.now() / 1000) + 3600, nonce: 'returning-other-nonce' });
+  const nonOwner = await post({ cookie: `mc_tenant_session=${otherToken}; mc_csrf_token=${csrfToken}` });
+  assert.equal(nonOwner.status, 403);
+  assert.equal((await nonOwner.json()).error, 'owner_only');
   assert.equal(evidenceRows().length, 0);
 
   const ok = await post();
@@ -275,7 +297,6 @@ test('explicit owner-session recovery: checks auth, rejects scope injection, rec
   assert.equal(again.status, 200); assert.equal(againBody.recorded, false); assert.equal(againBody.alreadyRecorded, true);
   assert.equal(evidenceRows().length, 1);
 });
-
 test('readBuildStateOutcome distinguishes absent from unreadable', async () => {
   reset();
   const seam = await import('../../src/lib/interview/seam');
@@ -284,4 +305,100 @@ test('readBuildStateOutcome distinguishes absent from unreadable', async () => {
   assert.equal(seam.readBuildStateOutcome().outcome, 'unreadable');
   writeState({ interviewComplete: true });
   assert.equal(seam.readBuildStateOutcome().outcome, 'ok');
+});
+
+test('evidence-store outage is 503 retryable from state and gate-status, never 200 incomplete; recreated table recovers', async () => {
+  reset();
+  getDb().exec('DROP TABLE interview_completion_evidence');
+  const s = await stateGET(getReq('/api/interview/state'));
+  assert.equal(s.status, 503);
+  const sb = await s.json();
+  assert.equal(sb.error, 'completion_state_unavailable'); assert.equal(sb.retryable, true);
+  const g = await gateGET(getReq('/api/interview/gate-status'));
+  assert.equal(g.status, 503); assert.equal((await g.json()).retryable, true);
+  const migrations = (await import('../../src/lib/db/migrations')).migrations as any[];
+  const m197 = migrations.find((m) => m.id === '197'); assert.ok(m197);
+  m197.up(getDb());
+  const s2 = await stateGET(getReq('/api/interview/state'));
+  assert.equal(s2.status, 200);
+  assert.equal((await s2.json()).interviewComplete, false);
+});
+
+test('prior-completion-store outage is 503 retryable, not an absent declaration', async () => {
+  reset();
+  getDb().exec('DROP TABLE interview_prior_completion_declarations');
+  const s = await stateGET(getReq('/api/interview/state'));
+  assert.equal(s.status, 503);
+  assert.equal((await s.json()).retryable, true);
+  const g = await gateGET(getReq('/api/interview/gate-status'));
+  assert.equal(g.status, 503); assert.equal((await g.json()).retryable, true);
+  const migrations = (await import('../../src/lib/db/migrations')).migrations as any[];
+  const m162 = migrations.find((m) => m.id === '162'); assert.ok(m162);
+  m162.up(getDb());
+  const s2 = await stateGET(getReq('/api/interview/state'));
+  assert.equal(s2.status, 200);
+});
+
+test('top-level-scoped state is not invalidated by a stale nested legacy verification block', async () => {
+  reset();
+  writeState({
+    ...legacyState,
+    tenantId: scope.tenantId, companyId: scope.companyId, installationId: scope.installationId,
+    commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' },
+  });
+  const sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(sb.interviewComplete, true);
+  assert.equal(sb.completionStateIdentity, 'scoped');
+  assert.equal(evidenceRows().length, 1);
+  const gb = await gateGET(getReq('/api/interview/gate-status')).then(r => r.json());
+  assert.equal(gb.interviewComplete, true);
+});
+
+test('gate-status does not report COMPLETE or admit placeholder from a mismatched state', async () => {
+  reset();
+  writeState({
+    ...legacyState,
+    tenantId: 'foreign-tenant', companyId: 'foreign-company', installationId: 'foreign-install',
+    companyMode: 'standard-placeholder', standardPlaceholder: { status: 'active' },
+  });
+  const gb = await gateGET(getReq('/api/interview/gate-status')).then(r => r.json());
+  assert.equal(gb.interviewComplete, false);
+  assert.equal(gb.completionStateIdentity, 'mismatched');
+  assert.notEqual(gb.status, 'COMPLETE');
+  assert.equal(gb.standardPlaceholder, false);
+  assert.equal(gb.standardReady, false);
+  const sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(sb.interviewComplete, false);
+  assert.equal(sb.standardPlaceholder, false);
+  // The intentional placeholder admission still works for a non-blocked state.
+  reset();
+  writeState({ interviewComplete: false, companyMode: 'standard-placeholder', standardPlaceholder: { status: 'active' } });
+  const positive = await gateGET(getReq('/api/interview/gate-status')).then(r => r.json());
+  assert.equal(positive.standardPlaceholder, true);
+  assert.equal(positive.interviewComplete, false);
+  assert.notEqual(positive.status, 'COMPLETE');
+});
+
+test('completion-recovery refuses a client-kind tenant (self owner only)', async () => {
+  reset();
+  const originalRegistry = process.env.MC_TENANT_REGISTRY_JSON;
+  try {
+    const { createClient } = await import('../../src/lib/clients');
+    const client = createClient({ name: 'Recovery Client', gateway_url: 'ws://127.0.0.1:1' });
+    const clientHost = 'recovery-client.example';
+    process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({
+      [clientHost]: { tenantId: 'recovery-client-tenant', companyId: 'recovery-client-company', installationId: 'recovery-client-install', clientId: client.id, kind: 'client' },
+    });
+    const res = await recoveryPOST(new NextRequest('https://' + clientHost + '/api/interview/completion-recovery', {
+      method: 'POST',
+      headers: { host: clientHost, origin: 'https://' + clientHost, 'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json', authorization: 'Bearer ' + process.env.MC_API_TOKEN,
+        cookie: 'mc_csrf_token=' + csrfToken },
+      body: JSON.stringify({ confirmed: true, evidenceSha256: 'a'.repeat(64), evidenceRef: 'x' }),
+    }));
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error, 'self_owner_required');
+  } finally {
+    process.env.MC_TENANT_REGISTRY_JSON = originalRegistry;
+  }
 });

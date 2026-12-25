@@ -52,6 +52,7 @@ export interface SelfCompletionEvaluation {
   evidenceUnavailable: boolean;
   interviewComplete: boolean;
   completionSource: 'build-state' | 'completion-receipt' | 'complete-latch' | 'owner-recovery' | 'none';
+  priorCompletionUnavailable: boolean;
   retryable: boolean;
 }
 
@@ -91,7 +92,7 @@ function readLatchPresent(latch: unknown): boolean {
 
 export function evaluateSelfInterviewCompletion(
   scope: CompletionEvidenceScope,
-  opts: { subject?: string | null; record?: boolean } = {},
+  opts: { subject?: string | null; record?: boolean; priorCompletionUnavailable?: boolean } = {},
 ): SelfCompletionEvaluation {
   const outcome = readBuildStateOutcome();
   const state: any = outcome.state;
@@ -103,7 +104,10 @@ export function evaluateSelfInterviewCompletion(
     stateIdentity = 'absent';
   } else {
     stateIdentity = classifyStateIdentity(state, scope) as SelfStateIdentity;
-    if (stateIdentity !== 'mismatched') {
+    // Nested commandCenterTenantVerification only matters for an UNSTAMPED
+    // state. If the top-level stamps are all present and match this tenant, a
+    // stale nested legacy block must not invalidate a legitimately scoped state.
+    if (stateIdentity === 'unstamped') {
       const nested = nestedVerificationVerdict(state, scope);
       if (nested === 'mismatched') stateIdentity = 'mismatched';
       else if (nested === 'legacy-unbound') stateIdentity = 'legacy-unbound';
@@ -177,6 +181,12 @@ export function evaluateSelfInterviewCompletion(
     evidenceUnavailable,
     interviewComplete,
     completionSource,
-    retryable: outcome.outcome === 'unreadable' && !interviewComplete,
+    priorCompletionUnavailable: opts.priorCompletionUnavailable === true,
+    // Any incomplete read is unavailable, never a definitive 'not complete':
+    // an unreadable state, an evidence-store failure, or a priorCompletion DB
+    // outage all mean the caller must retry rather than see the banner lie.
+    retryable: !interviewComplete && (
+      outcome.outcome === 'unreadable' || evidenceUnavailable || opts.priorCompletionUnavailable === true
+    ),
   };
 }
