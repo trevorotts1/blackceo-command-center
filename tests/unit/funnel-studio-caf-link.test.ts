@@ -206,6 +206,11 @@ test('CCLINK: an app refusal or an unreachable app is a plain line and never car
 
   stubApp((call) => call.url.endsWith('/api/session')
     ? json({ ok: true, session: { token: SESSION } }, 200)
+    : json({ ok: false, refusal: 'caf_account_taken' }, 409));
+  assert.match(String((await say()).json.message), /linked to another company/, 'the owner reads why, not a code');
+
+  stubApp((call) => call.url.endsWith('/api/session')
+    ? json({ ok: true, session: { token: SESSION } }, 200)
     : json({ ok: false, refusal: VALUES.private_token, message: JSON.stringify(call.body) }, 500));
   const echo = await say();
   assert.deepEqual([echo.status, echo.json.error], [502, 'link_failed']);
