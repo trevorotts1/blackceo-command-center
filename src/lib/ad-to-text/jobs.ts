@@ -4,6 +4,7 @@ import {cleanLayout} from './custom';
 import {pendingHandoffs} from './handoff';
 import { randomBytes } from 'node:crypto';
 import { type DB,type Profile,type Campaign,type Run,type Answers,Issue,digest,requireThat,validPlan,campaign,create,run,uid,safeHttps } from './store';
+import { STAGING_SCHEMA, stagingAnswersDigest, stagingCandidateWindow, signStagingAuthorization, verifyStagingAuthorization, type StagingAuthorizationFields } from './staging';
 
 export type Body=Record<string,unknown>;
 export const stages=['page','agent','workflow','tracking','creative','review','delivery'];
@@ -166,14 +167,7 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
 export function locked(db:DB,id:string){
  return !!db.prepare("SELECT 1 FROM ats_transfer WHERE campaign=? AND state IN ('open','reconcile','reviewed')").get(id);
 }
-export function submit(db:DB,c:Campaign,p:Profile,b:Body){
- c=campaign(db,p,c.id);
- const r=linked(db,c,c.runId);
- if(r && r.revision===b.revision && c.status!=='Draft'){
-  requireThat(jobAuthorized(p,c,r) && JSON.parse(r.job).command==='install','Reopen the current campaign.',409);
-  return {runId:r.id};
- }
- requireThat(c.revision===b.revision&&c.status==='Draft'&&!locked(db,c.id),'Reopen the current draft.',409);
+export function prepareSubmission(db:DB,c:Campaign,p:Profile,b:Body){
  const a:Answers=JSON.parse(c.answers);
  if(a.voice?.toLowerCase()!=='custom')delete a.custom;
  if(a.style!=='8'){delete a.quote;delete a.attribution;delete a.quoteRights;}
@@ -190,13 +184,98 @@ export function submit(db:DB,c:Campaign,p:Profile,b:Body){
   const goals:Record<string,string[]>={book:['calendarId','bookingLink'],qualify:['question','qualifyingAnswer','crmField','stage','nextStep'],guide:['price','nextStep','destination'],close:['price','terms','destination','paymentSource','successEvent']};
   if(!goals[a.goal].includes(key))delete a[key];
  }
- const collision=db.prepare(`SELECT 1 FROM ats_run r JOIN ats_campaign c ON c.id=r.campaign WHERE c.id<>? AND lower(json_extract(r.job,'$.answers.domain'))=lower(?)
- AND (r.id=c.live OR c.runId=r.id) AND lower(json_extract(r.job,'$.answers.path'))=lower(?)`).get(c.id,p.domain,a.path);
+ const collision=db.prepare("SELECT 1 FROM ats_run r JOIN ats_campaign c ON c.id=r.campaign WHERE c.id<>? AND lower(json_extract(r.job,'$.answers.domain'))=lower(?) AND (r.id=c.live OR c.runId=r.id) AND lower(json_extract(r.job,'$.answers.path'))=lower(?)").get(c.id,p.domain,a.path);
  requireThat(!collision,'Another campaign uses this page address.',409);
  const count=artSelections(db,c.id,a);
  requireThat(!count||(count===4&&auth.suppliedArt===true&&auth.paidGeneration!==true&&cap===0),'Approve all four uploaded images with paid generation off.');
  const approvals={plan:true,suppliedArt:count===4,approvedLayout:a.style==='custom'&&auth.plan===true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:auth.paidGeneration===true};
- return enqueue(db,{...c,answers:JSON.stringify(a)},p,{approvals,capCents:cap});
+ return {a,approvals,capCents:cap};
+}
+export type StagingView={schema:string;stagingId:string;campaignId:string;revision:number;state:string;reservedRunId:string;visitScope:string;planDigest:string;fragmentDigest:string;answersDigest:string;createdAt:number;expiresAt:number;candidatePointerRef:string;candidateGrantSha256:string;candidateExpiresAt:number;stagingAuthorizationRef:string;stagingAuthorizationSignature:string};
+function stagingView(row:any):StagingView{
+ return {schema:STAGING_SCHEMA,stagingId:row.stagingId,campaignId:row.campaign,revision:row.revision,state:row.state,reservedRunId:row.reservedRunId,visitScope:row.visitScope,planDigest:row.planDigest,fragmentDigest:row.fragmentDigest,answersDigest:row.answersDigest,createdAt:row.createdAt,expiresAt:row.expiresAt,candidatePointerRef:row.candidatePointerRef,candidateGrantSha256:row.candidateGrantSha256,candidateExpiresAt:row.candidateExpiresAt,stagingAuthorizationRef:row.stagingAuthorizationRef,stagingAuthorizationSignature:row.stagingAuthorizationSignature};
+}
+function stagingAuthFields(row:any):StagingAuthorizationFields{
+ return {stagingId:row.stagingId,campaignId:row.campaign,revision:row.revision,installationId:row.installationId,permissionRevision:row.permissionRevision,ownerRef:row.ownerRef,ownerSessionSubject:row.ownerSessionSubject,answersDigest:row.answersDigest,reservedRunId:row.reservedRunId,visitScope:row.visitScope,planDigest:row.planDigest,fragmentDigest:row.fragmentDigest,candidatePointerRef:row.candidatePointerRef,candidateGrantSha256:row.candidateGrantSha256,candidateExpiresAt:row.candidateExpiresAt,createdAt:row.createdAt,expiresAt:row.expiresAt};
+}
+// Pre-activation owner-authorized staging: no ats_run, no ats_visit, no lease, no gate.
+export async function stageSubmission(db:DB,p:Profile,c:Campaign,b:Body,owner:{subject:string},fragment:string|((job:Body)=>Promise<string>),now=Date.now()){
+ c=campaign(db,p,c.id);
+ requireThat(c.revision===b.revision&&c.status==='Draft'&&!locked(db,c.id),'Reopen the current draft.',409);
+ const window=stagingCandidateWindow(process.env,now);
+ const prepared=prepareSubmission(db,c,p,b);
+ const ownerRef=digest(p.ownerSubject), answersDigest=stagingAnswersDigest(prepared.a);
+ const existing=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,c.revision) as any;
+ if(existing){
+  if(existing.state==='consumed')throw new Issue('staging_already_consumed',409);
+  const same=existing.ownerRef===ownerRef&&existing.ownerSessionSubject===owner.subject&&existing.answersDigest===answersDigest&&existing.approvals===JSON.stringify(prepared.approvals)&&existing.capCents===prepared.capCents&&existing.candidatePointerRef===window.candidatePointerRef&&existing.candidateGrantSha256===window.candidateGrantSha256&&existing.candidateExpiresAt===window.candidateExpiresAt&&existing.permissionRevision===p.permissionRevision&&existing.installationId===p.installationId;
+  if(same)return {stage:stagingView(existing),created:false};
+  throw new Issue('staging_conflict',409);
+ }
+ const stagingId=uid(),reservedRunId=uid(),visitScope=randomBytes(24).toString('hex');
+ const createdAt=now,expiresAt=Math.min(now+86400000,window.candidateExpiresAt*1000);
+ const pilotDigest=pilotContactDigest(p);
+ requireThat(pilotDigest!==undefined,'Choose approved pilot contacts first.',403);
+ const job:Body={version:'ad-to-text.v1',tenantId:p.tenantId,commandOrigin:p.commandOrigin,installationId:p.installationId,permissionRevision:p.permissionRevision,pilotOnly:p.pilotOnly===true,companyName:p.companyName,companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,revision:c.revision,prefix:c.prefix,goal:prepared.a.goal,number:prepared.a.line,answers:prepared.a,publicBase:p.publicBase,visitScope,approvals:prepared.approvals,capCents:prepared.capCents,requireRegisteredVisit:true,approvedAt:createdAt,expires:expiresAt,ownerRef,bindings:{}};
+ if(pilotDigest)job.pilotContactDigest=pilotDigest;
+ if(prepared.a.reentry==='pilot-every-message'&&p.pilotOnly===true&&p.pilotEveryMessage===true)job.pilotEveryMessage=true;
+ job.command='install';job.runId=reservedRunId;job.controller=digest(p.ownerSubject);job.commandAt=createdAt;
+ job.planDigest=planDigest(job);
+ const fragmentText=typeof fragment==='function'?await fragment(job):fragment;
+ requireThat(typeof fragmentText==='string'&&fragmentText.length>0,'The page fragment is required.',409);
+ const fragmentDigest=digest(JSON.stringify(fragmentText));
+ const fields:StagingAuthorizationFields={stagingId,campaignId:c.id,revision:c.revision,installationId:p.installationId,permissionRevision:p.permissionRevision!,ownerRef,ownerSessionSubject:owner.subject,answersDigest,reservedRunId,visitScope,planDigest:String(job.planDigest),fragmentDigest,candidatePointerRef:window.candidatePointerRef,candidateGrantSha256:window.candidateGrantSha256,candidateExpiresAt:window.candidateExpiresAt,createdAt,expiresAt};
+ const signed=signStagingAuthorization(fields);
+ const row:any={stagingId,campaign:c.id,revision:c.revision,state:'staged',reservedRunId,visitScope,planDigest:job.planDigest,fragmentDigest,answersDigest,job:JSON.stringify(job),fragment:fragmentText,approvals:JSON.stringify(prepared.approvals),capCents:prepared.capCents,installationId:p.installationId,permissionRevision:p.permissionRevision,ownerRef,ownerSessionSubject:owner.subject,candidatePointerRef:window.candidatePointerRef,candidateGrantSha256:window.candidateGrantSha256,candidateExpiresAt:window.candidateExpiresAt,createdAt,expiresAt,stagingAuthorizationRef:signed.ref,stagingAuthorizationSignature:signed.signature};
+ db.prepare('INSERT INTO ats_stage (campaign,revision,stagingId,state,reservedRunId,visitScope,planDigest,fragmentDigest,answersDigest,job,fragment,approvals,capCents,installationId,permissionRevision,ownerRef,ownerSessionSubject,candidatePointerRef,candidateGrantSha256,candidateExpiresAt,createdAt,expiresAt,stagingAuthorizationRef,stagingAuthorizationSignature) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.campaign,row.revision,row.stagingId,row.state,row.reservedRunId,row.visitScope,row.planDigest,row.fragmentDigest,row.answersDigest,row.job,row.fragment,row.approvals,row.capCents,row.installationId,row.permissionRevision,row.ownerRef,row.ownerSessionSubject,row.candidatePointerRef,row.candidateGrantSha256,row.candidateExpiresAt,row.createdAt,row.expiresAt,row.stagingAuthorizationRef,row.stagingAuthorizationSignature);
+ return {stage:stagingView(row),created:true};
+}
+export function abandonStaging(db:DB,p:Profile,c:Campaign,b:{revision:number},actor:{subject:string}){
+ const row=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,b.revision) as any;
+ if(!row){
+  const latest=db.prepare('SELECT * FROM ats_stage WHERE campaign=? AND revision=? ORDER BY createdAt DESC LIMIT 1').get(c.id,b.revision) as any;
+  if(latest?.state==='consumed')throw new Issue('staging_already_consumed',409);
+  if(latest?.state==='abandoned')return {campaignId:c.id,revision:b.revision,abandoned:true,state:'abandoned',stagingId:latest.stagingId,abandonedAt:latest.abandonedAt,abandonedBy:latest.abandonedBy,alreadyAbandoned:true};
+  throw new Issue('staging_not_found',404);
+ }
+ const abandonedAt=Date.now();
+ const changed=db.prepare("UPDATE ats_stage SET state='abandoned',abandonedAt=?,abandonedBy=? WHERE stagingId=? AND state='staged'").run(abandonedAt,actor.subject,row.stagingId);
+ requireThat(Number(changed.changes)===1,'Review the staged plan again.',409);
+ return {campaignId:c.id,revision:b.revision,abandoned:true,state:'abandoned',stagingId:row.stagingId,abandonedAt,abandonedBy:actor.subject};
+}
+function consumeStagingSubmission(db:DB,c:Campaign,p:Profile,prepared:{a:Answers;approvals:Body;capCents:number},row:any,now:number){
+ const window=stagingCandidateWindow(process.env,now);
+ requireThat(row.state==='staged','Reopen the current draft.',409);
+ requireThat(row.campaign===c.id&&row.revision===c.revision,'Review the staged plan again.',409);
+ requireThat(row.candidatePointerRef===window.candidatePointerRef&&row.candidateGrantSha256===window.candidateGrantSha256&&row.candidateExpiresAt===window.candidateExpiresAt,'The account grant changed. Review the staged plan again.',409);
+ requireThat(now<row.expiresAt,'The staged plan expired. Review and approve it again.',409);
+ requireThat(row.ownerRef===digest(p.ownerSubject)&&row.permissionRevision===p.permissionRevision&&row.installationId===p.installationId,'Review the staged plan again.',409);
+ requireThat(row.answersDigest===stagingAnswersDigest(prepared.a)&&row.approvals===JSON.stringify(prepared.approvals)&&row.capCents===prepared.capCents,'Review the staged plan again.',409);
+ requireThat(verifyStagingAuthorization(stagingAuthFields(row),row.stagingAuthorizationRef,row.stagingAuthorizationSignature),'The staged authorization is invalid.',409);
+ const job=JSON.parse(row.job);
+ requireThat(job.command==='install'&&job.runId===row.reservedRunId&&job.campaignId===c.id&&job.revision===c.revision&&job.visitScope===row.visitScope&&job.planDigest===row.planDigest&&planDigest(job)===row.planDigest,'Review the staged plan again.',409);
+ requireThat(stagingAnswersDigest(job.answers)===row.answersDigest,'Review the staged plan again.',409);
+ const initial=Object.fromEntries(stages.map(s=>[s,'waiting']));
+ db.transaction(()=>{
+  db.prepare("INSERT INTO ats_run(id,campaign,revision,status,job,stages,bindings,kit,updated) VALUES(?,?,?,'Building',?,?,?,?,?)").run(row.reservedRunId,c.id,c.revision,row.job,JSON.stringify(initial),JSON.stringify(job.bindings||{}),'[]',now);
+  db.prepare("UPDATE ats_campaign SET revision=?,status='Building',runId=?,updated=? WHERE id=?").run(c.revision,row.reservedRunId,now,c.id);
+  const changed=db.prepare("UPDATE ats_stage SET state='consumed',consumedAt=?,consumedRun=? WHERE campaign=? AND revision=? AND state='staged'").run(now,row.reservedRunId,c.id,c.revision);
+  requireThat(Number(changed.changes)===1,'Review the staged plan again.',409);
+ }).immediate();
+ return {campaignId:c.id,runId:row.reservedRunId};
+}
+export function submit(db:DB,c:Campaign,p:Profile,b:Body){
+ c=campaign(db,p,c.id);
+ const r=linked(db,c,c.runId);
+ if(r && r.revision===b.revision && c.status!=='Draft'){
+  requireThat(jobAuthorized(p,c,r) && JSON.parse(r.job).command==='install','Reopen the current campaign.',409);
+  return {runId:r.id};
+ }
+ requireThat(c.revision===b.revision&&c.status==='Draft'&&!locked(db,c.id),'Reopen the current draft.',409);
+ const prepared=prepareSubmission(db,c,p,b);
+ const stage=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,c.revision) as any;
+ if(stage)return consumeStagingSubmission(db,c,p,prepared,stage,Date.now());
+ return enqueue(db,{...c,answers:JSON.stringify(prepared.a)},p,{approvals:prepared.approvals,capCents:prepared.capCents});
 }
 export function command(db:DB,p:Profile,b:Body){
  requireThat(typeof b.command==='string','Choose an action.');

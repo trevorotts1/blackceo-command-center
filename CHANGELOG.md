@@ -6,6 +6,10 @@
 - For every kind: asking again for the same words or plan after the yes ran out or was taken back makes a new request. Before, a yes that was taken back (or ended before its request did) was handed back as `approved`, so nobody could ever ask again.
 - Tests: `tests/unit/copy-approval-kind.test.ts`; `tests/fixtures/owner-approval-contract.json` stays byte for byte the same as the Onboarding copy.
 
+## [v8.0.63] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.62
+
+- Merge pull request #1098 from trevorotts1/batch/blackceo-command-center/20261225-172000-n2
+
 ## [v8.0.62] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.61
 
 - Merge pull request #1096 from trevorotts1/batch/blackceo-command-center/20261225-170640-n1
