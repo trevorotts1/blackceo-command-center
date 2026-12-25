@@ -196,6 +196,7 @@ export default defineConfig({
       // "Will be removed" with a "Keep" control; an undecided one reads
       // "In your workforce" with "Remove"; real render proof.
       'tests/component/dept-card-standard-ready.test.tsx',
+      'tests/component/walkthrough-own-pages.test.tsx',
       // WF-012 (BU-04) — a failed progress read keeps the owner's screen and
       // shows the reconnecting line; only a 401/403 keeps "Check your access".
       'tests/component/interview-soft-error.test.tsx',
