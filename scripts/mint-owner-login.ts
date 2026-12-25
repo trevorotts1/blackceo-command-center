@@ -28,7 +28,7 @@ import {
   signTenantGrant,
   tenantRegistration,
 } from '../src/lib/auth/tenant-context';
-import { resolveOwnerChatId } from '../src/lib/notify';
+import { ownerLoginPreflight } from '../src/lib/auth/owner-mapping';
 import {
   OWNER_LOGIN_PURPOSE,
   OWNER_LOGIN_TTL_SECONDS,
@@ -83,14 +83,13 @@ async function main() {
     );
   }
 
-  const ownerChat = resolveOwnerChatId();
-  if (!ownerChat) {
-    throw new Error(
-      'Refusing to mint: no explicit owner record resolves on this box (OPENCLAW_OWNER_CHAT_ID, ' +
-        '.env.local, openclaw.json env vars, secrets/.env, or ownerChat in the build state). ' +
-        'A missing or ambiguous owner is a refusal, never a guess.',
-    );
+  // Scoped owner mapping preflight: an operator id may be the owner only through
+  // a validated mapping; a normal client owner record still resolves as before.
+  const ownerPreflight = ownerLoginPreflight(host);
+  if (!ownerPreflight.ok) {
+    throw new Error('Refusing to mint: ' + ownerPreflight.message);
   }
+  const ownerChat = ownerPreflight.ownerChatId;
 
   const expiresAt = Math.floor(Date.now() / 1000) + OWNER_LOGIN_TTL_SECONDS;
   const ticket = await signTenantGrant({

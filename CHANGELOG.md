@@ -6,6 +6,12 @@
 
 - Merge pull request #1092 from trevorotts1/batch/blackceo-command-center/20261225-163130-n1
 
+## [Unreleased] - 2026-12-25 - Scoped owner mapping for operator-owned owner login
+
+- `src/lib/auth/owner-mapping.ts`, `scripts/owner-mapping.ts`, `docs/OWNER_MAPPING.md`: a scoped, validated owner mapping for an operator-owned (self-kind) installation. `mint-owner-login.ts`, owner-session POST and PATCH now call the fail-closed preflight; an operator id is the owner only through the approved mapping (never from the id or the legacy marker alone). Normal client-owner behaviour is unchanged. Includes check/provision/repair commands and 17 new tests.
+- `src/app/owner-login/page.tsx`: friendly `owner_mapping_unavailable` text and a post-SSO return hint (no raw JSON).
+
+
 ## [v8.0.59] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.58
 
 - Merge pull request #1091 from trevorotts1/batch/blackceo-command-center/20261225-155130-n1

@@ -50,7 +50,7 @@ import {
   verifyExactOrigin,
   verifyFetchMetadata,
 } from '@/lib/auth/owner-login';
-import { resolveOwnerChatId } from '@/lib/notify';
+import { ownerLoginPreflight } from '@/lib/auth/owner-mapping';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -114,6 +114,16 @@ export async function POST(req: NextRequest) {
 
     // 6. This installation must be able to authorize this owner at all.
     if (!registrationAllowsOwnerLogin(host)) return deny('owner_ticket_invalid', 403);
+
+    // 6b. Scoped owner mapping: the CURRENT owner mapping must still authorise
+    // this subject. A removed or changed mapping must never be redeemable with
+    // an old ticket. An operator id is the owner only through this mapping.
+    const currentOwner = ownerLoginPreflight(host);
+    if (!currentOwner.ok) {
+      if (currentOwner.code === 'owner_record_missing') return deny('owner_ticket_invalid', 403);
+      return deny('owner_mapping_unavailable', 503);
+    }
+    if (ownerSubjectForChatId(currentOwner.ownerChatId) !== grant.subject) return deny('owner_ticket_invalid', 403);
 
     // 7. A service bearer is not a browser owner. Refuse outright rather than
     //    silently falling back to one (S7 line 269).
@@ -223,8 +233,8 @@ export async function PATCH(req: NextRequest) {
     // owner record (the same source the mint script consults). The browser
     // identity helper resolves FROM the request's own cookie, so it can only
     // echo the session's subject — it can never detect a removed mapping.
-    const currentOwner = resolveOwnerChatId();
-    if (!currentOwner || ownerSubjectForChatId(currentOwner) !== active.subject) {
+    const currentOwner = ownerLoginPreflight(host);
+    if (!currentOwner.ok || ownerSubjectForChatId(currentOwner.ownerChatId) !== active.subject) {
       return deny('owner_session_renewal_refused', 403);
     }
     const current = await resolveOwnerBrowserIdentity(req);
