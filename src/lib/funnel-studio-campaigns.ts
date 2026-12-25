@@ -67,6 +67,9 @@ export async function moveCampaigns(): Promise<void> {
   });
   const said = await running;
   if (said?.state === 'done') return;
+  if (/ has a job running /.test(String(said?.message))) {
+    throw new FunnelStudioError(409, 'job_running', 'One of your campaigns still has work running on this box, so nothing was moved. Wait until it ends, or ask your agent to stop it, then press again.');
+  }
   throw new FunnelStudioError(
     said?.state === 'refused' ? 409 : 503,
     'move_failed',

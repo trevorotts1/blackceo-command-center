@@ -117,7 +117,11 @@ test('nobody but the registered owner, nothing without the yes, nothing before p
 });
 
 test('a failure is said in plain words and the next press works', async () => {
-  const words = 'Campaign run-a has a job running. Wait for the job to end or stop it before moving.';
+  engine({ campaigns: 1, say: { state: 'refused', message: 'Campaign run-a has a job running (job-1, waiting). Wait for the job to end or stop it before moving.' } });
+  const busy = await request('POST', YES);
+  assert.deepEqual([busy.status, busy.json.error], [409, 'job_running']);
+  assert.match(String(busy.json.message), /work running on this box, so nothing was moved.*press again/);
+  const words = 'This box is no longer paired. Nothing was changed.';
   engine({ campaigns: 1, say: { state: 'refused', message: words } });
   assert.deepEqual(await request('POST', YES), { status: 409, json: { error: 'move_failed', message: words } });
   engine({ campaigns: 1 });
