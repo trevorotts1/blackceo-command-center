@@ -1,5 +1,6 @@
 import { priorCompletion } from '@/lib/interview/prior-completion';
 import { evaluateSelfInterviewCompletion, type SelfCompletionEvaluation } from '@/lib/interview/completion-evaluator';
+import { sha256OfEvidence } from '@/lib/interview/completion-evidence';
 import { standardPlaceholderActive } from '@/lib/interview/build-verification';
 import { queryAll, queryOne, run } from '@/lib/db';
 import { ensureTenantInterview, tenantAnswers } from '@/lib/interview/remote-store';
@@ -427,6 +428,18 @@ export async function GET(request: NextRequest) {
     const snap = await getInterviewGateSnapshot({ customDeptIds, implicitYesCustomIds });
     const effectiveInterviewComplete = selfCompletion ? selfCompletion.interviewComplete : snap.interviewComplete;
     const effectiveBuildCompleted = selfCompletion ? selfCompletion.buildCompleted : snap.buildCompleted;
+    // In-app restore action: only a COMPLETED legacy state whose identity is
+    // legacy-unbound (top-level unstamped + stale self/default/local nested) is
+    // eligible. The browser shows one explicit confirmation action that POSTs
+    // the same canonical digest to /api/interview/completion-recovery — never
+    // a silent auto-adopt, and never for a fresh/incomplete or mismatched state.
+    const completionRecoveryEligible = Boolean(
+      selfCompletion && selfCompletion.stateIdentity === 'legacy-unbound' &&
+      selfCompletion.buildInterviewComplete === true && !effectiveInterviewComplete,
+    );
+    const completionRecoveryEvidenceSha256 = completionRecoveryEligible && selfCompletion
+      ? sha256OfEvidence(selfCompletion.buildState)
+      : null;
 
     // READ-MIRROR refresh (P2-2). Re-sync the interview_sessions/interview_answers
     // index FROM the canonical files this GET just read. READ-ONLY on the session
@@ -517,6 +530,8 @@ export async function GET(request: NextRequest) {
       completionSource: selfCompletion?.completionSource ?? null,
       completionEvidenceRecovered: selfCompletion ? Boolean(selfCompletion.durableEvidence && !selfCompletion.canonicalInterviewComplete) : false,
       completionStateIdentity: selfCompletion?.stateIdentity ?? null,
+      completionRecoveryAvailable: completionRecoveryEligible,
+      completionRecoveryEvidenceSha256,
       qcStatus: snap.qcStatus,
 
       // ── Progress rail ────────────────────────────────────────────────

@@ -251,6 +251,8 @@ test('explicit owner-session recovery: owner-only, precondition, digest match, o
   const before = fs.readFileSync(statePath, 'utf8');
   const failure = await stateGET(getReq('/api/interview/state')).then(r => r.json());
   assert.equal(failure.interviewComplete, false);
+  assert.equal(failure.completionRecoveryAvailable, true);
+  assert.equal(failure.completionRecoveryEvidenceSha256, evidenceSha);
 
   assert.equal((await post({}, undefined as any, false)).status, 403);
   assert.equal((await post({ origin: 'https://foreign.example' })).status, 403);
@@ -288,6 +290,7 @@ test('explicit owner-session recovery: owner-only, precondition, digest match, o
   const sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
   assert.equal(sb.interviewComplete, true);
   assert.equal(sb.completionSource, 'owner-recovery');
+  assert.equal(sb.completionRecoveryAvailable, false);
   const gb = await gateGET(getReq('/api/interview/gate-status')).then(r => r.json());
   assert.equal(gb.interviewComplete, true);
   assert.equal(fs.readFileSync(statePath, 'utf8'), before, 'recovery never rewrites the source state');
@@ -401,4 +404,42 @@ test('completion-recovery refuses a client-kind tenant (self owner only)', async
   } finally {
     process.env.MC_TENANT_REGISTRY_JSON = originalRegistry;
   }
+});
+
+test('in-app restore action: only a completed legacy-unbound state offers the exact digest; fresh/mismatch/incomplete do not', async () => {
+  reset();
+  const banner = await import('../../src/components/interview/InterviewBypassBanner.tsx');
+  assert.equal(banner.recoveryEvidenceFromState({ completionRecoveryAvailable: true, completionRecoveryEvidenceSha256: 'a'.repeat(64) }), 'a'.repeat(64));
+  assert.equal(banner.recoveryEvidenceFromState({ completionRecoveryAvailable: true, completionRecoveryEvidenceSha256: 'not-a-sha' }), null);
+  assert.equal(banner.recoveryEvidenceFromState({ completionRecoveryAvailable: false, completionRecoveryEvidenceSha256: 'a'.repeat(64) }), null);
+  assert.equal(banner.recoveryEvidenceFromState(null), null);
+
+  // fresh
+  let sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(sb.completionRecoveryAvailable, false);
+
+  // legacy-unbound but incomplete: not a restore candidate
+  writeState({ interviewComplete: false, commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' } });
+  sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(sb.completionRecoveryAvailable, false);
+
+  // mismatched completed state: never a restore candidate (wrong tenant)
+  writeState({ ...legacyState, tenantId: 'foreign-tenant', companyId: 'foreign-company', installationId: 'foreign-install' });
+  sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(sb.completionRecoveryAvailable, false);
+
+  // completed legacy-unbound: the one eligible case, with sha256(JSON.stringify(state))
+  const legacyUnbound = { ...legacyState, commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' } };
+  writeState(legacyUnbound);
+  sb = await stateGET(getReq('/api/interview/state')).then(r => r.json());
+  assert.equal(sb.interviewComplete, false);
+  assert.equal(sb.completionRecoveryAvailable, true);
+  assert.equal(sb.completionRecoveryEvidenceSha256, sha(JSON.stringify(legacyUnbound)));
+  assert.equal(banner.recoveryEvidenceFromState(sb), sha(JSON.stringify(legacyUnbound)));
+  assert.equal(evidenceRows().length, 0, 'eligibility alone never records evidence');
+
+  const source = fs.readFileSync(path.join(process.cwd(), 'src/components/interview/InterviewBypassBanner.tsx'), 'utf8');
+  assert.match(source, /Restore my interview/);
+  assert.match(source, /\/api\/interview\/completion-recovery/);
+  assert.match(source, /confirmed: true/);
 });
