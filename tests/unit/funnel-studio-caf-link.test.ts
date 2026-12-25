@@ -155,7 +155,7 @@ test('CCLINK: the owner sees names only, says yes, and the app gets the three va
 
   const sent = await say();
   assert.equal(sent.status, 201);
-  assert.deepEqual(sent.json, { linked: true });
+  assert.deepEqual(sent.json, { linked: true, nothing_to_move: false }, 'no engine on this box, so nothing is said about campaigns');
   assert.deepEqual(calls.map((call) => call.url), [`${APP}/api/session`, `${APP}/api/caf-link`]);
   assert.equal(calls[0].body.pass.owner_id, OWNER);
   const { action, owner_approved: approved, request: signed, ...rest } = calls[1].body;
@@ -203,6 +203,11 @@ test('CCLINK: an app refusal or an unreachable app is a plain line and never car
     ? json({ ok: true, session: { token: SESSION } }, 200)
     : json({ ok: false, refusal: 'link_bad_signature' }, 401));
   assert.equal((await say()).json.error, 'link_bad_signature');
+
+  stubApp((call) => call.url.endsWith('/api/session')
+    ? json({ ok: true, session: { token: SESSION } }, 200)
+    : json({ ok: false, refusal: 'caf_account_taken' }, 409));
+  assert.match(String((await say()).json.message), /linked to another company/, 'the owner reads why, not a code');
 
   stubApp((call) => call.url.endsWith('/api/session')
     ? json({ ok: true, session: { token: SESSION } }, 200)

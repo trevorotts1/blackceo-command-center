@@ -1,0 +1,188 @@
+/**
+ * The owner moves this box's campaigns into Funnel Studio with a press; nobody types the engine's command.
+ * Real route and database; the box's engine is a stand-in Python module that keeps what it was asked.
+ */
+import './_isolated-db';
+import test, { after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { JSDOM } from 'jsdom';
+import { signTenantGrant } from '../../src/lib/auth/tenant-context';
+import { getDb } from '../../src/lib/db';
+import { funnelStudioPrivateKeyPath, pairFunnelStudio } from '../../src/lib/funnel-studio-pair';
+import { GET, POST } from '../../src/app/api/funnel-studio/link/route';
+
+const HOST = 'cc.movebutton.test';
+const OWNER = 'owner_movebutton';
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'movebutton-home-'));
+Object.assign(process.env, {
+  MC_TENANT_REGISTRY_JSON: JSON.stringify({
+    [HOST]: { tenantId: 'tenant-movebutton', companyId: 'box-company', kind: 'self', installationId: 'install-movebutton', subjects: [OWNER] },
+  }),
+  MC_TENANT_SESSION_SECRET: 'movebutton-test-session-secret',
+  MC_API_TOKEN: 'movebutton-test-box-token',
+  CC_PUBLIC_URL: `https://${HOST}`,
+  FUNNEL_STUDIO_APP_URL: 'https://app.movebutton.test',
+  OPENCLAW_ROOT: home,
+  CC_PORT: '4321',
+  GOHIGHLEVEL_LOCATION_ID: 'planted-location-id-0001',
+  GOHIGHLEVEL_API_KEY: 'planted-private-token-0002',
+});
+
+const skill = path.join(home, 'skills', '86-ultimate-funnel-ai');
+const state = path.join(home, 'state.json');
+const realFetch = globalThis.fetch;
+const json = (body: unknown, status: number) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const ENGINE = `
+import json, os, sys, time
+path = ${JSON.stringify(state)}
+state = json.load(open(path))
+state["asked"].append(sys.argv[1:] + [os.environ["MISSION_CONTROL_URL"]])
+look = "--look" in sys.argv
+if not look and state.get("slow"):
+    time.sleep(1)
+said = state.get("say")
+if look:
+    said = {"state": "done", "campaigns": state["campaigns"], "pages": state.get("pages", 0), "quizzes": 0, "moved": state["moved"]}
+elif said is None:
+    state["moved"] = True
+    said = {"state": "done", "message": "Moved."}
+json.dump(state, open(path, "w"))
+print(json.dumps(said))
+sys.exit(0 if said["state"] == "done" else 3)
+`;
+const engine = (over: object = {}) => fs.writeFileSync(state, JSON.stringify({ asked: [], campaigns: 0, moved: false, ...over }));
+const box = () => JSON.parse(fs.readFileSync(state, 'utf8')) as { asked: string[][]; moved: boolean };
+const moves = () => box().asked.filter((words) => !words.includes('--look')).length;
+
+async function request(method: 'GET' | 'POST', body?: unknown, subject: string | null = OWNER) {
+  const headers: Record<string, string> = { host: HOST, 'content-type': 'application/json' };
+  if (subject) {
+    headers.cookie = `mc_tenant_session=${await signTenantGrant({
+      purpose: 'session', tenantId: 'tenant-movebutton', companyId: 'box-company', subject, host: HOST,
+      installationId: 'install-movebutton', exp: Math.floor(Date.now() / 1000) + 3600, nonce: `n-${Math.random()}`,
+    })}`;
+  }
+  const req = new Request(`http://${HOST}/api/funnel-studio/link${method === 'GET' ? '?what=campaigns' : ''}`, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const res = await (method === 'GET' ? GET : POST)(req as never);
+  return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+}
+const YES = { owner_approved: true, what: 'campaigns' };
+
+beforeEach(async () => {
+  fs.mkdirSync(path.join(skill, 'ufa', 'campaign', 'commands'), { recursive: true });
+  fs.writeFileSync(path.join(skill, 'ufa', 'campaign', 'commands', 'run.py'), ENGINE);
+  engine();
+  getDb().prepare('DELETE FROM funnel_studio_pairing').run();
+  fs.rmSync(funnelStudioPrivateKeyPath(), { force: true });
+  globalThis.fetch = (async (url: unknown) =>
+    String(url).endsWith('/api/pair')
+      ? json({ ok: true, box: { box_id: 'box_movebutton', company_id: 'company_movebutton' } }, 201)
+      : json({ ok: true, session: { token: 'planted-app-session-token-0000' } }, 200)) as typeof fetch;
+  await pairFunnelStudio({ code: 'one-time-code-1234567890' });
+});
+after(() => {
+  globalThis.fetch = realFetch;
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('the owner sees how many campaigns the box holds; looking moves nothing', async () => {
+  engine({ campaigns: 3, pages: 2 });
+  assert.deepEqual(await request('GET'), { status: 200, json: { campaigns: 3, pages: 2, quizzes: 0, moved: false } });
+  assert.deepEqual(box().asked, [['move', '--client', 'box-company', '--look', 'http://127.0.0.1:4321']]);
+});
+
+test('the yes starts the engine\'s own move; two presses at once start it once', async () => {
+  engine({ campaigns: 3, slow: true });
+  const both = await Promise.all([request('POST', YES), request('POST', YES)]);
+  assert.deepEqual(both, [{ status: 200, json: { moved: true } }, { status: 200, json: { moved: true } }]);
+  assert.deepEqual(box().asked, [['move', '--client', 'box-company', '--campaigns-only', 'http://127.0.0.1:4321']]);
+});
+
+test('nobody but the registered owner, nothing without the yes, nothing before pairing', async () => {
+  for (const subject of [null, 'not_the_owner']) {
+    assert.equal((await request('GET', undefined, subject)).status, 403);
+    assert.equal((await request('POST', YES, subject)).status, 403);
+  }
+  assert.equal((await request('POST', { what: 'campaigns' })).status, 400);
+  getDb().prepare('DELETE FROM funnel_studio_pairing').run();
+  assert.equal((await request('GET')).json.error, 'not_connected');
+  assert.equal((await request('POST', YES)).json.error, 'not_connected');
+  assert.deepEqual(box().asked, []);
+});
+
+test('a failure is said in plain words and the next press works', async () => {
+  engine({ campaigns: 1, say: { state: 'refused', message: 'Campaign run-a has a job running (job-1, waiting). Wait for the job to end or stop it before moving.' } });
+  const busy = await request('POST', YES);
+  assert.deepEqual([busy.status, busy.json.error], [409, 'job_running']);
+  assert.match(String(busy.json.message), /work running on this box, so nothing was moved.*press again/);
+  const words = 'This box is no longer paired. Nothing was changed.';
+  engine({ campaigns: 1, say: { state: 'refused', message: words } });
+  assert.deepEqual(await request('POST', YES), { status: 409, json: { error: 'move_failed', message: words } });
+  engine({ campaigns: 1 });
+  assert.equal((await request('POST', YES)).status, 200);
+
+  fs.writeFileSync(path.join(skill, 'ufa', 'campaign', 'commands', 'run.py'), 'raise SystemExit("broken")\n');
+  assert.match(String((await request('POST', YES)).json.message), /Press again/);
+  fs.rmSync(skill, { recursive: true });
+  const missing = await request('GET');
+  assert.equal(missing.status, 503);
+  assert.match(String(missing.json.message), /nothing was changed.*update this box/);
+});
+
+test('a new client: linking a box with no campaign tells the app so, and a box that holds something is asked first', async () => {
+  const linked = await request('POST', { owner_approved: true });
+  assert.deepEqual(linked, { status: 201, json: { linked: true, nothing_to_move: true } });
+  assert.equal(moves(), 1);
+  assert.equal((await request('POST', { owner_approved: true })).json.nothing_to_move, true);
+  assert.equal(moves(), 1, 'the same press again moves nothing again');
+
+  for (const holds of [{ campaigns: 1 }, { pages: 1 }]) {
+    engine(holds);
+    assert.deepEqual((await request('POST', { owner_approved: true })).json, { linked: true, nothing_to_move: false });
+    assert.equal(moves(), 0, 'nothing is moved without the owner\'s own yes to it');
+  }
+  engine({ say: { state: 'failed', message: 'It failed.' } });
+  assert.deepEqual(await request('POST', { owner_approved: true }), { status: 201, json: { linked: true, nothing_to_move: false } });
+});
+
+test('the card counts, moves only on the yes, says a failure and can be pressed again', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: `https://${HOST}/settings` });
+  Object.assign(globalThis, { window: dom.window, self: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
+  const React = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { default: FunnelStudioConnect } = await import('../../src/components/settings/FunnelStudioConnect');
+  const answers = [
+    json({ campaigns: 3, pages: 1, quizzes: 0, moved: false }, 200),
+    json({ error: 'move_failed', message: 'The app is getting ready.' }, 503),
+    json({ moved: true }, 200),
+  ];
+  const seen: string[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    seen.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`.trim());
+    return answers.shift();
+  }) as typeof fetch;
+  const page = dom.window.document.body.appendChild(dom.window.document.createElement('div'));
+  const root = createRoot(page);
+  const press = (label: string) => React.act(async () => {
+    const button = [...page.querySelectorAll('button')].find((b) => b.textContent === label);
+    assert.ok(button, `button ${label}`);
+    button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  });
+  await React.act(async () => { root.render(React.createElement(FunnelStudioConnect, { initialStatus: { connected: true } })); });
+  await press('Move my campaigns from this box');
+  assert.match(page.textContent ?? '', /This box holds 3 campaigns\..*1 page and 0 quizzes.*stay here/);
+  assert.deepEqual(seen, ['GET /api/funnel-studio/link?what=campaigns']);
+  await press('Yes, move them');
+  assert.match(page.textContent ?? '', /The app is getting ready\./);
+  await press('Yes, move them');
+  assert.equal(seen.at(-1), 'POST /api/funnel-studio/link {"owner_approved":true,"what":"campaigns"}');
+  assert.match(page.textContent ?? '', /Your campaigns are in Funnel Studio/);
+  await React.act(async () => { root.unmount(); });
+});
