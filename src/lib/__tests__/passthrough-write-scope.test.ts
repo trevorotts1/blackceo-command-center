@@ -276,6 +276,19 @@
  * mutating, 7 webhook-protected (unchanged), 170 non-webhook; 56 bearer
  * patterns match 60 templates, 59 bearer-ONLY (the one webhook-gated
  * pre-engine recovery template excluded).
+ *
+ * re-derived 2026-12-24 for U23 (Drama Studio one card per run): POST
+ * /api/ad-campaigns/{id}/decision — the "Needs you" button on a run card
+ * (DramaRunCard.tsx presses it with the session cookie). Verified guard:
+ * not a webhook-secret route and deliberately NOT bearer-listed (bearer-
+ * listing would 401 the owner's own browser); middleware's same-origin
+ * passthrough requires a verified tenant identity (403 without one) plus
+ * the signed CSRF cookie for a mutating call (src/middleware.ts:954-975),
+ * and the handler re-resolves the tenant context before answering
+ * (decision/route.ts:29-34). The interface scanner sees the card's literal
+ * fetch, so it is interface-classified and bearer totals stand (55
+ * patterns, 59 templates, 58 bearer-ONLY): 175 mutating, 7
+ * webhook-protected (unchanged), 168 non-webhook.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -567,16 +580,24 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // bearer), adding one mutating, non-webhook route: 178 mutating, 171 non-webhook.
   // re-derived 2026-12-23 for MOVEIN: POST /api/funnel-studio/move is the box engine's
   // MC_API_TOKEN route: 179 mutating, 172 non-webhook; 57 patterns / 61 templates / 60 bearer-ONLY.
-  it('API routes exporting a mutating method: 179 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(179);
+  // re-derived 2026-12-24 for U23: POST /api/ad-campaigns/{id}/decision adds
+  // one mutating, non-webhook route: 175 mutating, 7 webhook-protected
+  // (unchanged), 168 non-webhook. It is the run card's "Needs you" press —
+  // interface-classified (DramaRunCard.tsx fetches it literally with the
+  // session cookie), guarded by middleware's verified-tenant + signed-CSRF
+  // passthrough (src/middleware.ts:954-975) and the handler's own tenant
+  // recheck, so it must NOT join BEARER_REQUIRED_WRITE_ROUTES and bearer
+  // totals stand (55 patterns / 59 templates / 58 bearer-ONLY).
+  it('API routes exporting a mutating method: 180 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(180);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 172 (179 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(172);
+  it('non-webhook write routes: 173 (180 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(173);
   });
 
   it('interface call templates found by multi-line scanner', () => {

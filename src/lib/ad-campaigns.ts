@@ -44,7 +44,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { queryOne, queryAll, run, transaction } from '@/lib/db';
 import { broadcast } from '@/lib/events';
-import { transition, TransitionError } from '@/lib/task-lifecycle';
+import { recordStatusEvent, transition, TransitionError } from '@/lib/task-lifecycle';
 import { recordBlockEvent } from '@/lib/block-events';
 import { stopCardPermanently } from '@/lib/stop-card';
 import { openOwnerQuestion, buildOwnerBlockRecommendation, claimPush } from '@/lib/owner-questions';
@@ -56,6 +56,8 @@ import { installedCompanyIdentity, isPlaceholderCompany, isSentinelCompanyId } f
 import { ensureCampaignCompanyColumn } from '@/lib/campaigns';
 import { personaCompanyContext } from '@/lib/persona-company';
 import * as fs from 'fs';
+import { z } from 'zod';
+import { RUN_COLUMNS, runColumnIndex } from '@/components/kanban/run-columns';
 import { DEFAULT_PERSONA_FALLBACK } from '@/lib/persona-selector';
 import { SENTINEL_IDS } from '@/lib/tasks';
 import {
@@ -72,7 +74,7 @@ import {
   type Skill75NativeCensusEnvelope,
   type Skill75Envelope,
 } from '@/lib/validation';
-import type { Task } from '@/lib/types';
+import type { Task, TaskDeliverable } from '@/lib/types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -350,6 +352,233 @@ export const DEFAULT_AD_STAGES: AdStageInput[] = [
   { slug: 's7-deliver', title: 'Stage 7 — Deliver' },
 ];
 
+// ---------------------------------------------------------------------------
+// One card per Drama Studio run (U23)
+// ---------------------------------------------------------------------------
+//
+// The engine uses the two doors every ad run uses, with one card instead of thirteen:
+//
+//   POST  /api/ad-campaigns         stages = the seven RUN_COLUMNS. Makes the one card. Sent again,
+//                                   it gives the same card back.
+//   PATCH /api/ad-campaigns/<run>   stage_slug = the furthest column that has started, status, and
+//                                   evidence = the run's summary as JSON (RunSummarySchema):
+//                                   the block of engine/progress.py read(), STATE.json's
+//                                   `decisions`, and the money spent and the limit.
+//   POST  /api/tasks/<card>/deliverables   each picture and clip as it lands, and the final links.
+//   GET   /api/ad-campaigns/<run>   card_questions: an answer pressed on the board, by decision_id.
+//
+// A run that sends its own twelve stages, or a picture ad, keeps its cards exactly as before.
+
+type RunTask = Task & { stage_slug: string };
+
+const text = z.string().catch('');
+const money = z.number().nonnegative().nullable().catch(null);
+
+/** One question, in the words of engine/decisions.py (FIELDS). */
+const RunDecisionSchema = z.object({
+  id: z.string().min(1).max(80),
+  kind: text,
+  ask: z.string().min(1),
+  options: z.array(z.object({ label: z.string().min(1), note: z.string().nullable().catch(null) })).min(1),
+  recommended: z.string().nullable().catch(null),
+  parts: z.array(z.string()).length(3).nullable().catch(null),
+  status: z.string(),
+  answer: z.string().nullable().catch(null),
+});
+
+/**
+ * Every field has a fallback and unknown fields are dropped: whatever a newer engine sends, the
+ * card still draws. A question that cannot be read is left off; the other places still show it.
+ */
+const RunSummarySchema = z.object({
+  done: z.number().int().nonnegative().catch(0),
+  total: z.number().int().nonnegative().catch(0),
+  steps: z.array(z.object({ name: text, says: text })).catch([]),
+  next: text,
+  why: z.object({ what_went_wrong: text, what_to_do: text, back_on_track: text }).nullable().catch(null),
+  decisions: z.array(RunDecisionSchema.nullable().catch(null)).catch([])
+    .transform((all) => all.filter((d) => d !== null)),
+  spent_usd: money,
+  spend_limit_usd: money,
+});
+type RunSummary = z.infer<typeof RunSummarySchema>;
+type RunDecision = z.infer<typeof RunDecisionSchema>;
+
+export interface RunCardDecision extends Pick<RunDecision, 'id' | 'kind' | 'ask' | 'options' | 'recommended' | 'parts'> {
+  /** What the card says once nothing is asked any more; null while the buttons are live. */
+  closing: string | null;
+}
+
+/** What the one card shows (GET /api/ad-campaigns/<run>, campaign.run_card). */
+export interface RunCard extends Omit<RunSummary, 'decisions'> {
+  column: string;
+  decisions: RunCardDecision[];
+  files: Array<Pick<TaskDeliverable, 'title' | 'deliverable_type' | 'path' | 'mime_type'>>;
+}
+
+const isRunColumnList = (stages: AdStageInput[] | undefined): boolean =>
+  stages?.length === RUN_COLUMNS.length && RUN_COLUMNS.every((c) => stages.some((s) => s.slug === c.slug));
+
+/** The run's one card, or null when the campaign has a card per stage. */
+const asRunCard = (cards: Task[]): RunTask | null =>
+  cards.length === 1 && runColumnIndex((cards[0] as RunTask).stage_slug) >= 0 ? (cards[0] as RunTask) : null;
+
+/** The summary is one activity row per card, written over by the next post. */
+const summaryRowId = (cardId: string): string => `run-card:${cardId}`;
+
+/** null when the text is not a summary (a plain sentence, half a file). */
+function parseRunSummary(raw: string | null | undefined): RunSummary | null {
+  try {
+    const parsed = RunSummarySchema.safeParse(JSON.parse(raw ?? ''));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+// The words engine/decisions.py uses, so every place says the same.
+const NOTHING_NEEDED = 'This is taken care of. Nothing is needed from you.';
+const SAY_WHAT = 'What should we change? Tell us in your own words.';
+
+const answeredWith = (answer: string): string => `Answered: ${answer}.`;
+
+/** The engine knows best; a press on the board counts until the engine has looked. */
+function closingWords(d: RunDecision, pressed: string | undefined, ended: boolean): string | null {
+  if (d.status !== 'open') return d.status === 'answered' && d.answer ? answeredWith(d.answer) : NOTHING_NEEDED;
+  if (pressed) return answeredWith(d.options.find((o) => pressed.startsWith(`${o.label}: `))?.label ?? pressed); // without the change words
+  return ended ? NOTHING_NEEDED : null;
+}
+
+function readRunCard(card: RunTask): RunCard {
+  const kept = queryOne<{ metadata: string }>('SELECT metadata FROM task_activities WHERE id = ?', [summaryRowId(card.id)]);
+  const summary = parseRunSummary(kept?.metadata) ?? RunSummarySchema.parse({});
+  const pressed = new Map(
+    queryAll<{ target_ref: string; answer: string }>(
+      `SELECT target_ref, answer FROM owner_questions WHERE task_id = ? AND target_ref IS NOT NULL AND answered_at IS NOT NULL`,
+      [card.id],
+    ).map((row) => [row.target_ref, row.answer]),
+  );
+  return {
+    ...summary,
+    column: card.stage_slug,
+    decisions: summary.decisions.map((d) => ({
+      id: d.id,
+      kind: d.kind,
+      ask: d.ask,
+      options: d.options,
+      recommended: d.kind === 'money' ? null : d.recommended, // money never has a preset answer
+      parts: d.parts,
+      closing: closingWords(d, pressed.get(d.id), card.status === 'done'),
+    })),
+    files: queryAll(
+      `SELECT title, deliverable_type, path, mime_type FROM task_deliverables
+        WHERE task_id = ? AND path IS NOT NULL ORDER BY created_at, rowid`,
+      [card.id],
+    ),
+  };
+}
+
+/** Say that the card changed, so every open board draws it again. */
+function announceRunCard(cardId: string, now: string): Task {
+  run('UPDATE tasks SET updated_at = ? WHERE id = ?', [now, cardId]);
+  const card = queryOne<Task>('SELECT * FROM tasks WHERE id = ?', [cardId])!;
+  broadcast({ type: 'task_updated', payload: card });
+  return card;
+}
+
+/** One post of the engine: the card's column, its status and what it says. Never a second card. */
+async function moveRunCard(jobId: string, card: RunTask, input: MoveAdStageInput, actor: string, now: string): Promise<Task> {
+  if (input.status === 'blocked') {
+    throw new AdCampaignError(400, 'RUN_CARD_NOT_PARKED', "a run's one card is never parked: send the open question in evidence.decisions");
+  }
+  const last = RUN_COLUMNS[RUN_COLUMNS.length - 1].slug;
+  if (input.status === 'done' && input.stage_slug !== last) {
+    throw new AdCampaignError(400, 'RUN_NOT_DELIVERED', `a run is done in the ${last} column only`);
+  }
+  // The engine sends the furthest column, so a post from further back is an old one that comes in late.
+  if (runColumnIndex(input.stage_slug) < runColumnIndex(card.stage_slug)) return card;
+  const move = { actor, reason: input.reason ?? undefined, operatorOverride: true };
+  if (card.status === 'done' && input.status !== 'done') { // the client asked for a change after all
+    await transition(card.id, 'backlog', move); // the only way out of done
+    run('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?', ['active', now, jobId]);
+  }
+  await transition(card.id, input.status, move);
+  run('UPDATE tasks SET stage_slug = ?, last_progress_at = ? WHERE id = ?', [input.stage_slug, now, card.id]);
+  if (input.stage_slug !== card.stage_slug) {
+    recordStatusEvent(card.id, input.status, input.status, { actor, reason: `${card.stage_slug} to ${input.stage_slug}` });
+  }
+  const summary = parseRunSummary(input.evidence);
+  if (summary) {
+    run(
+      `INSERT INTO task_activities (id, task_id, agent_id, activity_type, message, metadata, created_at)
+       VALUES (?, ?, NULL, 'comment', ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET message = excluded.message, metadata = excluded.metadata, created_at = excluded.created_at`,
+      [summaryRowId(card.id), card.id, `Your video: ${summary.done} of ${summary.total} parts done`, JSON.stringify(summary), now],
+    );
+  }
+  persistMoveEnvelopes(card.id, summary ? { ...input, evidence: null } : input, actor);
+  if (input.status === 'done') {
+    run('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?', ['complete', now, jobId]);
+  }
+  return announceRunCard(card.id, now);
+}
+
+export interface RunAnswerInput {
+  decision_id: string;
+  /** The words on the button that was pressed. */
+  answer: string;
+  /** What to change, in the client's own words; needed when the button says "Change ...". */
+  change_words?: string | null;
+}
+
+export interface RunAnswerResult {
+  status: 200 | 400 | 404 | 409;
+  saved: boolean;
+  say: string;
+  run_card: RunCard | null;
+}
+
+/**
+ * A press on the board. The first answer is kept and the engine picks it up from card_questions and
+ * hands it to the one door every place uses (engine/decisions.py answer()), so an answer that came
+ * in somewhere else first still wins there, and the engine's next post says so on this card.
+ */
+export function answerRunDecision(jobId: string, input: RunAnswerInput): RunAnswerResult {
+  const { campaign, cards } = getAdCampaign(jobId); // the same company gate as every read
+  const card = campaign ? asRunCard(cards) : null;
+  const reply = (status: RunAnswerResult['status'], say: string): RunAnswerResult => ({
+    status, saved: status === 200, say, run_card: card && readRunCard(card),
+  });
+  const decision = card && readRunCard(card).decisions.find((d) => d.id === input.decision_id);
+  if (!card || !decision) return reply(404, 'Nothing is waiting for an answer there.');
+  if (decision.closing) {
+    return reply(409, decision.closing === NOTHING_NEEDED ? NOTHING_NEEDED : `This was already answered. ${decision.closing}`);
+  }
+
+  const option = decision.options.find((o) => o.label === input.answer);
+  if (!option) return reply(400, 'I did not catch that. Tap one of the answers on the card.');
+  let answer = option.label;
+  if (/\bchange\b/i.test(option.label)) {
+    const words = (input.change_words ?? '').trim();
+    if (!words) return reply(400, SAY_WHAT);
+    answer = `${option.label}: ${words}`;
+  }
+
+  // Asked and answered in one row, so nothing is sent or reminded. There is no `await` between the
+  // look above and here, so no other press can get in between.
+  const id = uuidv4();
+  const now = new Date().toISOString();
+  run(
+    `INSERT INTO owner_questions (id, task_id, kind, target_ref, short_code, question, recommendation, recommended_value,
+                                  asked_at, pushed_at, push_delivery, answered_at, answer, answer_source)
+     VALUES (?, ?, 'owner_block', ?, ?, ?, ?, ?, ?, ?, 'asked_in_chat', ?, ?, 'board')`,
+    [id, card.id, decision.id, id, decision.ask, decision.recommended ?? 'Only you can say yes or no.', decision.recommended,
+      now, now, now, answer],
+  );
+  announceRunCard(card.id, now);
+  return reply(200, `Thank you. ${answeredWith(option.label)}`);
+}
+
 const EPIC_SLUG = 'epic';
 const VALID_BLOCKED_REASONS = new Set(['decision', 'approval', 'credential', 'payment']);
 
@@ -471,6 +700,11 @@ function readStageRefs(jobId: string): { parentId: string | null; stages: StageR
     'SELECT id, status, stage_slug FROM tasks WHERE campaign_id = ? ORDER BY stage_slug',
     [jobId],
   );
+  if (rows.length === 1 && runColumnIndex(rows[0].stage_slug) >= 0) {
+    // One card per run: every column is that card.
+    const { id, status } = rows[0];
+    return { parentId: id, stages: RUN_COLUMNS.map(({ slug }) => ({ slug, id, status })) };
+  }
   let parentId: string | null = null;
   const stages: StageRef[] = [];
   for (const r of rows) {
@@ -881,9 +1115,10 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
   // Skill 75 stage set infers `skill75`; everything else is `legacy` and keeps
   // its exact pre-D14 behavior. The marker is persisted so completion-time
   // resolution never depends on re-guessing.
+  const oneCard = isRunColumnList(input.stages);
   const contract: CampaignContract =
     input.contract ??
-    (isCanonicalSkill75StageSet((input.stages ?? DEFAULT_AD_STAGES).map((s) => s.slug))
+    (oneCard || isCanonicalSkill75StageSet((input.stages ?? DEFAULT_AD_STAGES).map((s) => s.slug))
       ? SKILL75_TYPED_CONTRACT
       : LEGACY_CONTRACT);
   const contractMarker = formatContractMarker(contract);
@@ -915,13 +1150,15 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
 
   // Build the card list: epic parent first, then one card per stage.
   const stageList = input.stages && input.stages.length > 0 ? input.stages : DEFAULT_AD_STAGES;
+  // A Drama Studio run gets one card, and it starts in the first of its seven columns.
+  const mainSlug = oneCard ? RUN_COLUMNS[0].slug : EPIC_SLUG;
   const cardsToInsert: Array<{ id: string; slug: string; title: string }> = [];
   cardsToInsert.push({
     id: uuidv4(),
-    slug: EPIC_SLUG,
+    slug: mainSlug,
     title: epicTitle,
   });
-  for (const stage of stageList) {
+  for (const stage of oneCard ? [] : stageList) {
     cardsToInsert.push({
       id: uuidv4(),
       slug: stage.slug,
@@ -967,7 +1204,7 @@ export function createAdCampaign(input: CreateAdCampaignInput): CreateAdCampaign
         [
           card.id,
           card.title,
-          card.slug === EPIC_SLUG
+          card.slug === mainSlug
             ? `${provenanceDescription(input, card.slug)}\n${contractMarker}`
             : provenanceDescription(input, card.slug),
           workspaceId,
@@ -1016,7 +1253,11 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
   const actor = input.actor || 'skill48';
   const reason = input.reason ?? undefined;
 
-  const card = queryOne<{ id: string; status: string; title: string }>(
+  const runCard =
+    runColumnIndex(input.stage_slug) >= 0
+      ? asRunCard(queryAll<Task>('SELECT * FROM tasks WHERE campaign_id = ?', [jobId]))
+      : null;
+  const card = runCard ?? queryOne<{ id: string; status: string; title: string }>(
     'SELECT id, status, title FROM tasks WHERE campaign_id = ? AND stage_slug = ?',
     [jobId, input.stage_slug],
   );
@@ -1045,6 +1286,7 @@ export async function moveAdStage(jobId: string, input: MoveAdStageInput): Promi
   }
 
   const now = new Date().toISOString();
+  if (runCard) return moveRunCard(jobId, runCard, input, actor, now);
 
   // ── D14: Skill 75 contract resolution (used at the completion boundary) ────
   const resolution = resolveCampaignContract(jobId);
@@ -1286,12 +1528,13 @@ export function getAdCampaign(
     );
     if (nested || !expected || expected !== stored) return { campaign: null, cards: [] };
   }
-  const campaign = queryOne('SELECT * FROM campaigns WHERE id = ?', [jobId]) ?? null;
+  const campaign = queryOne<object>('SELECT * FROM campaigns WHERE id = ?', [jobId]) ?? null;
   const cards = queryAll<Task>(
     'SELECT * FROM tasks WHERE campaign_id = ? ORDER BY stage_slug',
     [jobId],
   );
-  return { campaign, cards };
+  const runCard = asRunCard(cards);
+  return { campaign: campaign && runCard ? { ...campaign, run_card: readRunCard(runCard) } : campaign, cards };
 }
 
 /**
@@ -1311,13 +1554,15 @@ export interface AdCardQuestion {
   answer_source: string | null;
   asked_at: string;
   answered_at: string | null;
+  /** The engine's own id of the question, when it was answered on a run's one card. */
+  decision_id: string | null;
 }
 
 export function listAdCardQuestions(jobId: string): AdCardQuestion[] {
   try {
     return queryAll<AdCardQuestion>(
       `SELECT q.task_id AS card_id, t.stage_slug AS stage_slug, q.kind, q.question,
-              q.answer, q.answer_source, q.asked_at, q.answered_at
+              q.answer, q.answer_source, q.asked_at, q.answered_at, q.target_ref AS decision_id
          FROM owner_questions q
          JOIN tasks t ON t.id = q.task_id
         WHERE t.campaign_id = ?
