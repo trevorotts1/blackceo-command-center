@@ -1,3 +1,8 @@
+## [Unreleased] - 2026-12-25 - Only the paired company's owner links Funnel Studio and moves the campaigns
+
+- `src/app/api/funnel-studio/link/route.ts`: on a Command Center shared by several registered companies, the owner of another company is refused (`403 move_other_company`) on every form of this route: the counts, the list of sign-in values, the move and the link. The company comes from the verified sign-in, never from a header. When the paired address belongs to no registered company, everybody is refused. A Command Center with one company, or with no connection yet, answers as before.
+- Test: `tests/unit/funnel-studio-campaigns.test.ts`.
+
 ## [v8.0.63] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.62
 
 - Merge pull request #1098 from trevorotts1/batch/blackceo-command-center/20261225-172000-n2
