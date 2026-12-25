@@ -18,11 +18,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { getDb, getDbPath, run, queryOne } from '../../../../src/lib/db';
 import { POST, GET, PATCH, DELETE } from '../../../../src/app/api/auth/owner-session/route';
-import { signTenantGrant, verifyTenantGrant } from '../../../../src/lib/auth/tenant-context';
+import { resolveTenantContext, signTenantGrant, verifyTenantGrant } from '../../../../src/lib/auth/tenant-context';
 import { signCsrfToken, CSRF_COOKIE_NAME } from '../../../../src/lib/csrf-protection';
 import {
   OWNER_LOGIN_PURPOSE,
@@ -30,6 +30,7 @@ import {
   OWNER_REDIRECT_PATH,
   OWNER_SESSION_TTL_SECONDS,
   ownerSubjectForChatId,
+  resolveOwnerBrowserIdentity,
 } from '../../../../src/lib/auth/owner-login';
 
 /* ── Fixture ──────────────────────────────────────────────────────────────── */
@@ -680,4 +681,102 @@ test('F2: PATCH refuses when no owner record resolves at all', async () => {
       JSON.stringify({ ownerChat: OWNER_CHAT }),
     );
   }
+});
+
+/* ── task159 — session-only contract (M7/M8/M9/M16/M19) ──────────────────── */
+
+const ACCESS_ISSUER = 'https://owner-login-access.example';
+const ACCESS_AUDIENCE = 'owner-login-access-audience';
+const ACCESS_KID = 'owner-login-access-key';
+const OWNER_EMAIL = 'trevor@blackceo.com';
+const accessKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const accessJwk = { ...accessKeys.publicKey.export({ format: 'jwk' }), kid: ACCESS_KID, alg: 'RS256' };
+
+function accessJwt(email: string = OWNER_EMAIL): string {
+  const enc = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const head = enc({ alg: 'RS256', kid: ACCESS_KID });
+  const body = enc({ iss: ACCESS_ISSUER, sub: 'owner-access-sub', aud: [ACCESS_AUDIENCE], exp: now() + 600, email });
+  const sig = cryptoSign('RSA-SHA256', Buffer.from(head + '.' + body), accessKeys.privateKey).toString('base64url');
+  return head + '.' + body + '.' + sig;
+}
+
+async function withAccessIdentity<T>(run: () => Promise<T>, registration: typeof REGISTRATION = REGISTRATION): Promise<T> {
+  const savedRegistry = process.env.MC_TENANT_REGISTRY_JSON;
+  const savedFetch = globalThis.fetch;
+  process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({
+    [HOST]: { ...registration, issuer: ACCESS_ISSUER, audience: ACCESS_AUDIENCE, subjects: [OWNER_EMAIL], allowedEmails: [OWNER_EMAIL] },
+  });
+  globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [accessJwk] }), { status: 200 })) as typeof fetch;
+  try { return await run(); } finally {
+    globalThis.fetch = savedFetch;
+    if (savedRegistry === undefined) delete process.env.MC_TENANT_REGISTRY_JSON;
+    else process.env.MC_TENANT_REGISTRY_JSON = savedRegistry;
+  }
+}
+
+const accessRequest = (path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}) =>
+  new NextRequest(`${ORIGIN}${path}`, { ...init, headers: { host: HOST, 'cf-access-jwt-assertion': accessJwt(), ...(init.headers as Record<string, string> | undefined) } });
+
+test('M8: valid CF Access identity with no owner session gets exactly 403 owner_session_missing', async () => {
+  await withAccessIdentity(async () => {
+    const req = accessRequest('/api/auth/owner-session');
+    const who = await resolveOwnerBrowserIdentity(req);
+    assert.equal(who?.via, 'access', 'the fixture JWT really is a verified Access identity');
+    const ctx = await resolveTenantContext(req);
+    assert.equal(ctx.subject, OWNER_EMAIL);
+    const res = await GET(req);
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: 'owner_session_missing' });
+  });
+});
+
+test('M9: Access identity plus stale/tampered mc_tenant_session does not become 200', async () => {
+  await withAccessIdentity(async () => {
+    const stale = await signTenantGrant({ purpose: 'session', tenantId: REGISTRATION.tenantId, companyId: REGISTRATION.companyId, installationId: REGISTRATION.installationId, host: HOST, subject: OWNER_SUBJECT, exp: now() - 1, nonce: randomUUID() });
+    const res = await GET(accessRequest('/api/auth/owner-session', { headers: { cookie: `mc_tenant_session=${stale}` } as Record<string, string> }));
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: 'owner_session_missing' });
+  });
+});
+
+test('M7: a valid owner session returns 200 for companyId blackceo (Access present or not)', async () => {
+  const savedRegistry = process.env.MC_TENANT_REGISTRY_JSON;
+  const blackRegistration = { ...REGISTRATION, companyId: 'blackceo' };
+  process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [HOST]: blackRegistration });
+  try {
+    const session = await signTenantGrant({ purpose: 'session', tenantId: REGISTRATION.tenantId, companyId: 'blackceo', installationId: REGISTRATION.installationId, host: HOST, subject: OWNER_SUBJECT, exp: now() + 3600, nonce: randomUUID() });
+    const res = await GET(new NextRequest(`${ORIGIN}/api/auth/owner-session`, { headers: { host: HOST, cookie: `mc_tenant_session=${session}` } }));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.authenticated, true);
+    assert.equal(body.via, 'session');
+    assert.equal(body.companyId, 'blackceo');
+    assert.equal(body.subject, OWNER_SUBJECT);
+    await withAccessIdentity(async () => {
+      const both = await GET(accessRequest('/api/auth/owner-session', { headers: { cookie: `mc_tenant_session=${session}` } as Record<string, string> }));
+      assert.equal(both.status, 200, 'session cookie takes precedence over Access identity');
+      assert.equal((await both.json()).via, 'session');
+    }, blackRegistration);
+  } finally {
+    if (savedRegistry === undefined) delete process.env.MC_TENANT_REGISTRY_JSON; else process.env.MC_TENANT_REGISTRY_JSON = savedRegistry;
+  }
+});
+
+test('M16: Access-only DELETE gets exactly 403 owner_session_missing', async () => {
+  await withAccessIdentity(async () => {
+    const csrfCookie = await antiForgeryCookie();
+    const res = await DELETE(accessRequest('/api/auth/owner-session', { method: 'DELETE', headers: { origin: ORIGIN, cookie: csrfCookie } as Record<string, string> }));
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: 'owner_session_missing' });
+  });
+});
+
+test('M19: POST with a valid owner-login ticket and a verified Access identity (no session) redeems 200', async () => {
+  await withAccessIdentity(async () => {
+    const res = await redeem(await ticket(), { cookie: await antiForgeryCookie(), extraHeaders: { 'cf-access-jwt-assertion': accessJwt() } });
+    assert.equal(res.status, 200, 'Access identity must not be mistaken for a different durable owner session');
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.match(res.headers.get('set-cookie') ?? '', /mc_tenant_session=/);
+  });
 });
