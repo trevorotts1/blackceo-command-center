@@ -128,3 +128,20 @@ test('the real mint script refuses an operator-owned box without mapping, and su
   assert.equal(ok.status, 0, ok.stderr?.slice(0, 300));
   assert.match((ok.stdout || '').split('\n')[0], /^https:\/\/owner-mapping-route\.example\/owner-login#ticket=/);
 });
+
+test('provision refuses to overwrite an existing mapping when the explicit owner changed (T10 regression)', () => {
+  const scriptPath = fileURLToPath(new URL('../../../../scripts/owner-mapping.ts', import.meta.url));
+  const repoRoot = path.resolve(path.dirname(scriptPath), '..');
+  const before = fs.readFileSync(ownerMappingPath(), 'utf8');
+  const saved = process.env.OPENCLAW_OWNER_CHAT_ID;
+  process.env.OPENCLAW_OWNER_CHAT_ID = '6663821679'; // a different known operator id
+  try {
+    const r = spawnSync(process.execPath, ['--import', 'tsx', scriptPath, 'provision', '--owner-email', OWNER_EMAIL],
+      { cwd: repoRoot, env: process.env, encoding: 'utf8', timeout: 60_000 });
+    assert.notEqual(r.status, 0, 'provision must refuse to silently overwrite another owner mapping');
+    assert.match(r.stderr || '', /different owner|refusing to overwrite/i);
+    assert.equal(fs.readFileSync(ownerMappingPath(), 'utf8'), before, 'the on-disk mapping must be unchanged');
+  } finally {
+    process.env.OPENCLAW_OWNER_CHAT_ID = saved;
+  }
+});

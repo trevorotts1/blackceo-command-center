@@ -85,8 +85,12 @@ function provision(repairOnly: boolean): number {
   }
   const valid = validateOwnerMapping(mapping, host);
   if (!valid.ok) { console.error('BLOCKED: ' + valid.message); return 2; }
-  const existing = ownerMappingPreflight(host);
-  if (existing.ok && existing.mapping.ownerChatId !== mapping.ownerChatId) {
+  // Compare the RECORD on disk, not only a validated preflight: a changed
+  // OPENCLAW_OWNER_CHAT_ID makes the old record fail validation, which must not
+  // become a loophole to silently overwrite another owner's mapping.
+  let onDisk: Record<string, unknown> | null = null;
+  try { onDisk = JSON.parse(fs.readFileSync(ownerMappingPath(), 'utf8')); } catch { onDisk = null; }
+  if (onDisk && typeof onDisk === 'object' && typeof onDisk.ownerChatId === 'string' && onDisk.ownerChatId !== mapping.ownerChatId) {
     console.error('BLOCKED: an existing owner mapping names a different owner; refusing to overwrite it.');
     return 2;
   }
