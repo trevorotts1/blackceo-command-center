@@ -4,7 +4,7 @@ The owner can approve from three places: the Command Center page (`/approvals/<r
 
 ## Kinds and scopes
 
-One list of kinds is shared by the onboarding helper (`shared-utils/owner_approval/owner_approval.py` `KINDS`), the wire contract (`tests/fixtures/owner-approval-contract.json`, which the helper's `contract.json` must match byte for byte) and Command Center: `REQUEST_KINDS` in `src/lib/approval-requests.ts`, `APPROVAL_KINDS` in `src/lib/launch-approvals.ts`, and the `CHECK` on the `approval_requests` and `launch_approvals` tables (widened by migration `approval_kinds_funnel_three`). The twelve kinds are:
+One list of kinds is shared by the onboarding helper (`shared-utils/owner_approval/owner_approval.py` `KINDS`), the wire contract (`tests/fixtures/owner-approval-contract.json`, which the helper's `contract.json` must match byte for byte) and Command Center: `REQUEST_KINDS` in `src/lib/approval-requests.ts`, `APPROVAL_KINDS` in `src/lib/launch-approvals.ts`, and the `CHECK` on the `approval_requests` and `launch_approvals` tables (widened last by migration `approval_kinds_copy`). The thirteen kinds are:
 
 | Kind | What the owner is approving |
 | --- | --- |
@@ -20,6 +20,7 @@ One list of kinds is shared by the onboarding helper (`shared-utils/owner_approv
 | `traffic_routing` | changing where a page's visitors go: starting or finishing a split, or switching the route. It carries no cap and never authorizes spending |
 | `paid_launch` | launching approved ads (a paid campaign); separate from `paid_asset_budget` and `traffic_routing` |
 | `report_delivery` | sending a client report to the approved recipient |
+| `copy` | the exact words of one page (Skill 6, "write it for me"). `preview.text` must be the whole copy and `plan_sha256` its sha256, else `copy_words_mismatch`: the owner says yes to the words shown. It permits no build, publish or other write by itself |
 
 A kind is a distinct scope: approving one kind never approves another, and a gate compares `kind`, `location_id`, `action`, `object_key` and `plan_sha256` exactly. A request of any kind other than `paid_asset_budget` that carries `cap_minor` or `currency` is refused `cap_not_allowed`, and an approval of `traffic_routing` or `report_delivery` is minted with `cap_minor: null` and `currency: null`. Spend is checked against its own kind (`paid_asset_budget` for a picture budget, `paid_launch` for a paid launch), so no spend runs under a routing approval.
 

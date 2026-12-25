@@ -3,6 +3,25 @@
 - `POST /api/funnel-studio/pass` and `GET /api/funnel-studio/pair` answer the paired company, by the verified sign-in; any other company gets `403 move_other_company`. The link route uses the same shared check, `notThePairedCompany` in `src/lib/funnel-studio-campaigns.ts`. A Command Center with one company, or with no connection yet, answers as before.
 - Test: `tests/unit/funnel-studio-pair.test.ts`.
 
+## [v8.0.66] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.65
+
+- Merge pull request #1107 from trevorotts1/batch/blackceo-command-center/20261225-184928-n3
+
+## [v8.0.65] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.64
+
+- Merge pull request #1105 from trevorotts1/batch/blackceo-command-center/20261225-183222-n2
+
+## [v8.0.64] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.63
+
+- Merge pull request #1103 from trevorotts1/batch/blackceo-command-center/20261225-181711-n1
+
+## [Unreleased] - 2026-12-25 - The owner can say yes to a page's words
+
+- New approval kind `copy`, through the same door as the other kinds: `src/lib/launch-approvals.ts`, `src/lib/approval-requests.ts`, and migration 197 `approval_kinds_copy`, which lets both approval tables store it and keeps every row. Skill 6 already asked for this kind and Command Center could not give it, so a page whose words we write waited for good after the owner's yes.
+- A `copy` request must carry the whole text, and its `plan_sha256` must be the sha256 of that text; otherwise it is refused `400 copy_words_mismatch`. The owner reads every word on the approval page. The text may be 200,000 characters long; other kinds keep 20,000.
+- The yes is bound to those words and that account. It permits nothing else.
+- For every kind: asking again for the same words or plan after the yes ran out or was taken back makes a new request. Before, a yes that was taken back (or ended before its request did) was handed back as `approved`, so nobody could ever ask again.
+- Tests: `tests/unit/copy-approval-kind.test.ts`; `tests/fixtures/owner-approval-contract.json` stays byte for byte the same as the Onboarding copy.
 ## [Unreleased] - 2026-12-25 - Only the paired company's owner links Funnel Studio and moves the campaigns
 
 - `src/app/api/funnel-studio/link/route.ts`: on a Command Center shared by several registered companies, the owner of another company is refused (`403 move_other_company`) on every form of this route: the counts, the list of sign-in values, the move and the link. The company comes from the verified sign-in, never from a header. When the paired address belongs to no registered company, everybody is refused. A Command Center with one company, or with no connection yet, answers as before.

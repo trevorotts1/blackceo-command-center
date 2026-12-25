@@ -19,7 +19,7 @@
  *
  * Pure of fs/network; the DB is reached through the shared `@/lib/db` layer.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { configuredPublicOrigin } from '@/lib/auth/tenant-context';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import type { TenantContext } from '@/lib/auth/tenant-context';
@@ -41,7 +41,7 @@ import {
 export const REQUEST_KINDS = [
   'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
   'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
-  'traffic_routing', 'paid_launch', 'report_delivery',
+  'traffic_routing', 'paid_launch', 'report_delivery', 'copy',
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 
@@ -228,14 +228,18 @@ function safeUrl(v: unknown, httpsOnly: boolean): string | null {
   return null;
 }
 
-function validatePreview(raw: unknown): ApprovalPreview | null {
+/** Longest preview text; a `copy` request carries every word of the page, so it may be longer. */
+const PREVIEW_TEXT_MAX = 20000;
+const COPY_TEXT_MAX = 200000;
+
+function validatePreview(raw: unknown, textMax = PREVIEW_TEXT_MAX): ApprovalPreview | null {
   if (raw === undefined || raw === null) return {};
   if (typeof raw !== 'object' || Array.isArray(raw)) return null;
   const p = raw as Record<string, unknown>;
   if (Object.keys(p).some((k) => !['text', 'links', 'images'].includes(k))) return null;
   const out: ApprovalPreview = {};
   if (p.text !== undefined) {
-    if (typeof p.text !== 'string' || p.text.length > 20000) return null;
+    if (typeof p.text !== 'string' || p.text.length > textMax) return null;
     out.text = p.text;
   }
   if (p.links !== undefined) {
@@ -303,7 +307,8 @@ export function formatCap(capMinor: number | null, currency: string | null): str
  * AGENT DOOR: register "this needs the owner's yes". Only the operator/agent
  * bearer (`operator:api`) may call this; an owner session is refused because
  * the owner's way to decide is the page, not authoring requests. Registering
- * the same unexpired pending/approved plan again returns the stored request.
+ * the same unexpired pending/approved plan again returns the stored request,
+ * unless its yes has run out or was taken back: then a new request is made.
  */
 export function createApprovalRequest(ctx: TenantContext, body: unknown): RequestResult {
   if (ctx.subject !== 'operator:api') return refuse(403, 'agent_token_required', 'requests are registered by the agent');
@@ -338,8 +343,13 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
   if (!title) return refuse(400, 'invalid_title');
   const summary = str(b.summary, 4000);
   if (!summary) return refuse(400, 'invalid_summary');
-  const preview = validatePreview(b.preview);
+  const preview = validatePreview(b.preview, kind === 'copy' ? COPY_TEXT_MAX : undefined);
   if (!preview) return refuse(400, 'invalid_preview', 'text (string), links [{label,url}], images [https url]');
+  // A yes to a page's words is a yes to the words the owner was shown: they must be the hashed ones.
+  if (kind === 'copy' && (!preview.text?.trim()
+    || createHash('sha256').update(preview.text).digest('hex') !== PLAN_HASH_RE.exec(planSha)![1].toLowerCase())) {
+    return refuse(400, 'copy_words_mismatch', 'preview.text must be the whole copy, and plan_sha256 its sha256');
+  }
   const requestedBy = b.requested_by === undefined ? 'agent' : str(b.requested_by, 100);
   if (!requestedBy) return refuse(400, 'invalid_requested_by');
   const cap = parseCap(kind, b.cap_minor, b.currency);
@@ -371,8 +381,10 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
        WHERE tenant_id = ? AND kind = ? AND location_id = ? AND action = ? AND object_key = ? AND plan_sha256 = ?
          AND cap_minor IS ? AND currency IS ? AND plan_answers IS ?
          AND status IN ('pending','approved') AND expires_at > ?
+         AND NOT EXISTS (SELECT 1 FROM launch_approvals la WHERE la.approval_id = approval_requests.approval_id
+                           AND la.tenant_id = approval_requests.tenant_id AND (la.revoked = 1 OR la.expires_at <= ?))
        ORDER BY created_at DESC`,
-    [ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, storedPlanAnswers, new Date(now).toISOString()],
+    [ctx.tenantId, kind, locationId, action, objectKey, planSha, cap.capMinor, cap.currency, storedPlanAnswers, new Date(now).toISOString(), new Date(now).toISOString()],
   )[0];
   if (existing) return { status: 200, payload: { ...toRequest(existing, now), replayed: true } };
 

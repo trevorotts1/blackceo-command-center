@@ -305,3 +305,15 @@ or company row.
 - A suite that hard-codes the composed migration count or max id (see
   `tests/unit/council-migration.test.ts`) needs its pinned number re-derived
   after integration; that file is outside F117's owned paths.
+
+---
+
+# Approval kind `copy`
+
+## 1. Migration 197 `approval_kinds_copy`
+
+Follows migration 194: `approval_requests` and `launch_approvals` are rebuilt
+only when their kind CHECK does not know `copy`. Every row, extra local column,
+index and trigger is kept, a failure rolls back inside the runner's
+transaction, and a second run is a no-op. No down migration: an older build
+reads the widened tables unchanged. Tests: `tests/unit/copy-approval-kind.test.ts`.

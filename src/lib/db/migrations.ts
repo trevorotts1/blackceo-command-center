@@ -9982,6 +9982,90 @@ export const migrations: Migration[] = [
       console.log('[Migration 196] Funnel Studio pairing table ready');
     },
   },
+
+  // -------------------------------------------------------------------------
+  // The kind `copy` (the words of a page, Skill 6): widens both kind CHECKs by
+  // migration 194's pattern. Every row, extra column, index and trigger is
+  // kept. Idempotent and safe to run twice.
+  // -------------------------------------------------------------------------
+  {
+    id: '197',
+    name: 'approval_kinds_copy',
+    up: (db) => {
+      console.log('[Migration 197] approval kinds: copy...');
+      const KINDS = ['copy'];
+      const missingKinds = (sql: string) => KINDS.filter((k) => !sql.includes(`'${k}'`));
+      const widen = (table: string) => {
+        const current = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined)?.sql;
+        if (!current) throw new Error(`[Migration 197] ${table} missing; its creating migration must run first`);
+        const missing = missingKinds(current);
+        if (!missing.length) return;
+        // Match the kind CHECK whatever spacing or quoting the box stored it with.
+        const widened = current.replace(
+          /(kind\s+IN\s*\([^)]*?)(\s*\))/i,
+          (_m, list: string, close: string) => `${list}${missing.map((k) => `,'${k}'`).join('')}${close}`,
+        );
+        if (missing.some((k) => !widened.includes(`'${k}'`))) throw new Error(`[Migration 197] could not locate the ${table} kind CHECK`);
+        const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => `"${c.name}"`).join(', ');
+        const extras = (db.prepare(
+          "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index','trigger') AND sql IS NOT NULL",
+        ).all(table) as { sql: string }[]).map((r) => r.sql);
+        const children = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+          .filter((t) => (db.prepare(`PRAGMA foreign_key_list("${t.name}")`).all() as { table: string; on_delete: string }[])
+            .some((fk) => fk.table === table && /CASCADE|SET NULL|SET DEFAULT/i.test(fk.on_delete)))
+          .map((t) => t.name);
+        if (children.length) throw new Error(`[Migration 197] ${children.join(', ')} would lose rows when ${table} is rebuilt; migrate them first`);
+        const SCRATCH = `${table}_scratch197`;
+        const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+        const before = count(table);
+        db.exec(`DROP TABLE IF EXISTS ${SCRATCH}`);
+        db.exec(`CREATE TABLE ${SCRATCH} AS SELECT ${cols} FROM ${table}`);
+        if (count(SCRATCH) !== before) throw new Error(`[Migration 197] ${table} copy lost rows; original kept`);
+        db.pragma('defer_foreign_keys = ON');
+        db.exec(`DROP TABLE ${table}`);
+        db.exec(widened);
+        db.exec(`INSERT INTO ${table} (${cols}) SELECT ${cols} FROM ${SCRATCH}`);
+        if (count(table) !== before) throw new Error(`[Migration 197] ${table} restore lost rows`);
+        db.exec(`DROP TABLE ${SCRATCH}`);
+        for (const sql of extras) db.exec(sql.replace(/^CREATE\s+(UNIQUE\s+)?(INDEX|TRIGGER)\s+(?!IF NOT EXISTS)/i, (m) => `${m}IF NOT EXISTS `));
+      };
+      widen('approval_requests');
+      widen('launch_approvals');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(tenant_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_requests_plan ON approval_requests(tenant_id, kind, location_id, action, object_key, plan_sha256);
+        CREATE INDEX IF NOT EXISTS idx_launch_approvals_plan ON launch_approvals(tenant_id, plan_hash);
+      `);
+      console.log('[Migration 197] approval kinds copy ready');
+    },
+  },
+  {
+    id: '198',
+    name: 'interview_completion_evidence',
+    up: (db) => {
+      // Durable tenant-scoped completion evidence for the returning-owner fix.
+      // Keyed by the exact verified tenant triple; first observation wins and
+      // is never overwritten. Not a transcript/build/QC record; it only keeps
+      // a completed owner from being told the interview is not complete when
+      // the canonical workspace files are missing (isolated HOME, move, restore).
+      db.exec("CREATE TABLE IF NOT EXISTS interview_completion_evidence (" +
+        "tenant_id TEXT NOT NULL, " +
+        "company_id TEXT NOT NULL, " +
+        "installation_id TEXT NOT NULL, " +
+        "owner_subject TEXT, " +
+        "evidence_kind TEXT NOT NULL CHECK (evidence_kind IN (" +
+          "'build-state','completion-receipt','complete-latch','owner-recovery')), " +
+        "evidence_sha256 TEXT NOT NULL, " +
+        "evidence_ref TEXT NOT NULL, " +
+        "observed_at TEXT NOT NULL, " +
+        "recorded_at TEXT NOT NULL, " +
+        "recorded_by TEXT NOT NULL, " +
+        "details TEXT NOT NULL DEFAULT '{}', " +
+        "PRIMARY KEY (tenant_id, company_id, installation_id)" +
+      ")");
+      console.log('[Migration 198] interview_completion_evidence table ready');
+    },
+  },
 ];
 
 // DATA-03: fail-fast at module load if two migrations share an id. The runner

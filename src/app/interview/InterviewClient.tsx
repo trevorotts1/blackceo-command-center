@@ -77,6 +77,8 @@ interface IdentityResponse {
   buildId?: string | null;
   interviewComplete?: boolean;
   buildCompleted?: boolean;
+  priorCompletionDeclared?: boolean;
+  completionStatus?: string;
   session?: { interviewSessionId: string | null; gatewaySessionId?: string | null };
   gate?: { skippedOpen?: unknown } | null;
 }
@@ -179,7 +181,7 @@ export default function InterviewClient() {
         const data = (await res.json()) as IdentityResponse;
         setIdentity(data);
         // A finished interview never shows the resume nag.
-        if (data.interviewComplete === true || data.buildCompleted === true) {
+        if (data.interviewComplete === true || data.buildCompleted === true || data.priorCompletionDeclared === true) {
           router.replace('/');
           return;
         }
@@ -299,7 +301,7 @@ export default function InterviewClient() {
       let identity = null;
       try { identity = (await stateRes.json()) as IdentityResponse; } catch { identity = null; }
       setIdentity(identity);
-      if (identity && (identity.interviewComplete === true || identity.buildCompleted === true)) {
+      if (identity && (identity.interviewComplete === true || identity.buildCompleted === true || identity.priorCompletionDeclared === true)) {
         router.replace('/');
         return;
       }
