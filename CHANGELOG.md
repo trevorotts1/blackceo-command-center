@@ -1,6 +1,9 @@
 ## [v8.0.66] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.65
 
 - Merge pull request #1107 from trevorotts1/batch/blackceo-command-center/20261225-184928-n3
+## [Unreleased] - 2026-12-25 - Presentations: the engine copy is level with onboarding main again
+
+- `presentation_job/`: re-synced with its own tool (never hand-edited) from onboarding `3f0f336f7fd0d9c31e4de58379e680229a463910`; the pin stood at `106dfcebb` since 2026-12-09. 13 files rewritten, 2 added (`persona_decision.py`, `persona_service/resources/department-groups.json`), 208 files total, so the daily pin parity check passes again.
 
 ## [v8.0.65] - 2026-12-25 - Auto-tagged: shipped changes merged since v8.0.64
 

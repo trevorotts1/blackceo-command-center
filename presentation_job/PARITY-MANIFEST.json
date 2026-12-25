@@ -1,6 +1,6 @@
 {
   "canonical_repo": "trevorotts1/openclaw-onboarding",
-  "canonical_commit": "106dfcebb026e78b523e8bc63d9962287c9c2506",
+  "canonical_commit": "3f0f336f7fd0d9c31e4de58379e680229a463910",
   "canonical_package_path": "23-ai-workforce-blueprint/templates/role-library/presentations/scripts/presentation_job",
   "source": {
     "repo": "trevorotts1/openclaw-onboarding",
@@ -8,11 +8,11 @@
     "url": "https://github.com/trevorotts1/openclaw-onboarding",
     "mainline_ref": "refs/remotes/origin/main"
   },
-  "generated_at": "2026-12-09T10:43:56Z",
+  "generated_at": "2026-12-25T16:54:53Z",
   "generator_version": 1,
-  "package_digest": "2fa6bbbd28f01abc0e314b7f17344edc0f6dfaed450fb02c5baa99079f9f4f83",
-  "package_files": 81,
-  "file_count": 206,
+  "package_digest": "fa2b382cf1f0955a7138404d8e514dd25b09f6bd3d2f9a99d395f3b364e87a7f",
+  "package_files": 82,
+  "file_count": 208,
   "origin": {
     "distributor": "ONB",
     "source_path": "23-ai-workforce-blueprint/templates/role-library/presentations/scripts/presentation_job",
@@ -43,9 +43,9 @@
     },
     {
       "path": "approvals.py",
-      "git_blob_sha": "bdb1f92359e6bd3a636e0a09ddf2e3d5d16ebc99",
-      "sha256": "a399d0b15dbd412399b8e5d972608ef866295252ec11077f264963171dc1479f",
-      "bytes": 36568
+      "git_blob_sha": "9c51690e58c5a1d32e7ccfcb69ed398496dbce26",
+      "sha256": "33d6eb062336ce0bcc60cb77bfddb1ba47d83937232b64ec03c411898541eb47",
+      "bytes": 48368
     },
     {
       "path": "arc_slides.py",
@@ -73,9 +73,9 @@
     },
     {
       "path": "board.py",
-      "git_blob_sha": "2ffb74b0faa6529a5a99853ea157820a6b365a2a",
-      "sha256": "098eea388d7ea0aa50bfafe5e168f5732cbbcfbf6dba4ebf9ac25f221921e886",
-      "bytes": 34955
+      "git_blob_sha": "941fbeee5e45c138c2f71c7d3d0996c5edc20601",
+      "sha256": "153767202c93886772a53122678b811678b1a20adbe0645a69dd693e438d66b9",
+      "bytes": 35908
     },
     {
       "path": "capacity.py",
@@ -151,9 +151,9 @@
     },
     {
       "path": "dispatcher.py",
-      "git_blob_sha": "0a901226f183e6bdb4e388a5ac36d15cfa6f5af1",
-      "sha256": "c2fcfec74c6c16c3adc13a2ee1d18fad8784d007085cc94850697ba3b18d2c3f",
-      "bytes": 645449
+      "git_blob_sha": "5da6e04e686a73733bf4a4337a974f51a8ff80f5",
+      "sha256": "fcb0836425e08c4fb1cfdce7199d16aeaded85e2fbe77b6894394718ad1b442a",
+      "bytes": 647410
     },
     {
       "path": "engine_origin.py",
@@ -199,9 +199,9 @@
     },
     {
       "path": "governor.py",
-      "git_blob_sha": "a6c36288dc2de187c20b0abe722646d3c6f4fdfd",
-      "sha256": "f99a4fc521ed5dbd93b5903f82273b330986f0a29be0ca7cd1324e7faf1f8ab4",
-      "bytes": 83157
+      "git_blob_sha": "b9dd49bb895a05ec04b68269ef8d461f56dc9b06",
+      "sha256": "98055414e84d3c25326191804865f2059f9bb480388f6fc61dd10437c8be696f",
+      "bytes": 92275
     },
     {
       "path": "governor_store.py",
@@ -229,9 +229,9 @@
     },
     {
       "path": "launcher.py",
-      "git_blob_sha": "5dccaf7cfa3f57fb239685ce49780205316cfb5f",
-      "sha256": "8cfa55808fb3cd6ccddf7a3f776d0c8e92c5831a0245ce284bc8e68668852a80",
-      "bytes": 111393
+      "git_blob_sha": "35404b06a8b90457f009bab2c7d9679a04f89778",
+      "sha256": "0a22e9bc249a538806ded56bc4ab588294c7afad8ea1e38bc5b4716c243e89bb",
+      "bytes": 112919
     },
     {
       "path": "lease.py",
@@ -307,9 +307,9 @@
     },
     {
       "path": "persona.py",
-      "git_blob_sha": "860bc10f5cd47996138d33ae4887bb0ab9cb7b31",
-      "sha256": "c551e1eb8440768f5d861a52ed07985a78128b1f06e25ed31c5ccefaada4c867",
-      "bytes": 19168
+      "git_blob_sha": "0898078233425ad9711ae3473873c2880c4fb555",
+      "sha256": "ca2ec17b572f100531fe0cb0e327b50073c57ddc0adc9a7448710073b0529109",
+      "bytes": 20528
     },
     {
       "path": "persona_context.py",
@@ -324,6 +324,12 @@
       "bytes": 32012
     },
     {
+      "path": "persona_decision.py",
+      "git_blob_sha": "4d8c87c21af0a676a16862e9837a132b40f6b743",
+      "sha256": "4094452911703c6b9ab77713fdf374de6031e3fa2a943da47f399da732650f31",
+      "bytes": 11347
+    },
+    {
       "path": "persona_service/.gitignore",
       "git_blob_sha": "2c0d583985a3a33cb9f226e3abd7bc2c2e62ac2d",
       "sha256": "8732373dbb958a03ca367a4db9cc1dc2291c7da70516240ca86691ea02ec5a3f",
@@ -331,9 +337,9 @@
     },
     {
       "path": "persona_service/__init__.py",
-      "git_blob_sha": "d6a93d1e1fa4e1f10849d4b140b2a944686f1ecb",
-      "sha256": "694b572f9179bd4e480be8be93e54a8cffbd436660a23b623f8ec16079e9ef86",
-      "bytes": 1265
+      "git_blob_sha": "53be96849175e88f26f1d8cd5e27607bb44ef2c3",
+      "sha256": "7316387537d407c0a6e7a618fe2d391be12e10bbb65a404c3e2cb6e0c7942150",
+      "bytes": 1412
     },
     {
       "path": "persona_service/adapters.py",
@@ -361,15 +367,21 @@
     },
     {
       "path": "persona_service/policy.py",
-      "git_blob_sha": "8761fce3b717a22bdfbbafe64052756d86391d30",
-      "sha256": "fb5a747aeb48ee45133a607bab6a2beca2b507478db6f4e0f720adae9cfa8563",
-      "bytes": 8035
+      "git_blob_sha": "afdaaba6e5c394dce3116c66892d06dbca1872b5",
+      "sha256": "f967f64d97667fad4c614fe47301770149c8d00d0aa6670bd62aaa43385536c6",
+      "bytes": 16086
     },
     {
       "path": "persona_service/provenance.py",
       "git_blob_sha": "6cf2766ef9ab542560409c303c1b30a3822230e0",
       "sha256": "79eeef1a553b1e8a7f3f3eea24044e62ca06f7522dddf9ac5a1cb0c9c17bf6b6",
       "bytes": 1861
+    },
+    {
+      "path": "persona_service/resources/department-groups.json",
+      "git_blob_sha": "7cb6e99929cf2141e063ff0fca31475c7ad037d2",
+      "sha256": "2471b3eb345a3e2b04f5683ad0f403ba3a22fbcb0efc38cfed988ae4d11b2fc4",
+      "bytes": 12964
     },
     {
       "path": "persona_service/resources/helpers/adaptive_weights.py",
@@ -415,9 +427,9 @@
     },
     {
       "path": "persona_service/resources/helpers/secret_helper.py",
-      "git_blob_sha": "8285c2e82cab6f955e947405f239edccea30fe0c",
-      "sha256": "5ac3ab36e5af49a78ea8d3c787f3aee7c0bfc5d857247b6144f874ddc408bb3f",
-      "bytes": 17539
+      "git_blob_sha": "cc52f8270dbd1671b49a935740179b813cc026d8",
+      "sha256": "917ca4b678d453c52420589efca26c4f56afd0c41a16ba3bc22975bb2916fc39",
+      "bytes": 17569
     },
     {
       "path": "persona_service/resources/helpers/secret_names.json",
@@ -1051,9 +1063,9 @@
     },
     {
       "path": "persona_service/resources/scripts/persona-selector-v2.py",
-      "git_blob_sha": "133f89fd880295f4878b3122e063506df604ca0b",
-      "sha256": "9722453aa3cbf00e6067670492599ea1e9bd2c64cf0300d71fb7dde6239dfa92",
-      "bytes": 184996
+      "git_blob_sha": "5a4133724ee06ae17b4b40b0011af031ee31c502",
+      "sha256": "40058f5fbcc26ec01fa91d14c7e22753d70835e38bf022bc91a2e9c5d688b6a1",
+      "bytes": 197648
     },
     {
       "path": "persona_service/resources/scripts/persona_blend.py",
@@ -1063,15 +1075,15 @@
     },
     {
       "path": "persona_service/service.py",
-      "git_blob_sha": "a69fd3bb675d21bacf881e36e8f226634887b08d",
-      "sha256": "b9d2cf4d4453d93426f67cbeeb90aca192efc973200a5c49d4c70296a4850a69",
-      "bytes": 31018
+      "git_blob_sha": "5dfb1980053ea04bb14f18345ebb722f70e36d75",
+      "sha256": "0946a6448613a63e7b5c1fb77fa4ac6add4c783264c8cc33b61a07bc025889e9",
+      "bytes": 33994
     },
     {
       "path": "phases.py",
-      "git_blob_sha": "242a17b271a4c33346423b379e87ab06849389a0",
-      "sha256": "c21de1d2a0b949162650fe03d5b00cd35fe47ae3e3968d59ad7b3ca1c4c77966",
-      "bytes": 361241
+      "git_blob_sha": "d1a21a2beb0d89b5a7b02da0292ef553b1db7bbf",
+      "sha256": "b7a98e14666cf7bbd64884b314f1aa13b9aeaf32d091a874e829c27f10bffcf8",
+      "bytes": 364318
     },
     {
       "path": "pipeline_interp.py",
@@ -1099,9 +1111,9 @@
     },
     {
       "path": "providers.yaml",
-      "git_blob_sha": "fdb66e78637b269b57cde898a91a446ec8ab30a6",
-      "sha256": "e321dca674196541c7a391ab461bf4d64d48a773dd62004304d0c8a87225d93b",
-      "bytes": 7664
+      "git_blob_sha": "b9dd454ef5d2d77b647fce5f502e672aba98604d",
+      "sha256": "5692279fad083af497ce401e753390c7adcda36ce29060e8ec05d866cb92b6f0",
+      "bytes": 10856
     },
     {
       "path": "recovery_gate.py",
