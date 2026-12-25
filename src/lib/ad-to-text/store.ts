@@ -69,6 +69,20 @@ export function setup(db:DB=getDb()){
     bindings TEXT NOT NULL DEFAULT '{}', kit TEXT NOT NULL DEFAULT '[]', fence TEXT, untilMs INTEGER DEFAULT 0,
     dirty INTEGER NOT NULL DEFAULT 1, updated INTEGER NOT NULL, UNIQUE(campaign,revision)
   );
+  CREATE TABLE IF NOT EXISTS ats_stage (
+    campaign TEXT NOT NULL, revision INTEGER NOT NULL,
+    stagingId TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('staged','consumed')),
+    reservedRunId TEXT NOT NULL UNIQUE, visitScope TEXT NOT NULL UNIQUE,
+    planDigest TEXT NOT NULL, fragmentDigest TEXT NOT NULL, answersDigest TEXT NOT NULL,
+    job TEXT NOT NULL, fragment TEXT NOT NULL, approvals TEXT NOT NULL, capCents INTEGER NOT NULL,
+    installationId TEXT NOT NULL, permissionRevision TEXT NOT NULL, ownerRef TEXT NOT NULL,
+    ownerSessionSubject TEXT NOT NULL,
+    candidatePointerRef TEXT NOT NULL, candidateGrantSha256 TEXT NOT NULL, candidateExpiresAt INTEGER NOT NULL,
+    createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL,
+    stagingAuthorizationRef TEXT NOT NULL, stagingAuthorizationSignature TEXT NOT NULL,
+    consumedAt INTEGER, consumedRun TEXT,
+    PRIMARY KEY(campaign,revision)
+  );
   CREATE TABLE IF NOT EXISTS ats_events (
     runId TEXT NOT NULL, eventId TEXT NOT NULL, data TEXT NOT NULL, atMs INTEGER NOT NULL,
     PRIMARY KEY(runId,eventId)
