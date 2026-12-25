@@ -23,7 +23,7 @@ const BODY={campaignId:CAMPAIGN,revision:3,approvals:{plan:true,nativeTranslatio
 function fresh(now=Date.now()){ const db=setup(new Database(':memory:')); const c0=create(db,p,answers); db.prepare('UPDATE ats_campaign SET id=?,prefix=?,revision=3,step=10 WHERE id=?').run(CAMPAIGN,'464U',c0.id); const c=campaign(db,p,CAMPAIGN); Object.assign(process.env,{AD_TO_TEXT_STAGING_SIGNING_SECRET:SIGNING,AD_TO_TEXT_STAGING_CANDIDATE_REF:CAND_REF,AD_TO_TEXT_STAGING_CANDIDATE_SHA256:CAND_SHA,AD_TO_TEXT_STAGING_CANDIDATE_EXPIRES_AT:String(Math.floor(now/1000)+3600)}); return {db,now}; }
 const owner={subject:OWNER_SUBJECT};
 test('staging freezes rev3 and leaves no run/visit/lease; submit consumes same ids once',async()=>{
- const now=1798216000000; const {db}=fresh(now);
+ const now=Date.now(); const {db}=fresh(now);
  const out=await stageSubmission(db,p,campaign(db,p,CAMPAIGN),BODY,owner,FRAGMENT,now);
  assert.equal(out.created,true); assert.equal(out.stage.state,'staged');
  assert.equal(out.stage.campaignId,CAMPAIGN); assert.equal(out.stage.revision,3); assert.equal(out.stage.fragmentDigest,digest(JSON.stringify(FRAGMENT)));
@@ -45,7 +45,7 @@ test('staging freezes rev3 and leaves no run/visit/lease; submit consumes same i
  assert.equal((db.prepare('SELECT state,consumedRun FROM ats_stage WHERE campaign=? AND revision=?').get(CAMPAIGN,3) as any).state,'consumed');
 });
 test('staging is revision-bound, candidate-bound and fail-closed without silent fallback',async()=>{
- const now=1798216000000; const {db}=fresh(now); const c=campaign(db,p,CAMPAIGN);
+ const now=Date.now(); const {db}=fresh(now); const c=campaign(db,p,CAMPAIGN);
  await assert.rejects(()=>stageSubmission(db,p,c,{...BODY,revision:2},owner,FRAGMENT,now),(e:any)=>e.status===409);
  const out=await stageSubmission(db,p,c,BODY,owner,FRAGMENT,now);
  assert.equal(out.stage.candidatePointerRef,CAND_REF); assert.equal(out.stage.candidateGrantSha256,CAND_SHA);
@@ -55,7 +55,7 @@ test('staging is revision-bound, candidate-bound and fail-closed without silent 
  assert.equal((db.prepare('SELECT status FROM ats_campaign WHERE id=?').get(CAMPAIGN) as any).status,'Draft');
 });
 test('tampered staged authorization fails closed and never creates a run; abandon is reversible',async()=>{
- const now=1798216000000; const {db}=fresh(now); const c=campaign(db,p,CAMPAIGN);
+ const now=Date.now(); const {db}=fresh(now); const c=campaign(db,p,CAMPAIGN);
  const out=await stageSubmission(db,p,c,BODY,owner,FRAGMENT,now);
  const oldSig:any=db.prepare('SELECT stagingAuthorizationSignature FROM ats_stage WHERE campaign=? AND revision=3').get(CAMPAIGN); const tamperedSig=oldSig.stagingAuthorizationSignature.slice(0,-1)+(oldSig.stagingAuthorizationSignature.endsWith('0')?'1':'0'); db.prepare('UPDATE ats_stage SET stagingAuthorizationSignature=? WHERE campaign=? AND revision=3').run(tamperedSig,CAMPAIGN);
  await assert.rejects(async()=>submit(db,campaign(db,p,CAMPAIGN),p,BODY),(e:any)=>e.status===409);
@@ -67,7 +67,7 @@ test('tampered staged authorization fails closed and never creates a run; abando
  const out2=await stageSubmission(db,p,campaign(db,p,CAMPAIGN),BODY,owner,FRAGMENT,now); assert.equal(out2.created,true); assert.notEqual(out2.stage.stagingId,out.stage.stagingId);
 });
 test('strict owner-session auth: valid session accepted; session-less, bearer, wrong csrf/origin rejected',async()=>{
- const now=1798216000000; const {db}=fresh(now);
+ const now=Date.now(); const {db}=fresh(now);
  process.env.CC_PUBLIC_URL='https://'+HOST; process.env.MC_INSTALLATION_ID=p.installationId; process.env.MC_COMPANY_ID=p.companyId; process.env.MC_TENANT_REGISTRY_JSON=JSON.stringify({[HOST]:{tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,kind:'self'}}); process.env.MC_INTERVIEW_COOKIE_SECRET='b'.repeat(64); process.env.MC_CSRF_COOKIE_SECRET='c'.repeat(64);
  const token=await signTenantGrant({purpose:'session',tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,host:HOST,subject:OWNER_SUBJECT,exp:Math.floor(now/1000)+3600,nonce:'n1'});
  const csrf=(await signCsrfToken()).value;

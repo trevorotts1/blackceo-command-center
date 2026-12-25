@@ -36,17 +36,15 @@
  *     snapshot reads is filtered by that company id inside the SQL, and labels
  *     resolve in the same scope, so a foreign row cannot arrive through a join.
  *
- * THE ASSEMBLY SEAM (stated, not hidden). The roster projection (B03) and
- * `buildLayout` (B04) and the public activity projection (B05) do not exist on
- * this unit's base `hq/contracts`; `swarm-plan.json` gives each of them its own
- * owner and assigns route/server assembly to A01/A04 ("Assemble actual server
- * exports…"/"Wire direct-host HQ routes"). So the route body is a factory
- * (`createHqSnapshotRoute`) and the default `GET` is bound to
- * `hqSnapshotRouteDeps()`. Until that function returns the real collaborators,
- * every request fails LOUDLY with `hq_modules_not_assembled` naming the exact
- * modules — never a fabricated roster and never an empty office (S10: "disabled
- * if schema unavailable with descriptive setup status"; todo V02: "schema failure
- * is explicit not empty office"). Assembly is a one-line change at that function.
+ * ASSEMBLY (2026-12-25). The route body is a factory (`createHqSnapshotRoute`)
+ * and the default `GET` is bound to `hqSnapshotRouteDeps()`. That function now
+ * returns the three real collaborators instead of the old "not assembled" throw:
+ * roster loading via the production DB reader `loadHqRoster` (which calls B03's
+ * pure `buildRoster`), `buildLayout` from './layout' (B04), and
+ * `toPublicActivityEvent` from './activity' (B05). A roster with zero
+ * departments stays a truthful 200 empty office only when the scoped queries
+ * really return none; schema/storage failures still surface as errors, never as
+ * a fabricated roster (S10).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -60,6 +58,9 @@ import {
   type HqSnapshotDeps,
   type HqSnapshotState,
 } from '@/lib/hq/snapshot';
+import { buildLayout } from '@/lib/hq/layout';
+import { toPublicActivityEvent } from '@/lib/hq/activity';
+import { loadHqRoster } from '@/lib/hq/roster-store';
 
 /** S8 error shape, per the SPEC's own field list. */
 function hqError(
@@ -81,26 +82,21 @@ export type HqRouteDeps = HqSnapshotDeps & {
   }>;
 };
 
-/** Named so the error text and the receipt point at the same path. */
-export const HQ_SNAPSHOT_ASSEMBLY_PATHS = [
-  'src/lib/hq/roster.ts (B03 — loadRoster)',
-  'src/lib/hq/layout.ts (B04 — buildLayout)',
-  'src/lib/hq/activity.ts (B05 — toPublicActivityEvent)',
-] as const;
-
 /**
- * The collaborators this route needs but does not own. This function is the
- * single place assembly binds them; until then the failure is explicit.
- *
- * TODO(assembly: A01/A04): return the real collaborators —
- *   `loadRoster`  from '@/lib/hq/roster'
- *   `buildLayout` from '@/lib/hq/layout'
- *   `projectEvent` from '@/lib/hq/activity' (toPublicActivityEvent)
+ * The collaborators this route needs but does not own, bound for real (A01/A04):
+ *   - loadRoster: the production company-scoped DB reader (`loadHqRoster` ->
+ *     B03 `buildRoster`; includes runtime-binding and installed-registry probes);
+ *   - buildLayout: B04's deterministic geometry;
+ *   - projectEvent: B05's sanitized public activity projection.
+ * No mock, no fabricated roster: an unreadable schema still fails the promise
+ * and the route's catch returns a named error envelope.
  */
 export async function hqSnapshotRouteDeps(): Promise<HqRouteDeps> {
-  throw new Error(
-    `Headquarters snapshot collaborators are not assembled in this tree: ${HQ_SNAPSHOT_ASSEMBLY_PATHS.join(', ')}`,
-  );
+  return {
+    loadRoster: async (companyId: string) => loadHqRoster(companyId),
+    buildLayout,
+    projectEvent: (row, resolveLabel) => toPublicActivityEvent(row, resolveLabel),
+  };
 }
 
 /** The route body, with its collaborators injected so it is testable without a server. */
@@ -166,10 +162,6 @@ export function createHqSnapshotRoute(resolveDeps: () => Promise<HqRouteDeps>) {
       }
       const message = err instanceof Error ? err.message : String(err);
       console.error('[GET /api/hq/snapshot] failed:', message);
-      // An unassembled collaborator is a NAMED condition, not a generic outage.
-      if (message.includes('not assembled')) {
-        return hqError(503, 'hq_modules_not_assembled', message, true, requestId);
-      }
       return hqError(500, 'snapshot_unavailable', 'The Headquarters snapshot could not be read.', true, requestId);
     }
   };

@@ -8,6 +8,7 @@
 import './_isolated-db';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,7 @@ const TOKEN = 'agent-token-for-f53fu2-test';
 const OWNER = 'owner@client.test';
 const OWNER_CHAT = '555000222';
 const PLAN = 'f53fb22c'.padEnd(64, 'e');
+const COPY_WORDS = 'status: APPROVED\n\nBake better bread.\n';
 const RELAYED = 'recorded_consent_not_cryptographically_sealed';
 const VERIFIED = 'authenticated_platform_record';
 
@@ -45,7 +47,8 @@ function req(url: string, body?: unknown) {
 async function register(over: Json = {}): Promise<Json> {
   const res = await registerRoute(req('/api/approval-requests', {
     kind: 'plan_build', location_id: 'loc_F53FU2', action: 'follow_up.draft', object_key: `follow-up-${++seq}`,
-    plan_sha256: PLAN, title: 'Draft the follow-up', summary: 'Draft the follow-up.', requested_by: 'agent', ...over,
+    plan_sha256: PLAN, title: 'Draft the follow-up', summary: 'Draft the follow-up.', requested_by: 'agent',
+    ...(over.kind === 'copy' ? { preview: { text: COPY_WORDS }, plan_sha256: createHash('sha256').update(COPY_WORDS).digest('hex') } : {}), ...over,
   }));
   const json = (await res.json()) as Json;
   assert.equal(res.status, 201, JSON.stringify(json));

@@ -21,7 +21,6 @@ import type { HqActivityEvent, HqDepartment } from '../../../../src/lib/hq/types
 import {
   createHqSnapshotRoute,
   hqSnapshotRouteDeps,
-  HQ_SNAPSHOT_ASSEMBLY_PATHS,
   type HqRouteDeps,
 } from '../../../../src/lib/hq/snapshot-route';
 import type { HqSnapshotActivityRow } from '../../../../src/lib/hq/snapshot';
@@ -98,7 +97,6 @@ async function sessionCookie(tenantId = 'hq-self'): Promise<string> {
 /** The route resolves collaborators from env so a refusal test needs none. */
 function depsFromEnv(): () => Promise<HqRouteDeps> {
   return async () => {
-    if (process.env.B08_DEPS === 'missing') return await hqSnapshotRouteDeps();
     const departments: HqDepartment[] = [{
       id: 'ws-route', slug: 'ws-route', name: 'Route Dept', headAgentId: 'agent-route', provisioning: 'ready',
       agents: [{
@@ -171,20 +169,6 @@ test('route: a client-kind (shared board proxy) host gets 403 hq_direct_origin_r
   assert.equal(response.status, 403);
   const body = await response.json() as { error: { code: string } };
   assert.equal(body.error.code, 'hq_direct_origin_required');
-});
-
-test('route: an unassembled collaborator set is a NAMED 503, never an empty office', async () => {
-  registerSelfTenant(COMPANY);
-  process.env.B08_DEPS = 'missing';
-  const route = createHqSnapshotRoute(depsFromEnv());
-  const response = await route(request('', await sessionCookie()));
-  delete process.env.B08_DEPS;
-  assert.equal(response.status, 503);
-  const body = await response.json() as { error: { code: string; message: string } };
-  assert.equal(body.error.code, 'hq_modules_not_assembled');
-  for (const path of HQ_SNAPSHOT_ASSEMBLY_PATHS) {
-    assert.ok(body.error.message.includes(path.split(' ')[0]), `503 must name ${path}`);
-  }
 });
 
 /* ------------------------------------------------------------------ *
