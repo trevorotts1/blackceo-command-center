@@ -131,8 +131,10 @@ export default function AppWalkthrough() {
 
   const routeDeck = useMemo(() => getDeckForPath(pathname), [pathname]);
 
-  const [open, setOpen] = useState(false);
+  const [opened, setOpen] = useState(false);
   const [deck, setDeck] = useState<WalkthroughDeck | undefined>(routeDeck);
+  // A tour belongs to its own pages: on another one (Funnel Studio, say) it neither covers the screen nor takes the keys.
+  const open = opened && !!deck && pathname.startsWith(deck.routePrefix);
   const [index, setIndex] = useState(0);
   const [hasTarget, setHasTarget] = useState(false);
   const [popoverPos, setPopoverPos] = useState<PopoverPosition | null>(null);
