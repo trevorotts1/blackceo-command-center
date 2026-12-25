@@ -38,7 +38,7 @@ const CONTRACT = JSON.parse(CONTRACT_RAW.toString('utf8')) as {
   kinds: string[];
 };
 /** sha256 of the contract file as committed; re-pin in the same commit as both copies. */
-const CONTRACT_SHA256 = '3b21d123fbfcb9af19991ad2ee8540125137d84aaadce7694bc3809b5dc45c45';
+const CONTRACT_SHA256 = 'b45b0885fec015799a3142e5ad237eb129f7211935e09be8b2b4da9d2b9b98c8';
 
 const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-f3-state-'));
 const agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-f3-agents-'));
@@ -82,11 +82,13 @@ function req(url: string, init: { bearer?: string; method?: string; body?: unkno
   });
 }
 
+const COPY_WORDS = 'status: APPROVED\n\nBake better bread.\n';
 const createBody = (kind: string, n: number) => ({
   kind, location_id: LOCATION, action: 'register', object_key: `f3-${kind}-${n}`,
-  plan_sha256: PLAN, title: `Approval for ${kind}`, summary: `Owner approval of kind ${kind}.`,
+  plan_sha256: kind === 'copy' ? crypto.createHash('sha256').update(COPY_WORDS).digest('hex') : PLAN, title: `Approval for ${kind}`, summary: `Owner approval of kind ${kind}.`,
   requested_by: 'agent',
   ...(kind === 'paid_asset_budget' ? { cap_minor: 2500, currency: 'USD' } : {}),
+  ...(kind === 'copy' ? { preview: { text: COPY_WORDS } } : {}),
 });
 
 async function create(kind: string, n = 1) {

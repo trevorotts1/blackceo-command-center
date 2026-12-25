@@ -538,7 +538,7 @@ test('F53-A5: REQUEST_KINDS, APPROVAL_KINDS, the fixture and its pinned SHA agre
   assert.deepEqual(FIXTURE.decisions, ['approve', 'changes']);
 });
 
-test('F53-A5: migration approval_kinds_funnel_three widens both table CHECKs to all twelve kinds', async () => {
+test('F53-A5: migrations approval_kinds_funnel_three and approval_kinds_copy widen both table CHECKs to every kind', async () => {
   const { migrations } = await import('../../src/lib/db/migrations');
   const { REQUEST_KINDS } = await import('../../src/lib/approval-requests');
   const memory = new Database(':memory:');
@@ -552,6 +552,7 @@ test('F53-A5: migration approval_kinds_funnel_three widens both table CHECKs to 
   three!.up(memory);
   assert.doesNotThrow(() => three!.up(memory), 'a re-run must be a no-op');
   assert.doesNotThrow(() => nine!.up(memory), 're-running the earlier widening is a no-op');
+  migrations.find((m) => m.name === 'approval_kinds_copy')!.up(memory);
   for (const table of ['approval_requests', 'launch_approvals']) {
     const sql = (memory.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table) as { sql: string }).sql;
     for (const kind of FIXTURE.kinds) assert.ok(sql.includes(`'${kind}'`), `${table} CHECK lacks ${kind}`);

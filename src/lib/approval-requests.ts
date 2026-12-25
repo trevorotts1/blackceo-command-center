@@ -19,7 +19,7 @@
  *
  * Pure of fs/network; the DB is reached through the shared `@/lib/db` layer.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { configuredPublicOrigin } from '@/lib/auth/tenant-context';
 import { queryAll, queryOne, run, transaction } from '@/lib/db';
 import type { TenantContext } from '@/lib/auth/tenant-context';
@@ -41,7 +41,7 @@ import {
 export const REQUEST_KINDS = [
   'plan_build', 'paid_asset_budget', 'publish', 'automation_write', 'design_board',
   'pin_rotation', 'stub_render', 'email_deploy', 'qc_session',
-  'traffic_routing', 'paid_launch', 'report_delivery',
+  'traffic_routing', 'paid_launch', 'report_delivery', 'copy',
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 
@@ -228,14 +228,18 @@ function safeUrl(v: unknown, httpsOnly: boolean): string | null {
   return null;
 }
 
-function validatePreview(raw: unknown): ApprovalPreview | null {
+/** Longest preview text; a `copy` request carries every word of the page, so it may be longer. */
+const PREVIEW_TEXT_MAX = 20000;
+const COPY_TEXT_MAX = 200000;
+
+function validatePreview(raw: unknown, textMax = PREVIEW_TEXT_MAX): ApprovalPreview | null {
   if (raw === undefined || raw === null) return {};
   if (typeof raw !== 'object' || Array.isArray(raw)) return null;
   const p = raw as Record<string, unknown>;
   if (Object.keys(p).some((k) => !['text', 'links', 'images'].includes(k))) return null;
   const out: ApprovalPreview = {};
   if (p.text !== undefined) {
-    if (typeof p.text !== 'string' || p.text.length > 20000) return null;
+    if (typeof p.text !== 'string' || p.text.length > textMax) return null;
     out.text = p.text;
   }
   if (p.links !== undefined) {
@@ -338,8 +342,13 @@ export function createApprovalRequest(ctx: TenantContext, body: unknown): Reques
   if (!title) return refuse(400, 'invalid_title');
   const summary = str(b.summary, 4000);
   if (!summary) return refuse(400, 'invalid_summary');
-  const preview = validatePreview(b.preview);
+  const preview = validatePreview(b.preview, kind === 'copy' ? COPY_TEXT_MAX : undefined);
   if (!preview) return refuse(400, 'invalid_preview', 'text (string), links [{label,url}], images [https url]');
+  // A yes to a page's words is a yes to the words the owner was shown: they must be the hashed ones.
+  if (kind === 'copy' && (!preview.text?.trim()
+    || createHash('sha256').update(preview.text).digest('hex') !== PLAN_HASH_RE.exec(planSha)![1].toLowerCase())) {
+    return refuse(400, 'copy_words_mismatch', 'preview.text must be the whole copy, and plan_sha256 its sha256');
+  }
   const requestedBy = b.requested_by === undefined ? 'agent' : str(b.requested_by, 100);
   if (!requestedBy) return refuse(400, 'invalid_requested_by');
   const cap = parseCap(kind, b.cap_minor, b.currency);
