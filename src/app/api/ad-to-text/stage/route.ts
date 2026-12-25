@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { campaign, Issue, profile, requireThat, setup } from '@/lib/ad-to-text/store';
+import { campaign, Issue, requireThat, setup } from '@/lib/ad-to-text/store';
 import { stageSubmission, abandonStaging } from '@/lib/ad-to-text/jobs';
-import { requireStagingOwner } from '@/lib/ad-to-text/staging';
+import { requireStagingOwner, stagingProfileFor } from '@/lib/ad-to-text/staging';
 import { renderPage } from '@/lib/ad-to-text/portal';
 import { requestHost, tenantRegistration } from '@/lib/auth/tenant-context';
 
@@ -21,7 +21,7 @@ async function handle(req: NextRequest, method: 'POST' | 'DELETE') {
     let host: string; let reg: ReturnType<typeof tenantRegistration>;
     try { host = requestHost(req); reg = tenantRegistration(host); } catch { throw new Issue('owner_session_missing', 403); }
     if (reg.kind !== 'self') throw new Issue('owner_session_missing', 403);
-    const p = profile(reg.companyId);
+    const p = stagingProfileFor(reg);
     const owner = await requireStagingOwner(req, p);
     const db = setup();
     if (method === 'POST') {

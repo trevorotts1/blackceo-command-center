@@ -3,8 +3,10 @@
 // It binds the owner's verified session to an immutable rev-3 job/fragment before
 // AD_TO_TEXT_ENABLED=1 is allowed. Later a normal owner submit consumes it once.
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Profile } from './store';
-import { digest, Issue, requireThat } from './store';
+import { digest, Issue, requireThat, safeHttps } from './store';
 import { requestHost, tenantRegistration, tenantSessionToken, verifyTenantGrant } from '@/lib/auth/tenant-context';
 import { ownerSubjectForChatId, verifyAntiForgery, verifyExactOrigin, verifyFetchMetadata } from '@/lib/auth/owner-login';
 
@@ -33,6 +35,39 @@ export const STAGING_TABLE_SQL = `
     abandonedAt INTEGER, abandonedBy TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS ats_stage_one_staged ON ats_stage(campaign,revision) WHERE state='staged'`;
+
+
+export const STAGING_PROFILE_ENV = 'AD_TO_TEXT_STAGING_PROFILE_FILE';
+
+/** Reviewed preactivation profile path: explicit file, else the registration
+ *  profile-fields.json sibling of DATABASE_PATH (never the post-activation
+ *  AD_TO_TEXT_LOCATIONS gate). No path is derived from user input. */
+export function stagingProfileFile(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = String(env[STAGING_PROFILE_ENV] || '').trim();
+  if (explicit) return explicit;
+  const db = String(env.DATABASE_PATH || '').trim();
+  if (db) return path.join(path.dirname(db), 'registration', 'profile-fields.json');
+  throw new Issue('staging_profile_unavailable', 503);
+}
+
+/** Load + validate the disabled/preactivation profile from registration fields. */
+export function stagingProfileFor(reg: { tenantId: string; companyId: string; installationId: string; kind: string }, env: NodeJS.ProcessEnv = process.env): Profile {
+  let raw: any;
+  try { raw = JSON.parse(fs.readFileSync(stagingProfileFile(env), 'utf8')); }
+  catch { throw new Issue('staging_profile_unavailable', 503); }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Issue('staging_profile_unavailable', 503);
+  const p = { ...raw, enabled: false, guideBase: typeof raw.guideBase === 'string' ? raw.guideBase : '' } as Profile;
+  requireThat(reg.kind === 'self' && p.companyId === reg.companyId && p.tenantId === reg.tenantId && p.installationId === reg.installationId, 'staging_profile_scope_mismatch', 403);
+  const strings = ['companyId','workspaceId','locationId','companyName','locationName','ownerSubject','ownerChatId','tenantId','installationId','domain','commandOrigin','publicBase','permissionRevision'] as const;
+  requireThat(strings.every(k => typeof (p as any)[k] === 'string' && (p as any)[k].trim() === (p as any)[k] && (p as any)[k].length > 0 && (p as any)[k].length <= 256), 'staging_profile_invalid', 503);
+  requireThat(p.pilotOnly === true && p.pilotEveryMessage === true && Array.isArray(p.pilotContactIds) && p.pilotContactIds.length === 1 && Array.isArray(p.lines) && p.lines.length === 1, 'staging_profile_invalid', 503);
+  requireThat(Array.isArray(p.lines) && p.lines.length === 1 && /^\+[1-9]\d{7,14}$/.test(p.lines[0]) && /^managed-[a-f0-9]{64}$/.test(String(p.permissionRevision)), 'staging_profile_invalid', 503);
+  requireThat(Array.isArray(p.pilotContactIds) && p.pilotContactIds.length === 1 && /^[a-zA-Z0-9_-]{1,100}$/.test(p.pilotContactIds[0]), 'staging_profile_invalid', 503);
+  const commandOrigin = p.commandOrigin!; const publicBase = p.publicBase!; const domain = p.domain!;
+  requireThat(safeHttps(commandOrigin) && new URL(commandOrigin).origin === commandOrigin && safeHttps(publicBase) && new URL(publicBase).origin + '/api/ad-to-text' === publicBase && new URL(publicBase).hostname !== new URL(commandOrigin).hostname && safeHttps('https://' + domain) && new URL('https://' + domain).hostname === domain, 'staging_profile_invalid', 503);
+  requireThat(Array.isArray(p.calendars) && p.pilotOnly === true && p.pilotContactIds.length === 1 && p.lines.length === 1, 'staging_profile_invalid', 503);
+  return p;
+}
 
 export interface StagingCandidateWindow {
   candidatePointerRef: string;
