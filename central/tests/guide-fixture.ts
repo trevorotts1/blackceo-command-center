@@ -9,7 +9,7 @@
  *    ONLY two queries the guide path issues (session JOIN + guide_libraries)
  *  - global fetch is replaced by a Range-honouring in-memory object store
  */
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createCipheriv, createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { Pool } from 'pg';
 import interview from '../src/components/ad-to-text/interview.json';
 
@@ -17,6 +17,7 @@ export const BLOCK_BYTES = 256 * 1024;
 export const ORIGIN = 'https://central.example';
 export const LOCATION = 'synthetic_location';
 export const OWNER_TOKEN = 'a'.repeat(64);
+export const GHL_MEDIA_KEY = 'e'.repeat(64);
 
 export const sha = (data: string | Uint8Array) =>
   createHash('sha256').update(data).digest('hex');
@@ -27,6 +28,22 @@ export function makeBytes(seed: string, length: number): Buffer {
   for (let i = 0; i < seed.length; i++) x = Math.imul(x ^ seed.charCodeAt(i), 16777619) >>> 0;
   for (let i = 0; i < length; i++) out[i] = (x + i * 97) & 255;
   return out;
+}
+
+/** Encrypt one mp4 as the GHL protected-upload .txt records (AES-256-GCM, 256 KiB blocks). */
+export function encodeProtectedBody(name: string, plaintext: Buffer, sha256: string,
+  keyHex: string = GHL_MEDIA_KEY, aadName: string = name): Buffer {
+  const key = Buffer.from(keyHex, 'hex');
+  const records: string[] = [];
+  for (let off = 0; off < plaintext.length; off += BLOCK_BYTES) {
+    const part = plaintext.subarray(off, Math.min(off + BLOCK_BYTES, plaintext.length));
+    const iv = createHash('sha256').update('ats-iv:' + name + ':' + off).digest().subarray(0, 12);
+    const c = createCipheriv('aes-256-gcm', key, iv);
+    c.setAAD(Buffer.from(['ats/ghl/v1', aadName, sha256, plaintext.length, off].join('/')));
+    const ct = Buffer.concat([c.update(part), c.final()]);
+    records.push(Buffer.concat([iv, ct, c.getAuthTag()]).toString('base64'));
+  }
+  return Buffer.from(records.join(''), 'utf8');
 }
 
 export type SyntheticGuide = {
@@ -42,9 +59,10 @@ export type SyntheticGuide = {
   receipt: any;
   longClip: string;
   longClipBytes: number;
+  protectedBodies?: Map<string, Buffer>;
 };
 
-export function buildSyntheticGuide(opts: { longClipBytes?: number } = {}): SyntheticGuide {
+export function buildSyntheticGuide(opts: { longClipBytes?: number; protected?: boolean } = {}): SyntheticGuide {
   const longClipBytes = opts.longClipBytes ?? BLOCK_BYTES + 12345;
   const raw = [...(interview as any).steps, ...(interview as any).alternateDestination] as Array<{ id: string; script: string }>;
   const clips = raw.map(({ id, script }) => ({ id, script }));
@@ -97,11 +115,20 @@ export function buildSyntheticGuide(opts: { longClipBytes?: number } = {}): Synt
       bytes: b.length, sha256: sha(b),
     };
   }
+  let protectedBodies: Map<string, Buffer> | undefined;
+  if (opts.protected) {
+    protectedBodies = new Map();
+    for (const { id } of clips) {
+      const b = assetBytes.get(id + '.mp4')!;
+      protectedBodies.set(id + '.txt', encodeProtectedBody(id + '.mp4', b, sha(b)));
+      receipt.files[id + '.mp4'].url = 'https://assets.cdn.filesafe.space/' + LOCATION + '/media/' + id + '.txt';
+    }
+  }
   return {
     clips, assetBytes, blocks, manifest, manifestSha256: sha(manifest), indexBytes, signature,
     publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    receipt, longClip: clips[0].id, longClipBytes,
+    receipt, longClip: clips[0].id, longClipBytes, protectedBodies,
   };
 }
 
@@ -115,6 +142,7 @@ export function installSyntheticMediaEnv(guide: SyntheticGuide): void {
     ATS_MEDIA_MANIFEST_SHA256: guide.manifestSha256,
     ATS_MEDIA_BACKEND: 'ghl',
     ATS_GHL_MEDIA_LOCATION_ID: LOCATION,
+    ATS_GHL_MEDIA_KEY: GHL_MEDIA_KEY,
   });
 }
 
@@ -194,7 +222,7 @@ export function createGuideHarness(guide: SyntheticGuide): GuideHarness {
     const prefix = 'https://assets.cdn.filesafe.space/' + LOCATION + '/media/';
     if (!u.startsWith(prefix)) throw new Error('guide-fixture: unexpected fetch ' + u);
     const name = u.slice(prefix.length);
-    const buf = guide.assetBytes.get(name);
+    const buf = guide.protectedBodies?.get(name) ?? guide.assetBytes.get(name);
     if (!buf) return new Response('not found', { status: 404 });
     const h = new Headers(init.headers as any);
     const r = h.get('range');
