@@ -1,0 +1,244 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createHash, generateKeyPairSync, sign as cryptoSign} from 'node:crypto'
+import {
+  InboundJoinBlocked,
+  inboundSmsKind,
+  isLabeledRecipient,
+  joinSignedInboundMessage,
+  fetchExactCrmMessage,
+  fetchExactCrmConversation,
+  joinSignedInboundFromCrm,
+  type InboundDeliveryReceipt,
+  type InboundVerificationKey,
+} from '../../src/lib/ad-to-text/inbound-join'
+
+const NOW = Date.UTC(2026, 11, 26, 19, 0, 0)
+const AT = NOW - 1000
+const LOC = 'location-1'
+const CONTACT = 'contact-1'
+const CONV = 'conversation-1'
+const MSG = 'message-1'
+const FROM = '+12025550101'
+const TO = '+12026174181'
+const LABEL = 'Ad to Text'
+const PROVIDER = 'provider-1'
+
+function keys(): {key: InboundVerificationKey; privateKey: any} {
+  const {publicKey, privateKey} = generateKeyPairSync('ed25519')
+  return {
+    key: {kid: 'kid-1', algorithm: 'Ed25519', publicKey: publicKey.export({type: 'spki', format: 'pem'}).toString(), active: true, expiresAt: Math.floor(NOW / 1000) + 3600},
+    privateKey,
+  }
+}
+
+function customMessage(): Record<string, any> {
+  return {
+    type: 'InboundMessage', direction: 'inbound', locationId: LOC, contactId: CONTACT,
+    conversationId: CONV, messageId: MSG, dateAdded: new Date(AT).toISOString(), from: FROM,
+    to: TO, body: 'Hello 464U-ABCDE-ABCDEFGHJK', messageType: 'TYPE_CUSTOM_SMS',
+    messageTypeId: 20, messageTypeString: 'TYPE_CUSTOM_SMS', conversationProviderId: PROVIDER,
+    status: 'delivered',
+  }
+}
+
+function recordOf(over: Record<string, unknown> = {}): Record<string, any> {
+  return {
+    id: MSG, locationId: LOC, contactId: CONTACT, conversationId: CONV,
+    direction: 'inbound', from: FROM, to: TO, body: customMessage().body,
+    dateAdded: new Date(AT).toISOString(), messageType: 'TYPE_CUSTOM_SMS',
+    messageTypeId: 20, messageTypeString: 'TYPE_CUSTOM_SMS', conversationProviderId: PROVIDER,
+    status: 'delivered', ...over,
+  }
+}
+
+function conversation(over: Record<string, unknown> = {}): Record<string, any> {
+  return {id: CONV, locationId: LOC, contactId: CONTACT, ...over}
+}
+
+function signed(event: Record<string, unknown>) {
+  const {key, privateKey} = keys()
+  const raw = Buffer.from(JSON.stringify(event))
+  return {
+    rawBody: raw, signature: cryptoSign(null, raw, privateKey).toString('base64'), kid: key.kid, key,
+    nowMs: NOW,
+    route: {locationId: LOC, campaignId: 'campaign-1', revision: 1, number: TO, pilot: true, messageRead: 'managed'},
+    message: {evidenceRef: 'fixture:message:1', observedAtMs: NOW, record: recordOf()},
+    conversation: {evidenceRef: 'fixture:conversation:1', observedAtMs: NOW, record: conversation()},
+  } as any
+}
+
+function delivery(over: Record<string, unknown> = {}): InboundDeliveryReceipt {
+  return {
+    kind: 'inbound-sms-destination', channel: 'SMS', direction: 'inbound',
+    evidenceRef: 'fixture:delivery:1', observedAtMs: NOW,
+    dateAdded: new Date(AT).toISOString(), locationId: LOC, messageId: MSG,
+    conversationId: CONV, contactId: CONTACT, conversationProviderId: PROVIDER,
+    from: FROM, recipientLabel: LABEL, to: TO, ...over,
+  }
+}
+
+test('valid signed custom InboundMessage + exact message/conversation joins', () => {
+  const input = signed(customMessage())
+  const out = joinSignedInboundMessage(input)
+  assert.equal(out.decision, 'joined')
+  if (out.decision !== 'joined') return
+  assert.equal(out.event.provider, 'ghl')
+  assert.equal(out.event.to, TO)
+  assert.equal(out.event.atMs, AT)
+  assert.equal(out.event.campaignId, 'campaign-1')
+  assert.equal(out.evidence.webhookEvidenceRef, 'ghl:kid-1:' + createHash('sha256').update(input.rawBody).digest('hex'))
+  assert.equal(out.evidence.messageEvidenceRef, 'fixture:message:1')
+  assert.equal(out.evidence.conversationEvidenceRef, 'fixture:conversation:1')
+  assert.equal(out.messageRecord.id, MSG)
+})
+
+test('valid label resolves only with managed route and exact independent per-message delivery receipt', () => {
+  const event = {...customMessage(), to: LABEL}
+  const input = signed(event)
+  input.message.record = recordOf({to: LABEL})
+  input.delivery = delivery()
+  const out = joinSignedInboundMessage(input)
+  assert.equal(out.decision, 'joined')
+  if (out.decision === 'joined') {
+    assert.equal(out.event.to, TO)
+    assert.equal(out.evidence.deliveryEvidenceRef, 'fixture:delivery:1')
+  }
+})
+
+test('label without an independent line receipt is blocked, never guessed from the route number', () => {
+  const input = signed({...customMessage(), to: LABEL})
+  input.message.record = recordOf({to: LABEL})
+  assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e.reason === 'inbound-label-line-receipt-missing')
+})
+
+test('label receipt must be fresh, separate and for this exact message', () => {
+  for (const bad of [
+    delivery({observedAtMs: NOW - 120_001}),
+    delivery({evidenceRef: 'fixture:message:1'}),
+    delivery({evidenceRef: 'fixture:conversation:1'}),
+    delivery({messageId: 'other-message'}),
+    delivery({conversationId: 'other-conversation'}),
+    delivery({contactId: 'other-contact'}),
+    delivery({from: '+12025550199'}),
+    delivery({recipientLabel: 'Other Label'}),
+    delivery({to: '+12026174182'}),
+    delivery({dateAdded: new Date(AT - 2000).toISOString()}),
+  ]) {
+    const input = signed({...customMessage(), to: LABEL})
+    input.message.record = recordOf({to: LABEL})
+    input.delivery = bad
+    assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e instanceof InboundJoinBlocked, JSON.stringify(bad))
+  }
+})
+
+test('label with non-managed route is blocked even if a receipt is supplied', () => {
+  const input = signed({...customMessage(), to: LABEL})
+  input.message.record = recordOf({to: LABEL})
+  input.delivery = delivery()
+  input.route.messageRead = 'message'
+  assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e.reason === 'opaque-recipient-requires-managed-route')
+})
+
+test('signed message must match the independently fetched message record exactly', () => {
+  for (const over of [
+    {id: 'other'}, {locationId: 'other-location'}, {contactId: 'other-contact'}, {conversationId: 'other-conversation'},
+    {direction: 'outbound'}, {from: '+12025550199'}, {body: 'different text'},
+    {dateAdded: new Date(AT - 1001).toISOString()}, {conversationProviderId: 'other-provider'},
+  ]) {
+    const input = signed(customMessage())
+    input.message.record = recordOf(over)
+    assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e instanceof InboundJoinBlocked, JSON.stringify(over))
+  }
+})
+
+test('conversation must be the exact conversation for the signed contact and be separate evidence', () => {
+  const good = signed(customMessage())
+  assert.equal(joinSignedInboundMessage(good).decision, 'joined')
+  for (const over of [{id: 'other-conversation'}, {locationId: 'other-location'}, {contactId: 'other-contact'}]) {
+    const input = signed(customMessage())
+    input.conversation.record = conversation(over)
+    assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e instanceof InboundJoinBlocked, JSON.stringify(over))
+  }
+  const same = signed(customMessage())
+  same.conversation.evidenceRef = same.message.evidenceRef
+  assert.throws(() => joinSignedInboundMessage(same), (e: InboundJoinBlocked) => e.reason === 'message-conversation-evidence-must-be-separate')
+})
+
+test('stale or future message/conversation observations are blocked', () => {
+  for (const m of [{observedAtMs: NOW - 120_001}, {observedAtMs: NOW + 5_001}, {evidenceRef: ''}]) {
+    const input = signed(customMessage())
+    input.message = {...input.message, ...m}
+    assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e instanceof InboundJoinBlocked)
+  }
+})
+
+test('Ed25519 signature, kid, active flag, expiry and algorithm all fail closed', () => {
+  const base = signed(customMessage())
+  for (const change of [
+    (i: any) => { i.rawBody = Buffer.concat([i.rawBody, Buffer.from(' ')]) },
+    (i: any) => { i.signature = 'AAAA' },
+    (i: any) => { i.kid = 'kid-2' },
+    (i: any) => { i.key.active = false },
+    (i: any) => { i.key.expiresAt = Math.floor(NOW / 1000) },
+    (i: any) => { i.key.algorithm = 'RSA' },
+  ]) {
+    const input = structuredClone(base); change(input)
+    assert.throws(() => joinSignedInboundMessage(input), (e: InboundJoinBlocked) => e instanceof InboundJoinBlocked)
+  }
+})
+
+test('numeric recipient mismatch is ignored, not approximated, and old webhook is outside the live window', () => {
+  const otherLine = {...customMessage(), to: '+12026174182'}
+  const input = signed(otherLine)
+  input.message.record = recordOf({to: '+12026174182'})
+  assert.deepEqual(joinSignedInboundMessage(input), {decision: 'ignore', reason: 'different-receiving-line'})
+
+  const old = signed({...customMessage(), dateAdded: new Date(NOW - 120_001).toISOString()})
+  assert.throws(() => joinSignedInboundMessage(old), (e: InboundJoinBlocked) => e.reason === 'inbound-message-outside-live-window')
+})
+
+test('message subtype contradictions and non-InboundMessage events are refused', () => {
+  assert.equal(inboundSmsKind(customMessage(), true), 20)
+  assert.equal(inboundSmsKind(recordOf(), false), 20)
+  assert.equal(inboundSmsKind({messageType: 'TYPE_SMS', messageTypeId: 2}, true), 2)
+  assert.throws(() => inboundSmsKind({messageType: 'TYPE_SMS', messageTypeId: 20}, true), (e: InboundJoinBlocked) => e.reason === 'conflicting-sms-channel-types')
+  assert.throws(() => joinSignedInboundMessage(signed({...customMessage(), messageTypeId: 2})), (e: InboundJoinBlocked) => e instanceof InboundJoinBlocked)
+  assert.throws(() => joinSignedInboundMessage(signed({...customMessage(), direction: 'outbound'})), (e: InboundJoinBlocked) => e.reason === 'not-inbound-message')
+})
+
+test('labeled recipient predicate accepts labels but never numbers or empty values', () => {
+  assert.equal(isLabeledRecipient('Ad to Text'), true)
+  assert.equal(isLabeledRecipient('4181'), false)
+  assert.equal(isLabeledRecipient('+12026174181'), false)
+  assert.equal(isLabeledRecipient('  Ad to Text'), false)
+  assert.equal(isLabeledRecipient(''), false)
+})
+
+
+test('exact CRM readers use exact IDs and the join helper uses the authorized read only', async () => {
+  const calls: string[] = []
+  const read = async (path: string) => {
+    calls.push(path)
+    if (path === '/conversations/messages/message-1') return {message: recordOf()}
+    if (path === '/conversations/conversation-1') return conversation()
+    throw new Error('unexpected read ' + path)
+  }
+  const base = signed(customMessage())
+  const {message: _m, conversation: _c, ...rest} = base
+  const out = await joinSignedInboundFromCrm({...rest, route: {...rest.route, messageRead: 'message'}, read})
+  assert.equal(out.decision, 'joined')
+  assert.deepEqual(calls, ['/conversations/messages/message-1', '/conversations/conversation-1'])
+
+  const byThread = await fetchExactCrmMessage(async (path: string) => {
+    assert.equal(path, '/conversations/conversation-1/messages')
+    return {messages: [recordOf({id: 'another'}), recordOf()]}
+  }, {locationId: LOC, contactId: CONTACT, conversationId: CONV, messageId: MSG}, 'conversation')
+  assert.equal(byThread.record.id, MSG)
+  await assert.rejects(() => fetchExactCrmMessage(async () => ({messages: [recordOf(), recordOf()]}),
+    {locationId: LOC, contactId: CONTACT, conversationId: CONV, messageId: MSG}, 'conversation'),
+    (e: InboundJoinBlocked) => e.reason === 'exact-conversation-message-not-unique')
+  await assert.rejects(() => fetchExactCrmConversation(async () => conversation({contactId: 'other'}),
+    {locationId: LOC, contactId: CONTACT, conversationId: CONV, messageId: MSG}),
+    (e: InboundJoinBlocked) => e.reason === 'exact-conversation-read-mismatch')
+})

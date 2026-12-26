@@ -47,10 +47,11 @@ issuer = SimpleNamespace(sign_document=sign_document)
 
 # Preflight row order: role, five privileged attrs, groups, usage/create schema,
 # state sel/ins/upd/del, observation sel/ins/upd/del, installations upd/del,
-# lock helper EXECUTE, reader EXECUTE.
+# lock helper EXECUTE, reader EXECUTE, decision-ledger sel/ins/del.
 GOOD_PREFLIGHT = ("ats_owner_only_operator_login", False, False, False, False, False,
                   ["ats_owner_only_operator"], True, False,
-                  True, True, False, False, True, True, True, False, False, False, True, False)
+                  True, True, False, False, True, True, True, False, False, False, True, False,
+                  True, True, False)
 
 
 class FakeCursor:
@@ -85,8 +86,6 @@ class FakeCursor:
             self.rows = [(params[0],)] if self.db.insert_ok else []
         elif sql == sop.UPSERT_OBS_SQL:
             self.rows = [(params[0],)] if self.db.obs_ok else []
-        elif sql == sop.REFRESH_SQL:
-            self.rows = [(params[2],)] if self.db.refresh_ok else []
         elif sql == sop.REVOKE_SQL:
             self.rows = [(params[4],)] if self.db.revoke_ok else []
         else:
@@ -218,33 +217,41 @@ class Operator1347Tests(unittest.TestCase):
             with self.assertRaises(sop.OperatorError):
                 sop.rotate(db, now_epoch=NOW, operator_public_key_pem=OP_PUB, state_bytes=ns)
 
-    def test_refresh_updates_exactly_one_matching_current_row(self):
+    def test_legacy_blind_refresh_is_retired_and_no_refresh_sql_remains(self):
         db = FakeDB(inst=self.inst, current=self.current)
         with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
-            out = sop.refresh(db, now_epoch=NOW, operator_public_key_pem=OP_PUB, installation_id=self.id)
-        self.assertTrue(out["ok"]); self.assertTrue(db.committed)
-        update = [x for x in db.log if x[0] == sop.REFRESH_SQL]
-        self.assertEqual(len(update), 1)
-        self.assertIn("state_sha256=%s", sop.REFRESH_SQL)
-        self.assertIn("revoked=false", sop.REFRESH_SQL)
-        self.assertIn("fresh_until > to_timestamp", sop.REFRESH_SQL)
-
-    def test_refresh_cannot_restamp_stale_or_revoked_or_expired_row(self):
-        for current in (self.cur_tuple(self.raw, fresh_until=NOW - 1),
-                        self.cur_tuple(self.raw, revoked=True),
-                        None):
-            db = FakeDB(inst=self.inst, current=current)
-            with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
-                with self.assertRaises(sop.OperatorError):
-                    sop.refresh(db, now_epoch=NOW, operator_public_key_pem=OP_PUB, installation_id=self.id)
-            self.assertFalse(db.committed)
-
-    def test_refresh_requires_exactly_one_updated_row(self):
-        db = FakeDB(inst=self.inst, current=self.current, refresh_ok=False)
-        with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
-            with self.assertRaises(sop.OperatorError):
+            with self.assertRaisesRegex(sop.OperatorError, "legacy blind refresh is retired"):
                 sop.refresh(db, now_epoch=NOW, operator_public_key_pem=OP_PUB, installation_id=self.id)
-        self.assertTrue(db.rolled)
+        self.assertFalse(db.committed); self.assertEqual(db.log, [])
+        self.assertFalse(hasattr(sop, "REFRESH_SQL"))
+        with self.assertRaises(SystemExit):
+            sop.main(["refresh", "--installation-id", "i", "--operator-public-key", "k"])
+
+    def test_refresh_from_decision_uses_operator_preflight_and_shared_conn(self):
+        db = FakeDB(inst=self.inst, current=self.current)
+        called = {}
+        def fake(**kw):
+            called.update(kw); return {"ok": True, "action": "refresh_from_decision"}
+        with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}), \
+             mock.patch.object(sop.observation_decision, "refresh_from_decision", side_effect=fake):
+            out = sop.refresh_from_decision(conn=db, now_epoch=NOW,
+                                            authority_public_key_pem="authority",
+                                            operator_public_key_pem=OP_PUB,
+                                            decision_bytes=b"{}")
+        self.assertTrue(out["ok"]); self.assertIs(called["conn"], db)
+        self.assertEqual(called["now_epoch"], NOW)
+        self.assertIn(sop.ROLE_PREFLIGHT_SQL, [x[0] for x in db.log])
+
+    def test_refresh_from_decision_preflight_blocks_missing_ledger_privileges(self):
+        p = list(GOOD_PREFLIGHT); p[21] = False
+        db = FakeDB(inst=self.inst, current=self.current, preflight=p)
+        with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
+            with self.assertRaisesRegex(sop.OperatorError, "ledger_select"):
+                sop.refresh_from_decision(conn=db, now_epoch=NOW,
+                                           authority_public_key_pem="a",
+                                           operator_public_key_pem=OP_PUB,
+                                           decision_bytes=b"{}")
+        self.assertFalse(db.committed)
 
     def test_revoke_is_explicit_and_requires_a_row(self):
         db = FakeDB(inst=self.inst, current=self.current)
@@ -261,7 +268,7 @@ class Operator1347Tests(unittest.TestCase):
     def test_main_off_by_default_when_apply_requested(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(sop.ENV_ENABLE, None)
-            rc = sop.main(["refresh", "--installation-id", "i", "--operator-public-key", str(FIX / "operator-public-key-v3.pem"), "--apply"])
+            rc = sop.main(["revoke", "--installation-id", "i", "--reason", "x", "--apply"])
         self.assertEqual(rc, 2)
 
     def test_read_function_uses_database_clock_not_parameter(self):
@@ -277,8 +284,13 @@ class Operator1347Tests(unittest.TestCase):
         self.assertIn("'ats_owner_only_operator'", mig)
         self.assertIn("'ats_owner_only_operator_login'", mig)
 
-    def _recover_state(self, issued_at="2026-12-26T18:30:00Z", expires_at="", auth_ref="recovery-auth-2"):
+    def _recover_state(self, issued_at="2026-12-26T18:30:00Z", expires_at="", auth_ref="recovery-auth-2",
+                       issuance_id="auto"):
         ns = json.loads(self.new_state(issued_at=issued_at, expires_at=expires_at, auth_ref=auth_ref))
+        if issuance_id == "auto":
+            issuance_id = hashlib.sha256(("issuance:" + auth_ref + ":" + issued_at + ":" + expires_at).encode()).hexdigest()
+        if issuance_id is not None:
+            ns["authorization"]["issuanceId"] = issuance_id
         return json.dumps(self.signed(ns), ensure_ascii=False, separators=(",", ":")).encode()
 
     def _history(self):
@@ -315,23 +327,65 @@ class Operator1347Tests(unittest.TestCase):
             with self.assertRaisesRegex(sop.OperatorError, "epoch/release"):
                 sop.recover(db3, operator_public_key_pem=OP_PUB, state_bytes=ns)
 
-    def test_recover_rejects_replay_reused_authorization_and_superseded_issue(self):
+    def test_recover_allows_same_original_approval_renewal_but_rejects_replay(self):
+        old_ref = self.state["authorization"]["authorizationRef"]
+        renewed = self._recover_state(auth_ref=old_ref)
+        db_ref = FakeDB(inst=self.inst, state_count=1, history=self._history())
+        with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
+            out = sop.recover(db_ref, operator_public_key_pem=OP_PUB, state_bytes=renewed)
+        self.assertTrue(out["ok"]); self.assertTrue(db_ref.committed)
+        self.assertEqual(out["stateSha256"], sop.state_digests(renewed)[0])
+        self.assertNotEqual(out["stateSha256"], sop.state_digests(self.raw)[0])
+        self.assertEqual(json.loads(renewed)["authorization"]["authorizationRef"], old_ref)
+        self.assertEqual(sum(1 for x in db_ref.log if x[0] == sop.INSERT_STATE_SQL), 1)
+
         ns = self._recover_state(auth_ref="recovery-auth-3")
         replay = FakeDB(inst=self.inst, state_count=1, state_exists=True, history=self._history())
         with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
             with self.assertRaisesRegex(sop.OperatorError, "already exists"):
                 sop.recover(replay, operator_public_key_pem=OP_PUB, state_bytes=ns)
         self.assertFalse(replay.committed)
-        same_auth = FakeDB(inst=self.inst, state_count=1, history=self._history())
+
+        # Same signed authorization object / fingerprint with a new state digest: refused.
+        prior_new_doc = json.loads(ns); prior_new_doc.pop("operatorSignature", None)
+        prior_new_doc["renewalProbe"] = "same-auth-different-digest"
+        same_auth = json.dumps(self.signed(prior_new_doc), ensure_ascii=False,
+                               separators=(",", ":")).encode()
+        self.assertNotEqual(sop.state_digests(same_auth)[0], sop.state_digests(ns)[0])
+        db_same = FakeDB(inst=self.inst, state_count=1,
+                         history=[(sop.state_digests(self.raw)[0], self.raw),
+                                  (sop.state_digests(ns)[0], ns)])
         with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
             with self.assertRaisesRegex(sop.OperatorError, "not distinct"):
-                sop.recover(same_auth, operator_public_key_pem=OP_PUB, state_bytes=self.raw)
-        old_ref = self.state["authorization"]["authorizationRef"]
-        reused = self._recover_state(auth_ref=old_ref)
-        db_ref = FakeDB(inst=self.inst, state_count=1, history=self._history())
+                sop.recover(db_same, operator_public_key_pem=OP_PUB, state_bytes=same_auth)
+        self.assertFalse(db_same.committed)
+
+    def test_recover_requires_issuance_id_and_rejects_reuse_or_legacy_collision(self):
+        for candidate in (self._recover_state(issuance_id=None),
+                          self._recover_state(issuance_id="A" * 64),
+                          self._recover_state(issuance_id="a" * 63)):
+            db = FakeDB(inst=self.inst, state_count=1, history=self._history())
+            with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
+                with self.assertRaisesRegex(sop.OperatorError, "issuanceId"):
+                    sop.recover(db, operator_public_key_pem=OP_PUB, state_bytes=candidate)
+            self.assertFalse(db.committed)
+        first = self._recover_state(auth_ref="recovery-auth-first", issuance_id="1" * 64)
+        reused = self._recover_state(auth_ref="recovery-auth-second", issuance_id="1" * 64)
+        db_reuse = FakeDB(inst=self.inst, state_count=1,
+                          history=[(sop.state_digests(self.raw)[0], self.raw),
+                                   (sop.state_digests(first)[0], first)])
         with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
-            with self.assertRaisesRegex(sop.OperatorError, "authorizationRef"):
-                sop.recover(db_ref, operator_public_key_pem=OP_PUB, state_bytes=reused)
+            with self.assertRaisesRegex(sop.OperatorError, "issuanceId was already used"):
+                sop.recover(db_reuse, operator_public_key_pem=OP_PUB, state_bytes=reused)
+        self.assertFalse(db_reuse.committed)
+        legacy_fp = hashlib.sha256(sop.canonical_bytes(self.state["authorization"])).hexdigest()
+        collision = self._recover_state(auth_ref="legacy-collision", issuance_id=legacy_fp)
+        db_collision = FakeDB(inst=self.inst, state_count=1, history=self._history())
+        with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):
+            with self.assertRaisesRegex(sop.OperatorError, "legacy authorization fingerprint"):
+                sop.recover(db_collision, operator_public_key_pem=OP_PUB, state_bytes=collision)
+        self.assertFalse(db_collision.committed)
+
         old_issue = self._recover_state(issued_at="2026-12-26T17:00:00Z",
                                         expires_at="2026-12-27T17:00:00Z",
                                         auth_ref="recovery-auth-old")
@@ -377,6 +431,9 @@ class Operator1347Tests(unittest.TestCase):
         p = list(GOOD_PREFLIGHT); p[19] = False; cases.append(p)
         p = list(GOOD_PREFLIGHT); p[17] = True; cases.append(p)
         p = list(GOOD_PREFLIGHT); p[20] = True; cases.append(p)
+        p = list(GOOD_PREFLIGHT); p[21] = False; cases.append(p)
+        p = list(GOOD_PREFLIGHT); p[22] = False; cases.append(p)
+        p = list(GOOD_PREFLIGHT); p[23] = True; cases.append(p)
         for pre in cases:
             db = FakeDB(inst=self.inst, state_count=1, history=self._history(), preflight=pre)
             with mock.patch.dict(os.environ, {sop.ENV_ENABLE: "1"}):

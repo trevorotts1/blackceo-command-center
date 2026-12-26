@@ -8,8 +8,10 @@
  *
  *   • requires a verified SELF tenant and a separately signed tenant session
  *     grant (not merely a Cloudflare Access email identity);
- *   • the session subject must equal ownerSubjectForChatId(resolveOwnerChatId())
- *     — a same-tenant non-owner session is refused;
+ *   • the session is a signed OWNER session (sessionKind === 'owner') and the
+ *     shared isCurrentOwnerSession check passes: exact scope, live owner
+ *     preflight/current owner mapping and the ownerChatId-derived subject.
+ *     An interview/legacy session with the same subject is refused (#1117).
  *   • exact same-origin origin protocol/host + signed CSRF cookie + same-origin
  *     Fetch Metadata when present + explicit confirmed:true;
  *   • body may contain only confirmed, evidenceSha256, evidenceRef — scope
@@ -29,8 +31,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveInterviewTenant, refuseUnverifiedTenant } from '@/lib/interview/tenant';
 import { CSRF_COOKIE_NAME, verifyCsrfToken } from '@/lib/csrf-protection';
 import { tenantSessionToken, verifyTenantGrant } from '@/lib/auth/tenant-context';
-import { ownerSubjectForChatId } from '@/lib/auth/owner-login';
-import { resolveOwnerChatId } from '@/lib/notify';
+import { isCurrentOwnerSession } from '@/lib/auth/owner-session-current';
 import { evaluateSelfInterviewCompletion } from '@/lib/interview/completion-evaluator';
 import { completionEvidence, recordOwnerRecoveryEvidence, sha256OfEvidence } from '@/lib/interview/completion-evidence';
 
@@ -74,9 +75,15 @@ export async function POST(request: NextRequest) {
       grant.companyId !== context.companyId || grant.installationId !== context.installationId || grant.host !== host) {
     return NextResponse.json({ error: 'owner_session_required' }, { status: 403, headers });
   }
-  const ownerChat = resolveOwnerChatId();
-  const expectedOwner = ownerChat ? ownerSubjectForChatId(ownerChat) : null;
-  if (!expectedOwner || context.subject !== expectedOwner) {
+  // #1117 signed session kinds: an interview or legacy session can carry the
+  // same subject derivation as the owner. Only an explicit sessionKind:'owner'
+  // session that passes the shared live owner preflight/mapping check may
+  // record the legacy-unbound recovery attestation.
+  if (!isCurrentOwnerSession({
+    subject: context.subject, sessionKind: context.sessionKind,
+    installationId: context.installationId, tenantId: context.tenantId,
+    companyId: context.companyId, host,
+  })) {
     return NextResponse.json({ error: 'owner_only' }, { status: 403, headers });
   }
   let body: Record<string, unknown>;

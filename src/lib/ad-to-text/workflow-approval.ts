@@ -1,9 +1,15 @@
 /** One owner decision per managed draft. No machine role can decide a request. */
 import {createApprovalRequest, getApprovalRequest} from '@/lib/approval-requests';
 import {getLaunchApproval} from '@/lib/launch-approvals';
+import {parseSavedSmsReplyTrigger} from './sms-trigger';
+import {validateClaimedBranch,validateSavedActionOutput,type ClaimExpectation} from './workflow-runtime-output';
 import {resolveTenantContext, type TenantContext} from '@/lib/auth/tenant-context';
 import {digest, requireThat, type DB, type Profile, type Run} from './store';
 import type {Body} from './jobs';
+
+// Reviewed guard response paths (GHL webhook action 1 -> response.*). These are
+// fixed contract names, not inferred from the condition list being validated.
+const GUARD_RESPONSE_FIELDS={decisionField:'1.response.decision',responseCampaignField:'1.response.campaignId',responseRevisionField:'1.response.revision'} as const;
 
 // Only Command Center has this bearer. Authenticate in process, without a
 // network call, owner cookie, forwarded browser headers or client-supplied URL.
@@ -16,6 +22,23 @@ export async function workflowOperator(p:Profile) {
     operator.tenantId===p.tenantId && operator.companyId===p.companyId &&
     operator.installationId===p.installationId, 'The approval service belongs to a different installation.',403);
   return operator;
+}
+
+// Saved workflow runtime output (item 8) at the existing saved-draft approval
+// seam. The claimed if_else branch and the saved guard webhook response must
+// both prove exactly decision==claimed, campaignId and revision. No new route,
+// approval or scoring; events.incoming remains the ownership/DND authority.
+export function validateWorkflowRuntimeDraft(intent:any):{ok:true}|{ok:false;reason:string} {
+  const draft=intent?.draft, scope=intent?.scope;
+  const templates=Array.isArray(draft?.templates)?draft.templates:[];
+  const ifElse=templates.find((t:any)=>t?.type==='if_else');
+  const guard=templates.find((t:any)=>t?.type==='custom_webhook' && t?.attributes?.webhookResponse!==undefined);
+  const expected:ClaimExpectation={campaignId:scope?.campaignId,revision:scope?.revision,...GUARD_RESPONSE_FIELDS};
+  const branchCheck=validateClaimedBranch(ifElse,expected);
+  if(!branchCheck.ok)return branchCheck;
+  const replyCheck=validateSavedActionOutput(guard?.attributes?.webhookResponse,expected);
+  if(!replyCheck.ok)return replyCheck;
+  return {ok:true};
 }
 
 // Called inside the same immediate transaction as signed WRITER nonce
@@ -34,22 +57,22 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
   const stable=digest(JSON.stringify({campaignId:r.campaign,companyId:p.companyId,locationId:p.locationId})).slice(0,10);
   const offer=Array.from(job.answers.offer.trim().replace(/\s+/gu,' ')).slice(0,120).join('');
   const name='ZHC Ad to Text '+offer+' '+stable+' R'+r.revision;
-  const filters=draft?.trigger?.conditions;
+  const smsTrigger=parseSavedSmsReplyTrigger(draft?.trigger);
   const prefix=job.prefix+'-';
   requireThat(intent?.installationId===p.installationId && intent.permissionRevision===p.permissionRevision &&
     scope?.companyId===p.companyId && scope.workspaceId===p.workspaceId && scope.locationId===p.locationId &&
     scope.campaignId===r.campaign && scope.revision===r.revision && intent.line===job.number &&
     intent.translationReceipt && draft?.name===name && draft.folderId &&
     draft.allowMultiple=== (job.answers.reentry==='repeat' || (job.answers.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true)) &&
-    draft.trigger?.type==='customer_reply' && draft.trigger.name==='Customer Replied' &&
-    Array.isArray(filters) && filters.length===2 &&
-    filters[0]?.field==='message.type' && filters[0].operator==='==' && filters[0].value===2 &&
-    filters[1]?.field==='message.body' && filters[1].operator==='string-contains-any-of' &&
-    Array.isArray(filters[1].value) && filters[1].value.length===1 && filters[1].value[0]===prefix &&
+    smsTrigger!==null && smsTrigger.bodyContainsAnyOf.length===1 && smsTrigger.bodyContainsAnyOf[0]===prefix &&
     Array.isArray(draft.templates) && draft.templates.length===6 &&
     draft.templates[3]?.type==='update_conversation_ai_status' &&
     draft.templates[3].attributes?.status==='active' &&
     draft.templates[3].attributes.assignedEmployeeId,denied,403);
+  // Saved workflow runtime output (item 8): the claimed branch and the saved
+  // guard reply must agree exactly with the campaign/revision being approved.
+  const runtimeCheck=validateWorkflowRuntimeDraft(intent);
+  requireThat(runtimeCheck.ok,denied+(runtimeCheck.ok?'':' ('+runtimeCheck.reason+')'),403);
   const hash=digest(b.intent);
   const saved=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='workflow-request'")
     .get(r.id) as {data:string}|undefined;
