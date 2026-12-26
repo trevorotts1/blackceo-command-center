@@ -1,3 +1,5 @@
+export type TenantSessionKind = 'owner' | 'interview' | 'legacy';
+
 /** Edge-safe authenticated tenant context. Host/edge headers select configuration, never authority. */
 export interface TenantContext {
   tenantId: string; companyId: string; clientId: string | null;
@@ -5,6 +7,10 @@ export interface TenantContext {
   /** Verified owner email from the cryptographically verified Access JWT claim.
    *  Null unless the identity was proven via RS256/JWKS above. Never a raw header. */
   email?: string | null;
+  /** Signed session provenance: owner / interview / legacy (session without kind).
+   *  null = no session cookie (e.g. Access-only identity). Owner checks MUST require
+   *  'owner' plus current owner preflight; never infer owner from the subject alone. */
+  sessionKind?: TenantSessionKind | null;
 }
 export interface TenantRegistration {
   tenantId: string; companyId: string; clientId?: string;
@@ -195,7 +201,7 @@ async function signatureWith(secretValue: string, payload: string): Promise<Uint
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(payload)));
 }
 function equal(a: Uint8Array, b: Uint8Array): boolean { let diff = a.length ^ b.length; for (let i = 0; i < a.length; i++) diff |= a[i] ^ (b[i] ?? 0); return diff === 0; }
-export interface TenantGrant { purpose: 'session' | 'enrollment' | 'owner-login'; tenantId: string; companyId?: string; subject: string; host: string; installationId: string; exp: number; nonce: string; }
+export interface TenantGrant { purpose: 'session' | 'enrollment' | 'owner-login'; tenantId: string; companyId?: string; subject: string; host: string; installationId: string; exp: number; nonce: string; sessionKind?: TenantSessionKind; }
 export async function signTenantGrant(grant: TenantGrant): Promise<string> {
   // All newly signed grants carry company ownership. Serialized legacy grants
   // without this claim must sign in again; registry changes cannot rebind them.
@@ -237,6 +243,7 @@ async function verifyGrant(token: string | null, host: string, purpose: TenantGr
     }
     if (!signed) return null;
     const grant = json(payload) as TenantGrant;
+    if (grant.sessionKind !== undefined && !['owner','interview','legacy'].includes(grant.sessionKind as string)) return null;
     const reg = tenantRegistration(host);
     if (grant.purpose !== purpose || grant.host !== host || grant.tenantId !== reg.tenantId || grant.companyId !== reg.companyId || grant.installationId !== reg.installationId || !grant.subject || !grant.nonce || !Number.isFinite(grant.exp) || grantExpired(grant)) return null;
     return grant;
@@ -329,11 +336,14 @@ export async function resolveTenantContext(request: { headers: Headers }): Promi
   const host = requestHost(request), reg = tenantRegistration(host);
   let subject: string | null = null;
   let email: string | null = null;
+  let sessionKind: TenantSessionKind | null = null;
   const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   if (bearer && process.env.MC_API_TOKEN && equal(enc.encode(bearer), enc.encode(process.env.MC_API_TOKEN))) subject = 'operator:api';
   if (!subject) {
     const cookie = tenantSessionToken(request);
-    subject = (await verifyTenantGrant(cookie, host, 'session'))?.subject || null;
+    const session = await verifyTenantGrant(cookie, host, 'session');
+    subject = session?.subject || null;
+    if (session) sessionKind = session.sessionKind ?? 'legacy';
   }
   // Cloudflare Access owner login, cryptographically verified in-process:
   // RS256/JWKS signature, issuer, audience, expiry/nbf and — when configured —
@@ -360,7 +370,7 @@ export async function resolveTenantContext(request: { headers: Headers }): Promi
   }
   if (!subject && process.env.NODE_ENV !== 'production' && process.env.INTERVIEW_TENANT_TRUST_LOCAL === 'true' && ['localhost','127.0.0.1'].includes(host)) subject = 'development:local';
   if (!subject) throw new TenantAccessError('A verified tenant identity is required');
-  return { tenantId: reg.tenantId, companyId: reg.companyId, clientId: reg.clientId || null, kind: reg.kind, subject, host, installationId: reg.installationId, email };
+  return { tenantId: reg.tenantId, companyId: reg.companyId, clientId: reg.clientId || null, kind: reg.kind, subject, host, installationId: reg.installationId, email, sessionKind };
 }
 
 /* ── L11 / UL-001 — tenant-scoped launch reader contract ───────────────────

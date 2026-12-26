@@ -58,6 +58,7 @@ test('legacy 24h receipt field and 1-year cookie/JWT expiry remain separate and 
   assert.match(response.headers.get('set-cookie')!, /SameSite=lax/i);
   const grant = await verifyTenantGrant(cookie.split('=')[1], host, 'session');
   assert.ok(grant); assert.equal(grant.companyId, registration.companyId);
+  assert.equal(grant.sessionKind, 'interview', 'new interview session is stamped interview');
   assert.ok(grant.exp >= start + INTERVIEW_SESSION_TTL_SECONDS && grant.exp <= now() + INTERVIEW_SESSION_TTL_SECONDS);
   assert.equal((await response.json()).expiresAt, grant.exp);
 });
@@ -79,6 +80,7 @@ test('a redeemed link resumes on its own browser and re-opens on a fresh one', a
   const renewedGrant = await verifyTenantGrant(renewed.split(';')[0].split('=')[1], host, 'session');
   assert.ok(renewedGrant);
   assert.equal(renewedGrant.subject, 'owner:fixture', 'renewal must keep the live-session owner, never the ticket');
+  assert.equal(renewedGrant.sessionKind, 'interview', 'renewal stays interview, never an owner kind');
   assert.equal(renewedGrant.companyId, registration.companyId);
   assert.ok(renewedGrant.exp >= before + INTERVIEW_SESSION_TTL_SECONDS && renewedGrant.exp <= now() + INTERVIEW_SESSION_TTL_SECONDS);
   const oldPayload = JSON.parse(Buffer.from(cookie.split('=')[1].split('.')[0], 'base64url').toString());
@@ -92,6 +94,7 @@ test('a redeemed link resumes on its own browser and re-opens on a fresh one', a
   const secondCookie = second.headers.get('set-cookie')!.split(';')[0];
   const grant = await verifyTenantGrant(secondCookie.split('=')[1], host, 'session');
   assert.equal(grant?.subject, 'owner:fixture', 're-opening must not switch owners');
+  assert.equal(grant?.sessionKind, 'interview', 'fresh redemption is interview kind');
 });
 
 test('a long-dormant link still resumes and still re-opens; neither age nor prior use ends it', async () => {
@@ -165,7 +168,10 @@ test('legacy signed grant without company is rejected; fresh sign-in binds compa
   const payload = Buffer.from(JSON.stringify(legacy)).toString('base64url');
   const signature = createHmac('sha256', process.env.MC_TENANT_SESSION_SECRET!).update(payload).digest('base64url');
   assert.equal((await GET(request(undefined, `mc_tenant_session=${payload}.${signature}`))).status, 403);
-  assert.equal((await POST(request(await ticket(), `mc_tenant_session=${payload}.${signature}`))).status, 200);
+  const legacyResumed = await POST(request(await ticket(), `mc_tenant_session=${payload}.${signature}`));
+  assert.equal(legacyResumed.status, 200);
+  const legacyRenewed = legacyResumed.headers.get('set-cookie')!.split(';')[0].split('=')[1];
+  assert.equal((await verifyTenantGrant(legacyRenewed, host, 'session'))?.sessionKind, 'interview', 'legacy renewal may become interview, never owner');
 });
 
 test('secret rotation revokes previously issued access', async () => {

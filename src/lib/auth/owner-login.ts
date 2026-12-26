@@ -49,6 +49,7 @@ import {
   tenantRegistration,
   tenantSessionToken,
   verifyTenantGrant,
+  type TenantSessionKind,
 } from './tenant-context';
 import { CSRF_COOKIE_NAME, verifyCsrfToken } from '@/lib/csrf-protection';
 
@@ -227,6 +228,8 @@ export interface OwnerBrowserIdentity {
   host: string;
   /** Unix seconds for a verified session cookie; null for an Access identity (no local clock). */
   expiresAt: number | null;
+  /** Signed provenance of the session grant; null for Access-only. */
+  sessionKind?: TenantSessionKind | null;
 }
 
 /**
@@ -259,6 +262,7 @@ export async function resolveOwnerBrowserIdentity(request: {
         installationId: grant.installationId,
         host,
         expiresAt: grant.exp,
+        sessionKind: grant.sessionKind ?? 'legacy',
       };
     }
   } catch {
@@ -275,6 +279,7 @@ export async function resolveOwnerBrowserIdentity(request: {
       installationId: context.installationId,
       host: context.host,
       expiresAt: null,
+      sessionKind: null,
     };
   } catch {
     return null;
@@ -306,6 +311,7 @@ export async function signOwnerSession(input: {
   const expiresAt = Math.floor(Date.now() / 1000) + OWNER_SESSION_TTL_SECONDS;
   const token = await signTenantGrant({
     purpose: 'session',
+    sessionKind: 'owner',
     tenantId: input.tenantId,
     companyId: input.companyId,
     installationId: input.installationId,
