@@ -100,7 +100,8 @@ export async function readProvisioningSnapshot(client) {
        rolvaliduntil IS NULL AS no_validuntil
      FROM pg_roles WHERE rolname IN (${sqlList(ALL_ROLES)}) ORDER BY rolname`);
   const { rows: membershipRows } = await client.query(
-    `SELECT m.rolname AS member, g.rolname AS granted_role, am.inherit_option, am.set_option
+    `SELECT m.rolname AS member, g.rolname AS granted_role, am.inherit_option, am.set_option,
+       am.admin_option, m.rolcreaterole AS member_createrole, m.rolsuper AS member_superuser
      FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member JOIN pg_roles g ON g.oid = am.roleid
      WHERE m.rolname IN (${sqlList(ALL_ROLES)}) OR g.rolname IN (${sqlList(ALL_ROLES)})
      ORDER BY 1, 2`);
@@ -208,12 +209,26 @@ export function evaluateProvisioningContract(snapshot) {
     for (const name of LOGINS) if (roles[name]?.rolcanlogin !== false) problems.push('login.not_disabled:' + name);
   }
   const expectedPairs = new Set(Array.from(LOGIN_GROUPS, ([login, group]) => login + '>' + group));
-  const actualPairs = new Set(snapshot.memberships.map(row => row.member + '>' + row.granted_role));
-  for (const pair of expectedPairs) if (!actualPairs.has(pair)) problems.push('membership.missing:' + pair);
-  for (const pair of actualPairs) if (!expectedPairs.has(pair)) problems.push('membership.unexpected:' + pair);
+  const allPairs = new Set(snapshot.memberships.map(row => row.member + '>' + row.granted_role));
+  for (const pair of expectedPairs) if (!allPairs.has(pair)) problems.push('membership.missing:' + pair);
+  const creatorAdminEdges = new Set();
   for (const row of snapshot.memberships) {
-    if (expectedPairs.has(row.member + '>' + row.granted_role) &&
-      (row.inherit_option !== true || row.set_option !== true)) problems.push('membership.options:' + row.member);
+    const pair = row.member + '>' + row.granted_role;
+    if (expectedPairs.has(pair)) {
+      if (row.inherit_option !== true || row.set_option !== true) problems.push('membership.options:' + row.member);
+      // The effective application memberships must not carry ADMIN OPTION.
+      if (row.admin_option === true) problems.push('membership.admin_option:' + row.member);
+      continue;
+    }
+    // PostgreSQL 16+ makes the CREATEROLE creator an ADMIN-only member of a role it
+    // created: admin_option=true, inherit_option=false, set_option=false. That grants no
+    // privilege and cannot SET ROLE; accept only this exact shape for our four role
+    // names, and never silently drop any other membership edge.
+    const creatorAdminOnly = row.admin_option === true && row.inherit_option === false &&
+      row.set_option === false && (row.member_createrole === true || row.member_superuser === true) &&
+      ALL_ROLES.includes(row.granted_role);
+    if (creatorAdminOnly) { creatorAdminEdges.add(pair); continue; }
+    problems.push('membership.unexpected:' + pair);
   }
   const dbConnect = loginState === 'enabled';
   for (const [key, role] of [['reader', ROLE_NAMES.readerLogin], ['operator', ROLE_NAMES.operatorLogin]]) {
@@ -242,13 +257,15 @@ export function evaluateProvisioningContract(snapshot) {
   }
   for (const grant of expectedGrants) if (!actualGrants.has(grant)) problems.push('grants.operator.missing:' + grant);
   for (const grant of actualGrants) if (!expectedGrants.has(grant)) problems.push('grants.operator.unexpected:' + grant);
-  return { ok: problems.length === 0, loginState, ledgerState: snapshot.ledgerState ?? 'absent', problems };
+  return { ok: problems.length === 0, loginState, ledgerState: snapshot.ledgerState ?? 'absent',
+    creatorAdminOnlyEdges: creatorAdminEdges.size, problems };
 }
 
 export async function inspectOwnerOnlyStore(client) {
   const snapshot = await readProvisioningSnapshot(client);
   const contract = evaluateProvisioningContract(snapshot);
-  return { ok: contract.ok, ...snapshot, loginState: contract.loginState, problems: contract.problems };
+  return { ok: contract.ok, ...snapshot, loginState: contract.loginState,
+    creatorAdminOnlyEdges: contract.creatorAdminOnlyEdges ?? 0, problems: contract.problems };
 }
 
 async function setRolePassword(client, role, password) {
@@ -315,7 +332,7 @@ export async function provisionOwnerOnlyStore(client, options) {
       'The existing canonical Skill 87 schema is missing (installations table not found).');
     requireInput(before.migrationState === 'absent',
       before.migrationState === 'applied'
-        ? 'The owner-only store migration is already applied; use check, not apply.'
+        ? 'The owner-only store migration is already applied; use check or apply-ledger for the missing ledger migration.'
         : 'Partial owner-only store objects exist; inspect and repair before provisioning.');
     requireInput(before.ledgerState === 'absent',
       before.ledgerState === 'applied'
@@ -345,6 +362,97 @@ export async function provisionOwnerOnlyStore(client, options) {
     return { ok: true, action: 'apply', database: after.database, loginState: contract.loginState,
       migrationSha256: sha256Hex(migrationSql), decisionMigrationSha256: sha256Hex(decisionMigrationSql),
       ledgerState: after.ledgerState, before, after, problems: [] };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+
+// Existing-installation preflight for a base-only (disabled-by-default) owner-only
+// store: base migration applied, logins enabled, zero state/observation rows, ledger
+// migration not yet applied. This is read-only and is the gate for apply-ledger.
+export async function preflightLedgerUpgrade(client) {
+  const snapshot = await readProvisioningSnapshot(client);
+  const contract = evaluateProvisioningContract(snapshot);
+  const problems = [...contract.problems];
+  if (snapshot.migrationState !== 'applied') problems.push('base.migration_not_applied');
+  if (snapshot.ledgerState === 'applied') problems.push('ledger.already_applied');
+  if (snapshot.ledgerState === 'partial') problems.push('ledger.partial_migration');
+  let evidence = null;
+  if (snapshot.migrationState === 'applied') {
+    evidence = await readEvidenceCounts(client, snapshot);
+    if (evidence.ownerOnlyState !== 0) problems.push('existing.state_rows_not_empty');
+    if (evidence.ownerOnlyObservation !== 0) problems.push('existing.observation_rows_not_empty');
+  }
+  if (contract.loginState !== 'enabled') problems.push('login.not_enabled');
+  return { ok: problems.length === 0, ready: problems.length === 0,
+    migrationState: snapshot.migrationState, ledgerState: snapshot.ledgerState,
+    loginState: contract.loginState,
+    stateRows: evidence ? evidence.ownerOnlyState : null,
+    observationRows: evidence ? evidence.ownerOnlyObservation : null,
+    installations: evidence ? evidence.installations : null,
+    creatorAdminOnlyEdges: contract.creatorAdminOnlyEdges ?? 0,
+    problems, nextAction: problems.length === 0 ? 'apply-ledger' : null };
+}
+
+// Ordered ledger-only migration for an existing base-only installation: after the
+// read-only preflight proves the disabled-by-default state, apply ONLY the approved
+// observation-decision ledger migration. No password, role, PUBLIC or grant is changed
+// outside the canonical ledger migration's own narrowly scoped operator SELECT+INSERT.
+export async function applyLedgerUpgrade(client, options) {
+  const { decisionMigrationSql, expectedDecisionMigrationSha256, expectedDatabase } = options;
+  requireInput(typeof decisionMigrationSql === 'string' && decisionMigrationSql.length > 0,
+    'The approved observation-decision ledger migration file is required.');
+  if (expectedDecisionMigrationSha256) {
+    requireInput(sha256Hex(decisionMigrationSql) === expectedDecisionMigrationSha256.toLowerCase(),
+      'The ledger migration file does not match the expected SHA-256.');
+  }
+  const decisionBody = transactionBody(decisionMigrationSql);
+  await client.query('BEGIN');
+  try {
+    await client.query("SET LOCAL statement_timeout = '30s'");
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    const { rows: [{ locked }] } = await client.query('SELECT pg_try_advisory_xact_lock(87, 88) AS locked');
+    requireInput(locked, 'A Skill 87 provisioning operation already holds the target lock.');
+    const before = await readProvisioningSnapshot(client);
+    if (expectedDatabase) requireInput(before.database === expectedDatabase,
+      'Connected database does not match the required target.');
+    const contract = evaluateProvisioningContract(before);
+    const problems = [...contract.problems];
+    if (before.migrationState !== 'applied') problems.push('base.migration_not_applied');
+    if (before.ledgerState === 'applied') problems.push('ledger.already_applied');
+    if (before.ledgerState === 'partial') problems.push('ledger.partial_migration');
+    if (contract.loginState !== 'enabled') problems.push('login.not_enabled');
+    const evidenceBefore = before.migrationState === 'applied' ? await readEvidenceCounts(client, before) : null;
+    if (evidenceBefore) {
+      if (evidenceBefore.ownerOnlyState !== 0) problems.push('existing.state_rows_not_empty');
+      if (evidenceBefore.ownerOnlyObservation !== 0) problems.push('existing.observation_rows_not_empty');
+    }
+    requireInput(problems.length === 0,
+      'Existing-installation preflight blocked ledger upgrade: ' + problems.slice(0, 8).join(', '));
+    await queryMulti(client, decisionBody);
+    const after = await readProvisioningSnapshot(client);
+    const afterContract = evaluateProvisioningContract(after);
+    requireInput(after.ledgerState === 'applied', 'The ledger migration did not apply.');
+    requireInput(afterContract.ok, 'Post-ledger role contract check failed: ' + afterContract.problems.slice(0, 8).join(', '));
+    requireInput(afterContract.loginState === 'enabled', 'Logins are not enabled after ledger migration.');
+    const evidenceAfter = await readEvidenceCounts(client, after);
+    requireInput(evidenceAfter.ownerOnlyState === evidenceBefore.ownerOnlyState &&
+      evidenceAfter.ownerOnlyObservation === evidenceBefore.ownerOnlyObservation &&
+      evidenceAfter.installations === evidenceBefore.installations,
+      'Ledger upgrade changed evidence counts.');
+    await client.query('COMMIT');
+    return { ok: true, action: 'apply-ledger', database: after.database,
+      decisionMigrationSha256: sha256Hex(decisionMigrationSql),
+      migrationOrder: ['owner_only_store(existing)', 'observation_decision(applied)'],
+      ledgerState: after.ledgerState, loginState: afterContract.loginState,
+      creatorAdminOnlyEdges: afterContract.creatorAdminOnlyEdges ?? 0,
+      evidenceBefore, evidenceAfter,
+      preflight: { stateRows: evidenceBefore.ownerOnlyState,
+        observationRows: evidenceBefore.ownerOnlyObservation,
+        installations: evidenceBefore.installations, disabledByDefault: true },
+      problems: [] };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -528,7 +636,7 @@ async function closeMaybe(client) { await client.end().catch(() => {}); }
 
 function usage() {
   return [
-    'Usage: node central/tools/provision-owner-only-store.mjs <check|apply|disable|enable|rollback>',
+    'Usage: node central/tools/provision-owner-only-store.mjs <check|apply|apply-ledger|disable|enable|rollback>',
     '  --admin-url-file FILE --expect-host HOST --expect-database NAME',
     '  [--migration-file FILE] [--expect-migration-sha256 HEX]',
     '  [--decision-migration-file FILE] [--expect-decision-migration-sha256 HEX]',
@@ -544,7 +652,7 @@ function usage() {
 
 async function main(argv = process.argv.slice(2)) {
   const command = argv[0];
-  if (!command || !['check', 'apply', 'disable', 'enable', 'rollback'].includes(command)) {
+  if (!command || !['check', 'apply', 'apply-ledger', 'disable', 'enable', 'rollback'].includes(command)) {
     console.error(usage()); return 2;
   }
   let parsed;
@@ -585,6 +693,26 @@ async function main(argv = process.argv.slice(2)) {
         const state = await inspectOwnerOnlyStore(client);
         console.log(JSON.stringify(state, null, 2));
         return state.ok ? 0 : 2;
+      }
+      if (command === 'apply-ledger') {
+        const decisionMigrationSql = await readFile(
+          a['decision-migration-file'] || DEFAULT_DECISION_MIGRATION_FILE, 'utf8');
+        const decisionSha = sha256Hex(decisionMigrationSql);
+        if (a['expect-decision-migration-sha256']) {
+          requireInput(decisionSha === a['expect-decision-migration-sha256'].toLowerCase(),
+            'The ledger migration file does not match the expected SHA-256.');
+        }
+        if (!a.apply) {
+          const preflight = await preflightLedgerUpgrade(client);
+          console.log(JSON.stringify({ action: 'apply-ledger', applyRequired: true,
+            decisionMigrationSha256: decisionSha, preflight }, null, 2));
+          return preflight.ok ? 0 : 2;
+        }
+        const result = await applyLedgerUpgrade(client, { decisionMigrationSql,
+          expectedDecisionMigrationSha256: a['expect-decision-migration-sha256'],
+          expectedDatabase: a['expect-database'] });
+        console.log(JSON.stringify(result, null, 2));
+        return 0;
       }
       if (command === 'apply') {
         requireInput(a['reader-url-file'] && a['operator-url-file'],

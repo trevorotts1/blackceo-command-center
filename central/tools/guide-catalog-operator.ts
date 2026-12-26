@@ -140,8 +140,11 @@ export function buildExpectedCatalog(input: CatalogInputPaths): ExpectedCatalog 
     'manifest.preReleaseSha256 is missing or invalid');
   let staged: any;
   try { staged = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(ghlRaw)); } catch { staged = null; }
-  need(staged && staged.pending === false && staged.inventoryMatched === 13,
-    'protected GHL inventory is not complete');
+  // GUARD4: a verified finalized publisher receipt has no `pending` field
+  // (the real protected.json omits it). Accept pending ABSENT or explicit false;
+  // anything else is a pending/malformed upload and is refused.
+  need(staged && (staged.pending === undefined || staged.pending === false) && staged.inventoryMatched === 13,
+    'protected GHL inventory is missing, pending, or incomplete');
   need(staged.mode === 'protected', 'protected GHL receipt must be mode protected');
   const key = mediaEnv('ATS_GHL_MEDIA_KEY');
   need(/^[a-f0-9]{64}$/.test(key) && digest(Buffer.from(key, 'hex')) === staged.keyId,

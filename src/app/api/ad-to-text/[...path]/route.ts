@@ -1,4 +1,4 @@
-import {workflowApproval,workflowOperator,workflowReviewHint} from '@/lib/ad-to-text/workflow-approval';
+import {workflowApproval,workflowOperator,workflowReviewHint,guard4PilotAuthority} from '@/lib/ad-to-text/workflow-approval';
 import {reportRoutes} from '@/lib/ad-to-text/receiver';
 import {artHash,leasedArt,variants} from '@/lib/ad-to-text/art';
 import {bindSkill6PageTask,recordHandoff,reminders} from '@/lib/ad-to-text/handoff';
@@ -143,6 +143,10 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   const raw=worker?signedBody:(await body(req,262144)).toString('utf8');
   const b=JSON.parse(raw) as Body;
   requireThat(b && typeof b==='object'&&!Array.isArray(b),'Please send your information again.');
+  let guard4Pilot: Awaited<ReturnType<typeof guard4PilotAuthority>>;
+  if(worker==='WRITER'&&action==='workflow-approval'){
+   try{guard4Pilot=await guard4PilotAuthority(p,JSON.parse(String(b.intent)));}catch{guard4Pilot=undefined;}
+  }
   if(worker==='HISTORY'&&action!=='history/sync'){
    requireThat(b.historical===true&&b.recordOnly===true&&(action!=='history/inbound'||b.replyPermitted===false),'History is read only.',403);
   }
@@ -163,7 +167,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
        throw new Issue('Adoption permits readback only.',403);
      if(action==='workflow-approval'){
        requireThat(worker==='WRITER'&&operator,'Use the signed installer.',403);
-       return workflowApproval(db,p,r,b,operator);
+       return workflowApproval(db,p,r,b,operator,guard4Pilot);
      }
      if(action==='render')return {approvedJob:job};
      if(action==='art')return leasedArt(db,job,field(b.variant));
