@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API, ApiError, campaignEndpoint, getSession, message, safeLink, uploadAsset, write, type Answers, type Draft, type Session } from './api';
+import { GUIDE_REFRESH_INTERVAL_MS, GUIDE_REFRESH_MAX_ATTEMPTS, guideRefreshPending, withLateGuideBase } from './guide-refresh';
 import { Campaign, TransferStatus, type Command } from './Campaign';
 import { Fields, Review, artHeight, artVariants, emptyApprovals, type Approval, type ArtVariant } from './Fields';
 import { Pair } from './Pair';
@@ -152,6 +153,34 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
   }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision]);
+
+  // Owner-only guide access can be granted after this draft tab mounted. The normal
+  // draft poll stays off; while this draft has no guide, re-read only the session
+  // (same draft + same revision), never the draft, and stop once enabled. Do not
+  // check a hidden tab, and stop after a bounded number of checks (about 10 min).
+  useEffect(() => {
+    if (!guideRefreshPending(session, draftMode)) return;
+    let alive = true;
+    let checking = false;
+    let checks = 0;
+    const refreshGuide = async () => {
+      if (!alive || checking || checks >= GUIDE_REFRESH_MAX_ATTEMPTS || document.visibilityState !== 'visible') return;
+      checking = true;
+      checks += 1;
+      try {
+        const next = await getSession(id);
+        if (alive) setSession(value => withLateGuideBase(value, next, id, draftRef.current.revision));
+      } catch { /* The ordinary session path remains authoritative. */ }
+      finally { checking = false; }
+    };
+    const onVisibility = () => { if (document.visibilityState === 'visible') void refreshGuide(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(() => {
+      if (checks >= GUIDE_REFRESH_MAX_ATTEMPTS) { window.clearInterval(timer); return; }
+      void refreshGuide();
+    }, GUIDE_REFRESH_INTERVAL_MS);
+    return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [draftMode, id, session.guideBase]);
 
   const save = useCallback((targetStep: number, options?: { force?: boolean; prune?: boolean }) => {
     const payloadAnswers = options?.prune ? activeAnswers(answerRef.current) : answerRef.current;
