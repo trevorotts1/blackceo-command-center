@@ -43,12 +43,22 @@ const EXPECTED_OPERATOR_GRANTS = [
   'owner_only_pilot_observation.SELECT', 'owner_only_pilot_observation.INSERT',
   'owner_only_pilot_observation.UPDATE',
 ];
+// Item 2's approved observation-decision ledger migration grants exactly these two extra
+// privileges to ats_owner_only_operator (never to the reader or to PUBLIC). They are
+// allowed ONLY while the complete approved ledger migration is present; every other
+// grant stays fail-closed.
+const EXPECTED_LEDGER_GRANTS = [
+  'owner_only_pilot_observation_decision.SELECT',
+  'owner_only_pilot_observation_decision.INSERT',
+];
 const ROLE_FIELDS = ['rolinherit', 'rolcanlogin', 'rolsuper', 'rolcreatedb', 'rolcreaterole',
   'rolreplication', 'rolbypassrls'];
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MIGRATION_FILE = join(HERE, '..', 'migration-owner-only-pilot-store.sql');
 export const DEFAULT_ROLLBACK_FILE = join(HERE, '..', 'rollback-owner-only-pilot-store.sql');
+export const DEFAULT_DECISION_MIGRATION_FILE = join(HERE, '..', 'migration-owner-only-pilot-observation-decision.sql');
+export const DEFAULT_DECISION_ROLLBACK_FILE = join(HERE, '..', 'rollback-owner-only-pilot-observation-decision.sql');
 
 export function transactionBody(sql) {
   const match = /^(?:[ \t]*(?:--[^\r\n]*)?\r?\n)*BEGIN;[ \t]*\r?\n([\s\S]+)\r?\nCOMMIT;\s*$/u.exec(sql);
@@ -79,7 +89,12 @@ export async function readProvisioningSnapshot(client) {
     to_regprocedure('public.owner_only_pilot_runtime_read(text,bigint,text)') IS NOT NULL AS runtime_read,
     to_regprocedure('public.owner_only_pilot_lock_installation(text)') IS NOT NULL AS lock_installation,
     (SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('owner_only_pilot_state_no_mutate',
-       'owner_only_pilot_state_no_truncate_trg')) AS state_triggers`);
+       'owner_only_pilot_state_no_truncate_trg')) AS state_triggers,
+    to_regclass('public.owner_only_pilot_observation_decision') IS NOT NULL AS decision_table,
+    to_regprocedure('public.owner_only_pilot_observation_decision_immutable()') IS NOT NULL AS decision_function,
+    (SELECT count(*)::int FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE t.tgname = 'owner_only_pilot_observation_decision_immutable_trg'
+        AND c.relname = 'owner_only_pilot_observation_decision') AS decision_triggers`);
   const { rows: roleRows } = await client.query(
     `SELECT rolname, rolinherit, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls,
        rolvaliduntil IS NULL AS no_validuntil
@@ -94,7 +109,8 @@ export async function readProvisioningSnapshot(client) {
        has_table_privilege(r.rolname, c.oid, p.priv) AS allowed
      FROM pg_roles r JOIN pg_class c ON c.relkind IN ('r', 'p', 'v', 'm')
      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
-     CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) AS p(priv)
+     CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'),
+       ('REFERENCES'), ('TRIGGER')) AS p(priv)
      WHERE r.rolname IN (${sqlList(LOGINS)}) ORDER BY 1, 2, 3`);
   const roleSet = new Set(roleRows.map(row => row.rolname));
   const privExpr = (role, expr, alias) => roleSet.has(role) ? `${expr} AS ${alias}` : `NULL::boolean AS ${alias}`;
@@ -136,6 +152,8 @@ export async function readProvisioningSnapshot(client) {
     runtimeRead: objects.runtime_read, lockInstallation: objects.lock_installation}).some(Boolean)
     ? 'absent' : (objects.state_table && objects.observation_table && objects.runtime_view &&
       objects.runtime_read && objects.lock_installation && objects.state_triggers === 2 ? 'applied' : 'partial');
+  const ledgerFlags = [objects.decision_table, objects.decision_function, objects.decision_triggers === 1];
+  const ledgerState = ledgerFlags.every(Boolean) ? 'applied' : (ledgerFlags.some(Boolean) ? 'partial' : 'absent');
   return {
     database: db.database, currentUser: db.current_user,
     admin: { superuser: Boolean(db.rolsuper), createrole: Boolean(db.rolcreaterole),
@@ -143,8 +161,11 @@ export async function readProvisioningSnapshot(client) {
     objects: { installationsTable: Boolean(objects.installations_table), stateTable: Boolean(objects.state_table),
       observationTable: Boolean(objects.observation_table), runtimeView: Boolean(objects.runtime_view),
       runtimeRead: Boolean(objects.runtime_read), lockInstallation: Boolean(objects.lock_installation),
-      stateTriggers: Number(objects.state_triggers) },
+      stateTriggers: Number(objects.state_triggers),
+      decisionLedgerTable: Boolean(objects.decision_table), decisionLedgerFunction: Boolean(objects.decision_function),
+      decisionLedgerTriggers: Number(objects.decision_triggers) },
     migrationState,
+    ledgerState,
     roles: Object.fromEntries(roleRows.map(row => [row.rolname, row])),
     memberships: membershipRows,
     grants,
@@ -163,8 +184,10 @@ export async function readProvisioningSnapshot(client) {
 export function evaluateProvisioningContract(snapshot) {
   const problems = [];
   if (snapshot.migrationState !== 'applied') {
-    return { ok: false, loginState: 'absent', problems: ['migration.' + snapshot.migrationState] };
+    return { ok: false, loginState: 'absent', ledgerState: snapshot.ledgerState ?? 'absent',
+      problems: ['migration.' + snapshot.migrationState] };
   }
+  if (snapshot.ledgerState === 'partial') problems.push('ledger.partial_migration');
   const roles = snapshot.roles;
   const loginCanLogin = LOGINS.map(role => roles[role]?.rolcanlogin === true);
   const loginState = loginCanLogin.every(Boolean) ? 'enabled' : (loginCanLogin.some(Boolean) ? 'mixed' : 'disabled');
@@ -211,9 +234,15 @@ export function evaluateProvisioningContract(snapshot) {
   const operatorGrants = snapshot.grants[ROLE_NAMES.operatorLogin];
   const actualGrants = new Set(operatorGrants);
   const expectedGrants = new Set(EXPECTED_OPERATOR_GRANTS);
+  // The approved decision ledger is optional. Its exact extra operator grants are
+  // accepted only when the complete ledger migration (table + immutable fn + trigger)
+  // is present; without it, ledger grants remain unexpected (fail closed).
+  if (snapshot.ledgerState === 'applied') {
+    for (const grant of EXPECTED_LEDGER_GRANTS) expectedGrants.add(grant);
+  }
   for (const grant of expectedGrants) if (!actualGrants.has(grant)) problems.push('grants.operator.missing:' + grant);
   for (const grant of actualGrants) if (!expectedGrants.has(grant)) problems.push('grants.operator.unexpected:' + grant);
-  return { ok: problems.length === 0, loginState, problems };
+  return { ok: problems.length === 0, loginState, ledgerState: snapshot.ledgerState ?? 'absent', problems };
 }
 
 export async function inspectOwnerOnlyStore(client) {
@@ -234,13 +263,37 @@ export function generatedLoginPasswords() {
   return { reader: randomBytes(36).toString('base64url'), operator: randomBytes(36).toString('base64url') };
 }
 
+async function readEvidenceCounts(client, snapshot) {
+  const { rows: [installations] } = await client.query('SELECT count(*)::int AS n FROM installations');
+  const counts = { installations: installations.n, ownerOnlyState: null, ownerOnlyObservation: null,
+    observationDecision: null };
+  if (snapshot.migrationState === 'applied') {
+    const { rows: [state] } = await client.query('SELECT count(*)::int AS n FROM owner_only_pilot_state');
+    const { rows: [observation] } = await client.query('SELECT count(*)::int AS n FROM owner_only_pilot_observation');
+    counts.ownerOnlyState = state.n;
+    counts.ownerOnlyObservation = observation.n;
+  }
+  if (snapshot.ledgerState === 'applied') {
+    const { rows: [decision] } = await client.query('SELECT count(*)::int AS n FROM owner_only_pilot_observation_decision');
+    counts.observationDecision = decision.n;
+  }
+  return counts;
+}
+
 export async function provisionOwnerOnlyStore(client, options) {
-  const { migrationSql, expectedMigrationSha256, expectedDatabase,
-    readerPassword, operatorPassword } = options;
-  requireInput(typeof migrationSql === 'string' && migrationSql.length > 0, 'The canonical migration file is required.');
+  const { migrationSql, expectedMigrationSha256, decisionMigrationSql, expectedDecisionMigrationSha256,
+    expectedDatabase, readerPassword, operatorPassword } = options;
+  requireInput(typeof migrationSql === 'string' && migrationSql.length > 0,
+    'The canonical owner-only store migration file is required.');
   if (expectedMigrationSha256) {
     requireInput(sha256Hex(migrationSql) === expectedMigrationSha256.toLowerCase(),
       'The migration file does not match the expected canonical SHA-256.');
+  }
+  requireInput(typeof decisionMigrationSql === 'string' && decisionMigrationSql.length > 0,
+    'The approved observation-decision ledger migration file is required.');
+  if (expectedDecisionMigrationSha256) {
+    requireInput(sha256Hex(decisionMigrationSql) === expectedDecisionMigrationSha256.toLowerCase(),
+      'The ledger migration file does not match the expected SHA-256.');
   }
   requireInput(typeof readerPassword === 'string' && readerPassword.length >= 32,
     'reader password is required before provision.');
@@ -248,6 +301,7 @@ export async function provisionOwnerOnlyStore(client, options) {
     'operator password is required before provision.');
   requireInput(readerPassword !== operatorPassword, 'Use two distinct login passwords.');
   const body = transactionBody(migrationSql);
+  const decisionBody = transactionBody(decisionMigrationSql);
   await client.query('BEGIN');
   try {
     await client.query("SET LOCAL statement_timeout = '30s'");
@@ -263,6 +317,10 @@ export async function provisionOwnerOnlyStore(client, options) {
       before.migrationState === 'applied'
         ? 'The owner-only store migration is already applied; use check, not apply.'
         : 'Partial owner-only store objects exist; inspect and repair before provisioning.');
+    requireInput(before.ledgerState === 'absent',
+      before.ledgerState === 'applied'
+        ? 'The observation-decision ledger migration is already applied; use check, not apply.'
+        : 'Partial observation-decision ledger objects exist; inspect and repair before provisioning.');
     for (const name of ALL_ROLES) {
       const attrs = before.roles[name];
       if (!attrs) continue;
@@ -270,16 +328,23 @@ export async function provisionOwnerOnlyStore(client, options) {
         requireInput(attrs[field] === false, 'Existing role has a privileged attribute: ' + name + '.' + field);
       }
     }
+    // Ordered installation: base owner-only store migration, then its ledger migration.
     await queryMulti(client, body);
+    await queryMulti(client, decisionBody);
     await setRolePassword(client, ROLE_NAMES.readerLogin, readerPassword);
     await setRolePassword(client, ROLE_NAMES.operatorLogin, operatorPassword);
+    // Also make apply a complete re-install after a safe-disable+rollback sequence.
+    await client.query(`ALTER ROLE ${ROLE_NAMES.readerLogin} LOGIN`);
+    await client.query(`ALTER ROLE ${ROLE_NAMES.operatorLogin} LOGIN`);
     const after = await readProvisioningSnapshot(client);
     const contract = evaluateProvisioningContract(after);
     requireInput(contract.ok, 'Role contract check failed: ' + contract.problems.slice(0, 8).join(', '));
     requireInput(contract.loginState === 'enabled', 'Provisioned logins are not enabled: ' + contract.loginState);
+    requireInput(after.ledgerState === 'applied', 'The observation-decision ledger migration is not applied after provisioning.');
     await client.query('COMMIT');
     return { ok: true, action: 'apply', database: after.database, loginState: contract.loginState,
-      migrationSha256: sha256Hex(migrationSql), before, after, problems: [] };
+      migrationSha256: sha256Hex(migrationSql), decisionMigrationSha256: sha256Hex(decisionMigrationSql),
+      ledgerState: after.ledgerState, before, after, problems: [] };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -299,10 +364,12 @@ export async function setOwnerOnlyStoreEnabled(client, enabled, options = {}) {
     requireInput(before.migrationState === 'applied', 'The owner-only store migration is not applied.');
     const beforeContract = evaluateProvisioningContract(before);
     requireInput(beforeContract.ok, 'Refusing to change login state: ' + beforeContract.problems.slice(0, 8).join(', '));
+    const evidenceBefore = await readEvidenceCounts(client, before);
     if (beforeContract.loginState === (enabled ? 'enabled' : 'disabled')) {
       await client.query('COMMIT');
       return { ok: true, action: enabled ? 'enable' : 'disable', changed: false,
-        loginState: beforeContract.loginState, database: before.database, reason };
+        loginState: beforeContract.loginState, database: before.database, reason,
+        evidenceBefore, evidenceAfter: evidenceBefore, evidencePreserved: true };
     }
     requireInput(beforeContract.loginState !== 'mixed', 'Login state is mixed; repair before changing it.');
     if (!enabled) {
@@ -317,9 +384,13 @@ export async function setOwnerOnlyStoreEnabled(client, enabled, options = {}) {
     const after = await readProvisioningSnapshot(client);
     const afterContract = evaluateProvisioningContract(after);
     requireInput(afterContract.ok, 'Login-state contract check failed: ' + afterContract.problems.slice(0, 8).join(', '));
+    const evidenceAfter = await readEvidenceCounts(client, after);
+    requireInput(JSON.stringify(evidenceBefore) === JSON.stringify(evidenceAfter),
+      'Login-state change altered evidence counts; refusing.');
     await client.query('COMMIT');
     return { ok: true, action: enabled ? 'enable' : 'disable', changed: true,
-      loginState: afterContract.loginState, database: after.database, reason };
+      loginState: afterContract.loginState, database: after.database, reason,
+      evidenceBefore, evidenceAfter, evidencePreserved: true };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -327,11 +398,17 @@ export async function setOwnerOnlyStoreEnabled(client, enabled, options = {}) {
 }
 
 export async function rollbackOwnerOnlyStore(client, options) {
-  const { rollbackSql, expectedRollbackSha256 } = options;
+  const { rollbackSql, expectedRollbackSha256, decisionRollbackSql, expectedDecisionRollbackSha256 } = options;
   requireInput(typeof rollbackSql === 'string' && rollbackSql.length > 0, 'The canonical rollback file is required.');
   if (expectedRollbackSha256) {
     requireInput(sha256Hex(rollbackSql) === expectedRollbackSha256.toLowerCase(),
       'The rollback file does not match the expected canonical SHA-256.');
+  }
+  if (expectedDecisionRollbackSha256) {
+    requireInput(typeof decisionRollbackSql === 'string' && decisionRollbackSql.length > 0,
+      'The ledger rollback file is required for its pinned SHA-256 check.');
+    requireInput(sha256Hex(decisionRollbackSql) === expectedDecisionRollbackSha256.toLowerCase(),
+      'The ledger rollback file does not match the expected SHA-256.');
   }
   const body = transactionBody(rollbackSql);
   await client.query('BEGIN');
@@ -342,19 +419,53 @@ export async function rollbackOwnerOnlyStore(client, options) {
     requireInput(locked, 'A Skill 87 provisioning operation already holds the target lock.');
     const before = await readProvisioningSnapshot(client);
     requireInput(before.migrationState === 'applied', 'The owner-only store migration is not applied.');
-    const { rows: [{ count: installationsBefore }] } = await client.query('SELECT count(*)::int AS count FROM installations');
+    const beforeContract = evaluateProvisioningContract(before);
+    requireInput(beforeContract.ok, 'Refusing rollback: ' + beforeContract.problems.slice(0, 8).join(', '));
+    const evidenceBefore = await readEvidenceCounts(client, before);
+
+    // Safe disable FIRST and preserve evidence: stop new logins/connections, confirm row
+    // counts are unchanged, and only then run the destructive reverse-order teardown.
+    await client.query(`ALTER ROLE ${ROLE_NAMES.readerLogin} NOLOGIN`);
+    await client.query(`ALTER ROLE ${ROLE_NAMES.operatorLogin} NOLOGIN`);
+    const databaseSql = before.database.replaceAll('"', '""');
+    await client.query(`REVOKE CONNECT ON DATABASE "${databaseSql}" FROM ${ROLE_NAMES.readerLogin}, ${ROLE_NAMES.operatorLogin}`);
+    const afterDisable = await readProvisioningSnapshot(client);
+    const afterDisableContract = evaluateProvisioningContract(afterDisable);
+    requireInput(afterDisableContract.ok && afterDisableContract.loginState === 'disabled',
+      'Refusing rollback: safe disable did not reach a valid disabled state.');
+    const evidenceAfterDisable = await readEvidenceCounts(client, afterDisable);
+    requireInput(JSON.stringify(evidenceBefore) === JSON.stringify(evidenceAfterDisable),
+      'Safe disable changed evidence counts; refusing rollback.');
+
+    // Reverse order: the decision ledger (FK -> state) must be rolled back before the base.
+    let ledgerRolledBack = false;
+    if (before.ledgerState === 'applied') {
+      requireInput(typeof decisionRollbackSql === 'string' && decisionRollbackSql.length > 0,
+        'The ledger migration is present; the approved ledger rollback file is required.');
+      const decisionBody = transactionBody(decisionRollbackSql);
+      await queryMulti(client, decisionBody);
+      ledgerRolledBack = true;
+    }
     await queryMulti(client, body);
+
     const after = await readProvisioningSnapshot(client);
     const { rows: [{ count: installationsAfter }] } = await client.query('SELECT count(*)::int AS count FROM installations');
     const problems = [];
     if (after.migrationState !== 'absent') problems.push('migration.rollback_incomplete');
+    if (after.ledgerState !== 'absent') problems.push('ledger.rollback_incomplete');
     if (after.objects.installationsTable !== true) problems.push('base.installations_missing');
-    if (installationsBefore !== installationsAfter) problems.push('base.installations_count_changed');
+    if (evidenceBefore.installations !== installationsAfter) problems.push('base.installations_count_changed');
     requireInput(problems.length === 0, 'Rollback check failed: ' + problems.join(', '));
     await client.query('COMMIT');
     return { ok: true, action: 'rollback', database: after.database,
-      rollbackSha256: sha256Hex(rollbackSql), installationsBefore, installationsAfter,
-      migrationStateAfter: after.migrationState, problems: [] };
+      rollbackSha256: sha256Hex(rollbackSql),
+      decisionRollbackSha256: ledgerRolledBack ? sha256Hex(decisionRollbackSql) : null,
+      ledgerMigrationWasApplied: before.ledgerState === 'applied',
+      rollbackOrder: ledgerRolledBack ? ['observation_decision', 'owner_only_store'] : ['owner_only_store'],
+      safeDisable: true, evidencePreservedBeforeRollback: true,
+      evidenceBefore, evidenceAfterDisable, installationsBefore: evidenceBefore.installations,
+      installationsAfter, migrationStateAfter: after.migrationState, ledgerStateAfter: after.ledgerState,
+      problems: [] };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -389,6 +500,30 @@ export function loginUrl(host, database, role, password) {
   return url.href;
 }
 
+// The operator Python requires an explicit verify-full URL plus an expected target
+// (host:port/dbname). The reader URL stays bare: the Vercel runtime adds its own TLS
+// config and rejects ssl query parameters.
+export function operatorLoginUrl(host, port, database, role, password, caFile) {
+  const url = new URL(loginUrl(host, database, role, password));
+  if (Number(port) && Number(port) !== 5432) url.port = String(port);
+  url.searchParams.set('sslmode', 'verify-full');
+  url.searchParams.set('sslrootcert', caFile);
+  return url.href;
+}
+
+export function operatorExpectedTarget(host, port, database) {
+  return `${host}:${Number(port) || 5432}/${database}`;
+}
+
+async function operatorCaFile(file) {
+  requireInput(typeof file === 'string' && isAbsolute(file),
+    '--operator-ca-file must be an absolute path to the approved Neon CA certificate.');
+  const data = await readFile(file);
+  requireInput(data.includes(Buffer.from('-----BEGIN CERTIFICATE-----')),
+    '--operator-ca-file must be a PEM certificate file.');
+  return { path: file, sha256: sha256Hex(data) };
+}
+
 async function closeMaybe(client) { await client.end().catch(() => {}); }
 
 function usage() {
@@ -396,8 +531,11 @@ function usage() {
     'Usage: node central/tools/provision-owner-only-store.mjs <check|apply|disable|enable|rollback>',
     '  --admin-url-file FILE --expect-host HOST --expect-database NAME',
     '  [--migration-file FILE] [--expect-migration-sha256 HEX]',
+    '  [--decision-migration-file FILE] [--expect-decision-migration-sha256 HEX]',
     '  [--rollback-file FILE] [--expect-rollback-sha256 HEX]',
+    '  [--decision-rollback-file FILE] [--expect-decision-rollback-sha256 HEX]',
     '  [--reader-url-file FILE] [--operator-url-file FILE] [--pooled-host HOST]',
+    '  [--operator-ca-file FILE] [--operator-ca-sha256 HEX] [--operator-expected-target HOST:PORT/DB]',
     '  [--reason TEXT] [--apply]',
     '',
     'check is read-only. apply/disable/enable/rollback need --apply; without it they print the plan.',
@@ -417,6 +555,10 @@ async function main(argv = process.argv.slice(2)) {
       'expect-migration-sha256': { type: 'string' }, 'rollback-file': { type: 'string' },
       'expect-rollback-sha256': { type: 'string' }, 'reader-url-file': { type: 'string' },
       'operator-url-file': { type: 'string' }, 'pooled-host': { type: 'string' },
+      'decision-migration-file': { type: 'string' }, 'expect-decision-migration-sha256': { type: 'string' },
+      'decision-rollback-file': { type: 'string' }, 'expect-decision-rollback-sha256': { type: 'string' },
+      'operator-ca-file': { type: 'string' }, 'operator-ca-sha256': { type: 'string' },
+      'operator-expected-target': { type: 'string' },
       reason: { type: 'string' }, apply: { type: 'boolean', default: false },
     } });
   } catch (error) {
@@ -453,16 +595,33 @@ async function main(argv = process.argv.slice(2)) {
           !(await lstat(a['operator-url-file']).then(() => true, () => false)),
           'Choose new credential file names; both must not already exist.');
         const migrationSql = await readFile(a['migration-file'] || DEFAULT_MIGRATION_FILE, 'utf8');
+        const decisionMigrationSql = await readFile(
+          a['decision-migration-file'] || DEFAULT_DECISION_MIGRATION_FILE, 'utf8');
+        requireInput(a['operator-ca-file'],
+          '--operator-ca-file is required: the operator Python needs a verify-full CA-pinned URL.');
+        const ca = await operatorCaFile(a['operator-ca-file']);
+        if (a['operator-ca-sha256']) {
+          requireInput(ca.sha256 === a['operator-ca-sha256'].toLowerCase(),
+            '--operator-ca-sha256 does not match --operator-ca-file.');
+        }
+        const operatorPort = Number(adminUrl.port) || 5432;
+        const expectedTarget = operatorExpectedTarget(a['expect-host'], operatorPort, a['expect-database']);
+        requireInput(a['operator-expected-target'] === expectedTarget,
+          '--operator-expected-target must equal ' + expectedTarget);
         if (!a.apply) {
           const state = await inspectOwnerOnlyStore(client);
-          console.log(JSON.stringify({ action: 'apply', wouldApply: state.migrationState === 'absent',
-            migrationSha256: sha256Hex(migrationSql), state, applyRequired: true }, null, 2));
+          console.log(JSON.stringify({ action: 'apply',
+            wouldApply: state.migrationState === 'absent' && state.ledgerState === 'absent',
+            migrationSha256: sha256Hex(migrationSql), decisionMigrationSha256: sha256Hex(decisionMigrationSql),
+            operatorExpectedTarget: expectedTarget, operatorCaSha256: ca.sha256, state, applyRequired: true }, null, 2));
           return 0;
         }
         const passwords = generatedLoginPasswords();
         const readerHost = a['pooled-host'] || a['expect-host'];
+        // Reader stays a bare pooled DSN: src/lib/core.ts adds TLS and rejects query options.
         const readerUrl = loginUrl(readerHost, a['expect-database'], ROLE_NAMES.readerLogin, passwords.reader);
-        const operatorUrl = loginUrl(a['expect-host'], a['expect-database'], ROLE_NAMES.operatorLogin, passwords.operator);
+        const operatorUrl = operatorLoginUrl(a['expect-host'], operatorPort, a['expect-database'],
+          ROLE_NAMES.operatorLogin, passwords.operator, ca.path);
         const pending = [{ path: a['reader-url-file'] + '.pending', url: readerUrl },
           { path: a['operator-url-file'] + '.pending', url: operatorUrl }];
         for (const item of pending) {
@@ -472,11 +631,15 @@ async function main(argv = process.argv.slice(2)) {
         }
         try {
           const result = await provisionOwnerOnlyStore(client, { migrationSql,
-            expectedMigrationSha256: a['expect-migration-sha256'], expectedDatabase: a['expect-database'],
+            expectedMigrationSha256: a['expect-migration-sha256'],
+            decisionMigrationSql, expectedDecisionMigrationSha256: a['expect-decision-migration-sha256'],
+            expectedDatabase: a['expect-database'],
             readerPassword: passwords.reader, operatorPassword: passwords.operator });
           await link(pending[0].path, a['reader-url-file']); await unlink(pending[0].path);
           await link(pending[1].path, a['operator-url-file']); await unlink(pending[1].path);
           console.log(JSON.stringify({ ...result, credentialFiles: [a['reader-url-file'], a['operator-url-file']],
+            operatorExpectedTarget: expectedTarget,
+            operatorTls: { sslmode: 'verify-full', sslrootcertSha256: ca.sha256, sslrootcertPath: ca.path },
             secretsPrinted: false }, null, 2));
           return 0;
         } catch (error) {
@@ -501,8 +664,11 @@ async function main(argv = process.argv.slice(2)) {
           return 0;
         }
         const rollbackSql = await readFile(a['rollback-file'] || DEFAULT_ROLLBACK_FILE, 'utf8');
+        const decisionRollbackSql = await readFile(
+          a['decision-rollback-file'] || DEFAULT_DECISION_ROLLBACK_FILE, 'utf8');
         const result = await rollbackOwnerOnlyStore(client, { rollbackSql,
-          expectedRollbackSha256: a['expect-rollback-sha256'] });
+          expectedRollbackSha256: a['expect-rollback-sha256'], decisionRollbackSql,
+          expectedDecisionRollbackSha256: a['expect-decision-rollback-sha256'] });
         console.log(JSON.stringify(result, null, 2));
         return 0;
       }

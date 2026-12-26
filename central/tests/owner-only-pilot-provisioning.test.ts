@@ -11,7 +11,17 @@ import * as P from '../tools/provision-owner-only-store.mjs'
 const C = fileURLToPath(new URL('..', import.meta.url))
 const MIG = readFileSync(C + '/migration-owner-only-pilot-store.sql', 'utf8')
 const ROLL = readFileSync(C + '/rollback-owner-only-pilot-store.sql', 'utf8')
+const DEC = readFileSync(C + '/migration-owner-only-pilot-observation-decision.sql', 'utf8')
+const DEC_ROLL = readFileSync(C + '/rollback-owner-only-pilot-observation-decision.sql', 'utf8')
 const PASS = ['r'.repeat(48), 'o'.repeat(48)]
+const BASE_GRANTS = [
+  'owner_only_pilot_state.SELECT', 'owner_only_pilot_state.INSERT',
+  'owner_only_pilot_observation.SELECT', 'owner_only_pilot_observation.INSERT',
+  'owner_only_pilot_observation.UPDATE',
+].sort()
+const LEDGER_GRANTS = ['owner_only_pilot_observation_decision.INSERT',
+  'owner_only_pilot_observation_decision.SELECT'].sort()
+const GRANTS_AFTER_LEDGER = [...BASE_GRANTS, ...LEDGER_GRANTS].sort()
 
 async function fixture() {
   const db = new PGlite()
@@ -32,16 +42,18 @@ async function fixture() {
 
 async function provision(client, extra = {}) {
   return P.provisionOwnerOnlyStore(client, { migrationSql: MIG,
-    expectedMigrationSha256: P.sha256Hex(MIG), expectedDatabase: 'postgres',
+    expectedMigrationSha256: P.sha256Hex(MIG), decisionMigrationSql: DEC,
+    expectedDecisionMigrationSha256: P.sha256Hex(DEC), expectedDatabase: 'postgres',
     readerPassword: PASS[0], operatorPassword: PASS[1], ...extra })
 }
 
-test('provisioning: absent -> canonical migration + least-privilege reader/operator roles', async (t) => {
+test('provisioning: absent -> ordered base+ledger migrations and least-privilege roles', async (t) => {
   if (!PGlite) { t.skip('PGlite unavailable'); return }
   const { db, client } = await fixture()
   try {
     const before = await P.inspectOwnerOnlyStore(client)
     assert.equal(before.migrationState, 'absent')
+    assert.equal(before.ledgerState, 'absent')
     assert.equal(before.ok, false)
     assert.deepEqual(before.problems, ['migration.absent'])
     assert.equal(Object.keys(before.roles).length, 0)
@@ -51,11 +63,16 @@ test('provisioning: absent -> canonical migration + least-privilege reader/opera
     assert.equal(result.ok, true)
     assert.equal(result.action, 'apply')
     assert.equal(result.loginState, 'enabled')
+    assert.equal(result.ledgerState, 'applied')
 
     const after = await P.inspectOwnerOnlyStore(client)
     assert.equal(after.ok, true, JSON.stringify(after.problems))
     assert.deepEqual(after.problems, [])
     assert.equal(after.loginState, 'enabled')
+    assert.equal(after.ledgerState, 'applied')
+    assert.equal(after.objects.decisionLedgerTable, true)
+    assert.equal(after.objects.decisionLedgerFunction, true)
+    assert.equal(after.objects.decisionLedgerTriggers, 1)
     assert.equal(Object.keys(after.roles).length, 4)
     for (const name of [P.ROLE_NAMES.readerLogin, P.ROLE_NAMES.operatorLogin]) {
       const a = after.roles[name]
@@ -66,10 +83,7 @@ test('provisioning: absent -> canonical migration + least-privilege reader/opera
     assert.equal(after.roles[P.ROLE_NAMES.readerGroup].rolcanlogin, false)
     assert.equal(after.roles[P.ROLE_NAMES.operatorGroup].rolcanlogin, false)
     assert.deepEqual(after.grants[P.ROLE_NAMES.readerLogin], [])
-    assert.deepEqual(after.grants[P.ROLE_NAMES.operatorLogin], [
-      'owner_only_pilot_observation.INSERT', 'owner_only_pilot_observation.SELECT',
-      'owner_only_pilot_observation.UPDATE', 'owner_only_pilot_state.INSERT',
-      'owner_only_pilot_state.SELECT'])
+    assert.deepEqual(after.grants[P.ROLE_NAMES.operatorLogin], GRANTS_AFTER_LEDGER)
     assert.equal(after.memberships.length, 2)
     assert.equal(after.privileges.functions.readerRead, true)
     assert.equal(after.privileges.functions.readerLock, false)
@@ -90,34 +104,60 @@ test('provisioning: absent -> canonical migration + least-privilege reader/opera
   } finally { await db.close() }
 })
 
-test('provisioning: checked role attributes reject a privileged role', async (t) => {
+test('provisioning: ledger absent accepts exactly the base grants, not ledger grants', async (t) => {
+  if (!PGlite) { t.skip('PGlite unavailable'); return }
+  const { db, client } = await fixture()
+  try {
+    await db.exec(MIG) // base migration only; the ledger migration was not applied
+    const s = await P.inspectOwnerOnlyStore(client)
+    assert.equal(s.migrationState, 'applied')
+    assert.equal(s.ledgerState, 'absent')
+    assert.equal(s.ok, true, JSON.stringify(s.problems))
+    assert.deepEqual(s.grants[P.ROLE_NAMES.operatorLogin], BASE_GRANTS)
+    assert.equal(s.objects.decisionLedgerTable, false)
+  } finally { await db.close() }
+})
+
+test('provisioning: checked role attributes reject a privileged role and unexpected ledger grants', async (t) => {
   if (!PGlite) { t.skip('PGlite unavailable'); return }
   const { db, client } = await fixture()
   try {
     await provision(client)
     await db.exec("ALTER ROLE ats_owner_only_login CREATEDB")
-    const bad = await P.inspectOwnerOnlyStore(client)
+    let bad = await P.inspectOwnerOnlyStore(client)
     assert.equal(bad.ok, false)
     assert.ok(bad.problems.includes('role.privileged:ats_owner_only_login:rolcreatedb'), JSON.stringify(bad.problems))
     await db.exec("ALTER ROLE ats_owner_only_login NOCREATEDB")
     assert.equal((await P.inspectOwnerOnlyStore(client)).ok, true)
+
+    // Fail closed on an unexpected extra privilege on the decision ledger (UPDATE is not granted).
+    await db.exec("GRANT UPDATE ON owner_only_pilot_observation_decision TO ats_owner_only_operator")
+    bad = await P.inspectOwnerOnlyStore(client)
+    assert.equal(bad.ok, false)
+    assert.ok(bad.problems.includes('grants.operator.unexpected:owner_only_pilot_observation_decision.UPDATE'), JSON.stringify(bad.problems))
+    await db.exec("REVOKE UPDATE ON owner_only_pilot_observation_decision FROM ats_owner_only_operator")
+    assert.equal((await P.inspectOwnerOnlyStore(client)).ok, true)
   } finally { await db.close() }
 })
 
-test('provisioning: disable revokes login+connect reversibly and enable restores', async (t) => {
+test('provisioning: post-ledger disable preserves evidence and enable restores', async (t) => {
   if (!PGlite) { t.skip('PGlite unavailable'); return }
   const { db, client } = await fixture()
   try {
     await provision(client)
     const off = await P.setOwnerOnlyStoreEnabled(client, false, {reason: 'synthetic test disable'})
     assert.equal(off.ok, true); assert.equal(off.changed, true); assert.equal(off.loginState, 'disabled')
+    assert.equal(off.evidencePreserved, true)
+    assert.deepEqual(off.evidenceBefore, off.evidenceAfter)
+    assert.equal(off.evidenceBefore.installations, 1)
+    assert.equal(off.evidenceBefore.observationDecision, 0)
     let s = await P.inspectOwnerOnlyStore(client)
     assert.equal(s.ok, true, JSON.stringify(s.problems)); assert.equal(s.loginState, 'disabled')
     assert.equal(s.roles[P.ROLE_NAMES.readerLogin].rolcanlogin, false)
     assert.equal(s.roles[P.ROLE_NAMES.operatorLogin].rolcanlogin, false)
     assert.equal(s.privileges.reader.connect, false)
     assert.equal(s.privileges.operator.connect, false)
-    assert.equal(s.grants[P.ROLE_NAMES.operatorLogin].length, 5)
+    assert.equal(s.grants[P.ROLE_NAMES.operatorLogin].length, 7)
 
     const again = await P.setOwnerOnlyStoreEnabled(client, false)
     assert.equal(again.changed, false)
@@ -130,36 +170,48 @@ test('provisioning: disable revokes login+connect reversibly and enable restores
   } finally { await db.close() }
 })
 
-test('provisioning: a mid-transaction failure rolls back every object and role', async (t) => {
+test('provisioning: a mid-transaction failure after the ledger migration rolls back everything', async (t) => {
   if (!PGlite) { t.skip('PGlite unavailable'); return }
   const { db, client } = await fixture()
   try {
-    const broken = MIG.replace(/COMMIT;\s*$/, 'SELECT 1/0;\nCOMMIT;\n')
-    await assert.rejects(() => P.provisionOwnerOnlyStore(client, { migrationSql: broken,
-      readerPassword: PASS[0], operatorPassword: PASS[1] }))
+    const brokenDec = DEC.replace(/COMMIT;\s*$/, 'SELECT 1/0;\nCOMMIT;\n')
+    await assert.rejects(() => provision(client, { decisionMigrationSql: brokenDec,
+      expectedDecisionMigrationSha256: P.sha256Hex(brokenDec) }),
+      /division by zero|cannot insert|numeric/i)
     const s = await P.inspectOwnerOnlyStore(client)
     assert.equal(s.migrationState, 'absent')
+    assert.equal(s.ledgerState, 'absent')
     assert.equal(Object.keys(s.roles).length, 0)
     assert.equal(s.objects.stateTable, false)
     assert.equal(s.objects.runtimeView, false)
+    assert.equal(s.objects.decisionLedgerTable, false)
     assert.equal(s.objects.stateTriggers, 0)
     assert.equal((await db.query('SELECT count(*)::int AS n FROM installations')).rows[0].n, 1)
   } finally { await db.close() }
 })
 
-test('provisioning: canonical rollback preserves installations and re-provision works', async (t) => {
+test('provisioning: safe disable first, ledger-first rollback, installations preserved, re-provision works', async (t) => {
   if (!PGlite) { t.skip('PGlite unavailable'); return }
   const { db, client } = await fixture()
   try {
     await provision(client)
     assert.equal((await db.query('SELECT count(*)::int AS n FROM installations')).rows[0].n, 1)
     const rb = await P.rollbackOwnerOnlyStore(client, { rollbackSql: ROLL,
-      expectedRollbackSha256: P.sha256Hex(ROLL) })
+      expectedRollbackSha256: P.sha256Hex(ROLL), decisionRollbackSql: DEC_ROLL,
+      expectedDecisionRollbackSha256: P.sha256Hex(DEC_ROLL) })
     assert.equal(rb.ok, true); assert.equal(rb.migrationStateAfter, 'absent')
+    assert.equal(rb.ledgerStateAfter, 'absent')
+    assert.equal(rb.safeDisable, true)
+    assert.equal(rb.evidencePreservedBeforeRollback, true)
+    assert.deepEqual(rb.rollbackOrder, ['observation_decision', 'owner_only_store'])
+    assert.equal(rb.ledgerMigrationWasApplied, true)
     assert.equal(rb.installationsBefore, 1); assert.equal(rb.installationsAfter, 1)
     let s = await P.inspectOwnerOnlyStore(client)
-    assert.equal(s.migrationState, 'absent')
+    assert.equal(s.migrationState, 'absent'); assert.equal(s.ledgerState, 'absent')
     assert.equal(s.objects.stateTable, false); assert.equal(s.objects.runtimeView, false)
+    assert.equal(s.objects.decisionLedgerTable, false)
+    assert.equal(s.roles[P.ROLE_NAMES.readerLogin].rolcanlogin, false)
+    assert.equal(s.roles[P.ROLE_NAMES.operatorLogin].rolcanlogin, false)
     assert.equal((await db.query('SELECT count(*)::int AS n FROM installations')).rows[0].n, 1)
 
     const again = await provision(client, { readerPassword: 'R'.repeat(48) + '2', operatorPassword: 'O'.repeat(48) + '2' })
@@ -167,6 +219,8 @@ test('provisioning: canonical rollback preserves installations and re-provision 
     s = await P.inspectOwnerOnlyStore(client)
     assert.equal(s.ok, true, JSON.stringify(s.problems))
     assert.equal(s.loginState, 'enabled')
+    assert.equal(s.ledgerState, 'applied')
+    assert.deepEqual(s.grants[P.ROLE_NAMES.operatorLogin], GRANTS_AFTER_LEDGER)
   } finally { await db.close() }
 })
 
@@ -175,6 +229,21 @@ test('provisioning: unknown expected database is refused before any change', asy
   const { db, client } = await fixture()
   try {
     await assert.rejects(() => provision(client, { expectedDatabase: 'not-this-db' }), /does not match the required target/i)
-    assert.equal((await P.inspectOwnerOnlyStore(client)).migrationState, 'absent')
+    const s = await P.inspectOwnerOnlyStore(client)
+    assert.equal(s.migrationState, 'absent'); assert.equal(s.ledgerState, 'absent')
   } finally { await db.close() }
+})
+
+test('provisioning: operator URL is verify-full CA-pinned and reader URL stays bare', () => {
+  const ca = '/Volumes/mac mini m4/approved CA.pem'
+  const url = new URL(P.operatorLoginUrl('ep-test.neon.tech', 5432, 'neondb',
+    P.ROLE_NAMES.operatorLogin, 'operator-password', ca))
+  assert.equal(url.searchParams.get('sslmode'), 'verify-full')
+  assert.equal(url.searchParams.get('sslrootcert'), ca)
+  assert.deepEqual([...url.searchParams.keys()].sort(), ['sslmode', 'sslrootcert'])
+  assert.equal(url.username, P.ROLE_NAMES.operatorLogin)
+  assert.equal(url.pathname, '/neondb')
+  assert.equal(P.operatorExpectedTarget('ep-test.neon.tech', 5432, 'neondb'), 'ep-test.neon.tech:5432/neondb')
+  const reader = new URL(P.loginUrl('ep-test-pooler.neon.tech', 'neondb', P.ROLE_NAMES.readerLogin, 'reader-password'))
+  assert.equal(reader.search, '')
 })
