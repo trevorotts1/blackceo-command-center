@@ -7,7 +7,8 @@
     "start": "next start",
     "dev": "next dev",
     "register": "tsx tools/register.ts",
-    "publish-media": "tsx tools/publish-media.ts"
+    "publish-media": "tsx tools/publish-media.ts",
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "next": "16.4.5",
