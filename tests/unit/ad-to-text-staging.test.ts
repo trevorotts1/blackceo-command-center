@@ -2,12 +2,14 @@ import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import path from 'node:path';
 import { setup, create, campaign, run, digest, Issue, type Profile } from '../../src/lib/ad-to-text/store';
 import { submit, stageSubmission, abandonStaging, jobAuthorized, lease } from '../../src/lib/ad-to-text/jobs';
 import { verifyStagingAuthorization, requireStagingOwner, stagingAuthFields } from '../../src/lib/ad-to-text/staging';
 import { signTenantGrant, TENANT_SESSION_COOKIE } from '../../src/lib/auth/tenant-context';
 import { signCsrfToken, CSRF_COOKIE_NAME } from '../../src/lib/csrf-protection';
 import { ownerSubjectForChatId } from '../../src/lib/auth/owner-login';
+import { buildOwnerMapping, writeOwnerMapping } from '../../src/lib/auth/owner-mapping';
 
 const CAMPAIGN='ec6c5849-a320-4f8e-b23d-5a5e6b7c1575';
 const HOST='stage.test.example';
@@ -68,11 +70,20 @@ test('tampered staged authorization fails closed and never creates a run; abando
 });
 test('strict owner-session auth: valid session accepted; session-less, bearer, wrong csrf/origin rejected',async()=>{
  const now=Date.now(); const {db}=fresh(now);
- process.env.CC_PUBLIC_URL='https://'+HOST; process.env.MC_INSTALLATION_ID=p.installationId; process.env.MC_COMPANY_ID=p.companyId; process.env.MC_TENANT_REGISTRY_JSON=JSON.stringify({[HOST]:{tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,kind:'self'}}); process.env.MC_INTERVIEW_COOKIE_SECRET='b'.repeat(64); process.env.MC_CSRF_COOKIE_SECRET='c'.repeat(64);
- const token=await signTenantGrant({purpose:'session',tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,host:HOST,subject:OWNER_SUBJECT,exp:Math.floor(now/1000)+3600,nonce:'n1'});
+ process.env.CC_PUBLIC_URL='https://'+HOST; process.env.MC_INSTALLATION_ID=p.installationId; process.env.MC_COMPANY_ID=p.companyId; process.env.MC_TENANT_REGISTRY_JSON=JSON.stringify({[HOST]:{tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,kind:'self',allowedEmails:[p.ownerSubject]}}); process.env.MC_INTERVIEW_COOKIE_SECRET='b'.repeat(64); process.env.MC_CSRF_COOKIE_SECRET='c'.repeat(64);
+ process.env.OPENCLAW_OWNER_CHAT_ID=OWNER_CHAT; process.env.CC_OWNER_MAPPING_FILE=path.join(process.env.CC_TEST_FIXTURE_ROOT!,'staging-owner-mapping.json'); writeOwnerMapping(buildOwnerMapping({host:HOST,ownerEmail:p.ownerSubject,at:'2026-12-26T00:00:00.000Z'}));
+ const token=await signTenantGrant({purpose:'session',sessionKind:'owner',tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,host:HOST,subject:OWNER_SUBJECT,exp:Math.floor(now/1000)+3600,nonce:'n1'});
  const csrf=(await signCsrfToken()).value;
  const req:any={headers:new Headers({host:HOST,origin:'https://'+HOST,'sec-fetch-site':'same-origin',cookie:`${TENANT_SESSION_COOKIE}=${token}; ${CSRF_COOKIE_NAME}=${csrf}`}),cookies:{get:(n:string)=>n===CSRF_COOKIE_NAME?{value:csrf}:undefined}};
  assert.equal((await requireStagingOwner(req,p)).subject,OWNER_SUBJECT);
+ await assert.rejects(()=>requireStagingOwner(req,{...p,ownerChatId:''}),(e:any)=>e.status===403&&e.message==='owner_session_missing');
+ const noPin:any={...p}; delete noPin.ownerChatId;
+ await assert.rejects(()=>requireStagingOwner(req,noPin),(e:any)=>e.status===403&&e.message==='owner_session_missing');
+ const mkReq=(t:string)=>({...req,headers:new Headers({host:HOST,origin:'https://'+HOST,'sec-fetch-site':'same-origin',cookie:`${TENANT_SESSION_COOKIE}=${t}; ${CSRF_COOKIE_NAME}=${csrf}`})});
+ const interviewToken=await signTenantGrant({purpose:'session',sessionKind:'interview',tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,host:HOST,subject:OWNER_SUBJECT,exp:Math.floor(now/1000)+3600,nonce:'n2'});
+ await assert.rejects(()=>requireStagingOwner(mkReq(interviewToken),p),(e:any)=>e.status===403&&e.message==='owner_session_missing');
+ const legacyToken=await signTenantGrant({purpose:'session',tenantId:p.tenantId,companyId:p.companyId,installationId:p.installationId,host:HOST,subject:OWNER_SUBJECT,exp:Math.floor(now/1000)+3600,nonce:'n3'});
+ await assert.rejects(()=>requireStagingOwner(mkReq(legacyToken),p),(e:any)=>e.status===403&&e.message==='owner_session_missing');
  const noSession:any={...req,headers:new Headers({host:HOST,origin:'https://'+HOST,'sec-fetch-site':'same-origin'})};
  await assert.rejects(()=>requireStagingOwner(noSession,p),(e:any)=>e.status===403&&e.message==='owner_session_missing');
  const bearer:any={...req,headers:new Headers({...Object.fromEntries(req.headers as any),authorization:'Bearer x'})};
