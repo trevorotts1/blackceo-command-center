@@ -143,3 +143,59 @@ and re-applies both migrations in order.
 
 Synthetic PGlite evidence for the correction: see the correction lane evidence JSON/logs
 (fixture-only; no Neon, no live claims).
+
+
+## FLEET6 follow-up: existing disabled-by-default installation + PostgreSQL 18 creator ADMIN-only edges
+
+### PostgreSQL 16+/18 creator ADMIN-only membership (inspect only; no privilege granted)
+
+When a role with CREATEROLE (or a superuser) creates a role, PostgreSQL 16+ automatically
+records an ADMIN-only membership from the creator to the new role:
+`admin_option=true, inherit_option=false, set_option=false`. On the pilot server this
+produced four such edges (one per migration-created role). `readProvisioningSnapshot`
+now reads `admin_option`, `member_createrole` and `member_superuser`, and
+`evaluateProvisioningContract` accepts ONLY that exact shape for the four owner-only role
+names when the member is a CREATEROLE role or superuser. It records
+`creatorAdminOnlyEdges: N` in the contract/inspection result.
+
+This is not a privilege: ADMIN does not imply INHERIT or SET, and cannot be SET ROLE'd.
+The contract still fails closed on any ADMIN option on the two effective login→group
+memberships, any admin-only edge granted to a non-CREATEROLE/non-superuser role, any
+admin edge with inherit/set true, and every unexpected membership edge. No grant is
+created or changed by this inspection.
+
+### Existing preflight for a disabled-by-default installation
+
+After base-only provisioning (base migration applied, ledger absent, logins enabled, zero
+`owner_only_pilot_state`/`owner_only_pilot_observation` rows) the store is disabled by
+default; a full `apply` must not be re-run. There is a read-only preflight and an ordered
+ledger-only upgrade:
+
+```sh
+# Read-only preflight; exit 0 = ready (existing base-only, disabled state).
+node central/tools/provision-owner-only-store.mjs apply-ledger \
+  --admin-url-file "$PRIVATE_ADMIN_URL_FILE" \
+  --expect-host "$EXPECTED_DIRECT_HOST" --expect-database "$EXPECTED_DATABASE" \
+  --decision-migration-file "$APPROVED_DECISION_MIGRATION_FILE" \
+  --expect-decision-migration-sha256 "$APPROVED_DECISION_MIGRATION_SHA256"
+
+# Same command plus --apply performs only the ledger migration, after preflight.
+```
+
+`preflightLedgerUpgrade(client)` (read-only) requires: base migration applied,
+ledgerState absent (not partial/already applied), contract ok, loginState enabled, and
+exactly zero state/observation rows. It returns `ready`, counts, `creatorAdminOnlyEdges`
+and `nextAction: "apply-ledger"`; it blocks a fresh/absent installation or an active
+installation. `applyLedgerUpgrade(client, ...)` re-runs that preflight in the transaction,
+applies ONLY `migration-owner-only-pilot-observation-decision.sql`, then verifies
+ledgerState applied, the full ledger-aware grant contract (7 operator grants), loginState
+enabled, and unchanged evidence counts. It writes no passwords/URLs, does not touch
+reader or operator credentials, and changes no grant or PUBLIC privilege beyond what the
+approved ledger migration itself defines (REVOKE ALL from PUBLIC on the new table;
+GRANT SELECT,INSERT to ats_owner_only_operator only).
+
+Existing changed files in the normal apply path are unchanged in behavior; FLEET6 adds
+`apply-ledger` and the PG18 creator-admin inspection to the same module. Operator-side
+preflight must also exclude template/maintenance databases from unrelated workspace
+comparison (datistemplate / postgres); that check lives in the operator handoff rather
+than this generic tool.

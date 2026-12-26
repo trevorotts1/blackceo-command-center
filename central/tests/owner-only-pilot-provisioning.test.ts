@@ -247,3 +247,69 @@ test('provisioning: operator URL is verify-full CA-pinned and reader URL stays b
   const reader = new URL(P.loginUrl('ep-test-pooler.neon.tech', 'neondb', P.ROLE_NAMES.readerLogin, 'reader-password'))
   assert.equal(reader.search, '')
 })
+
+test('provisioning: PG16+/18 creator ADMIN-only memberships are inspected and accepted without SET/inherit', async (t) => {
+  if (!PGlite) { t.skip('PGlite unavailable'); return }
+  const { db, client } = await fixture()
+  try {
+    await provision(client)
+    await db.exec('CREATE ROLE neondb_owner CREATEROLE')
+    for (const role of Object.values(P.ROLE_NAMES)) {
+      await db.exec(`GRANT ${role} TO neondb_owner WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`)
+    }
+    let s = await P.inspectOwnerOnlyStore(client)
+    assert.equal(s.ok, true, JSON.stringify(s.problems))
+    assert.equal(s.creatorAdminOnlyEdges, 4)
+    assert.equal(s.loginState, 'enabled')
+
+    // A non-CREATEROLE member with an admin option is NOT the PostgreSQL creator
+    // edge; it must still fail closed as an unexpected membership.
+    await db.exec('CREATE ROLE weak_creator')
+    await db.exec('GRANT ats_owner_only_reader TO weak_creator WITH ADMIN OPTION, INHERIT FALSE, SET FALSE')
+    s = await P.inspectOwnerOnlyStore(client)
+    assert.equal(s.ok, false)
+    assert.ok(s.problems.includes('membership.unexpected:weak_creator>ats_owner_only_reader'), JSON.stringify(s.problems))
+  } finally { await db.close() }
+})
+
+test('provisioning: existing base-only disabled installation preflight -> apply-ledger -> contract', async (t) => {
+  if (!PGlite) { t.skip('PGlite unavailable'); return }
+  const { db, client } = await fixture()
+  try {
+    await db.exec(MIG) // base migration only = disabled-by-default (no state/observation rows)
+    await db.exec('CREATE ROLE neondb_owner CREATEROLE')
+    for (const role of Object.values(P.ROLE_NAMES)) {
+      await db.exec(`GRANT ${role} TO neondb_owner WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`)
+    }
+    const pre = await P.preflightLedgerUpgrade(client)
+    assert.equal(pre.ok, true, JSON.stringify(pre.problems))
+    assert.equal(pre.ready, true); assert.equal(pre.ledgerState, 'absent')
+    assert.equal(pre.stateRows, 0); assert.equal(pre.observationRows, 0)
+    assert.equal(pre.installations, 1); assert.equal(pre.nextAction, 'apply-ledger')
+    assert.equal(pre.creatorAdminOnlyEdges, 4)
+
+    const result = await P.applyLedgerUpgrade(client, { decisionMigrationSql: DEC,
+      expectedDecisionMigrationSha256: P.sha256Hex(DEC), expectedDatabase: 'postgres' })
+    assert.equal(result.ok, true); assert.equal(result.action, 'apply-ledger')
+    assert.deepEqual(result.migrationOrder, ['owner_only_store(existing)', 'observation_decision(applied)'])
+    assert.equal(result.ledgerState, 'applied'); assert.equal(result.loginState, 'enabled')
+    assert.equal(result.creatorAdminOnlyEdges, 4)
+    let s = await P.inspectOwnerOnlyStore(client)
+    assert.equal(s.ok, true, JSON.stringify(s.problems)); assert.equal(s.ledgerState, 'applied')
+    assert.deepEqual(s.grants[P.ROLE_NAMES.operatorLogin], GRANTS_AFTER_LEDGER)
+    assert.equal(s.privileges.reader.temporary, false)
+    const pre2 = await P.preflightLedgerUpgrade(client)
+    assert.equal(pre2.ok, false); assert.ok(pre2.problems.includes('ledger.already_applied'))
+  } finally { await db.close() }
+})
+
+test('provisioning: ledger-upgrade preflight rejects a fresh/absent installation', async (t) => {
+  if (!PGlite) { t.skip('PGlite unavailable'); return }
+  const { db, client } = await fixture()
+  try {
+    const pre = await P.preflightLedgerUpgrade(client)
+    assert.equal(pre.ok, false)
+    assert.ok(pre.problems.includes('migration.absent'))
+    assert.equal(pre.nextAction, null)
+  } finally { await db.close() }
+})
