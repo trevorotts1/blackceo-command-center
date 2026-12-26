@@ -2,7 +2,7 @@ import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, sign as cryptoSign} from 'node:crypto';
-import {writeFileSync, rmSync} from 'node:fs';
+import {writeFileSync, rmSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -12,8 +12,9 @@ import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {register} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
-import {acceptSignedInbound, mergeInboundAuthority, resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound';
+import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, signedInboundServerTimePayload, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
 import {validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
+import {actions} from '../../src/lib/ad-to-text/service-actions';
 
 // Same in-memory profile/campaign fixture shape as tests/unit/ad-to-text-control.test.ts.
 const p: Profile = {enabled:true, permissionRevision:'first', pilotOnly:false, tenantId:'sample-tenant',
@@ -196,4 +197,31 @@ test('shared receiving number: signed body Priority Code prefix disambiguates ex
   const chosen = resolveSignedInboundRoute(db, p, {to:p.lines[0], locationId:p.locationId, body:'hello ' + code}, null, Date.now());
   assert.equal(chosen?.campaignId, c.id);
   assert.equal(resolveSignedInboundRoute(db, p, {to:p.lines[0], locationId:p.locationId, body:'hello there'}, null, Date.now()), null);
+});
+
+test('events/inbound classifier: exact marked envelope only, legacy stays legacy, malformed envelope fails closed', () => {
+  const signedInbound = {rawBody:'{}', signature:'sig', kid:'kid', message:{}, conversation:{}, permission:{}, ownership:{}};
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound,
+    serviceScope:{}, requestNonce:'0123456789abcdef0123456789abcdef'}), 'signed');
+  assert.equal(classifySignedInboundBody({campaignId:'c', messageId:'m', body:'hi'}), 'legacy');
+  assert.equal(classifySignedInboundBody({schema:'other', signedInbound}), 'invalid');
+  assert.equal(classifySignedInboundBody({signedInbound}), 'invalid');
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound, campaignId:'c'}), 'invalid');
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound:{...signedInbound, route:'x'}}), 'invalid');
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound:null}), 'invalid');
+});
+
+test('edge6 keeps exactly 7 service roles and 21 destinations; no signed-inbound action or path', () => {
+  assert.equal(Object.entries(actions).filter(([, list]) => list.length > 0).length, 7);
+  assert.equal(Object.values(actions).reduce((n, list) => n + list.length, 0), 21);
+  assert.equal(Object.values(actions).some(list => list.includes('signed-inbound')), false);
+  assert.equal(existsSync('src/app/api/ad-to-text/signed-inbound'), false);
+});
+
+test('production envelope ignores caller nowMs (server time authoritative); acceptSignedInbound unit injection remains', () => {
+  const signedInbound = {rawBody:'{}', signature:'sig', kid:'kid', message:{}, conversation:{}, permission:{}, ownership:{}, nowMs:123};
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound}), 'signed');
+  const payload = signedInboundServerTimePayload(signedInbound);
+  assert.equal(Object.hasOwn(payload, 'nowMs'), false);
+  assert.equal(payload.rawBody, '{}');
 });

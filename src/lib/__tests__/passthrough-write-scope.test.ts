@@ -588,20 +588,16 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // passthrough (src/middleware.ts:954-975) and the handler's own tenant
   // recheck, so it must NOT join BEARER_REQUIRED_WRITE_ROUTES and bearer
   // totals stand (55 patterns / 59 templates / 58 bearer-ONLY).
-  // re-derived 2026-12-26 for SWARM-1415 signed inbound: POST
-  // /api/ad-to-text/signed-inbound adds one service-HMAC, non-webhook, non-bearer
-  // mutating route: 183 mutating, 7 webhook-protected, 176 non-webhook. It joins
-  // the documented residual below (serviceRole EVENT + middleware service gate).
-  it('API routes exporting a mutating method: 183 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(183);
+  it('API routes exporting a mutating method: 182 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(182);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 176 (183 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(176);
+  it('non-webhook write routes: 175 (182 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(175);
   });
 
   it('interface call templates found by multi-line scanner', () => {
@@ -768,10 +764,6 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
     // BEARER_REQUIRED_WRITE_ROUTES (that would 401 its legitimate owner browser); stays
     // explicitly non-gate and performs no send/build.
     '/api/ad-to-text/stage',
-    // SWARM-1415 item 7 wiring: service POST authenticated by the EVENT HMAC
-    // role and the middleware serviceRole(); no browser/interface caller, and
-    // not a bearer route (bearer would bypass the HMAC envelope).
-    '/api/ad-to-text/signed-inbound',
   ];
 
   it('every reachable mutating route is either in BEARER_REQUIRED_WRITE_ROUTES, called by the interface, or a documented unwired console route (exact residual enforced)', () => {

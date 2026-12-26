@@ -2,7 +2,7 @@
 export const actions={
  PORTAL:['portal'],
  WRITER:['render','art','page-task','workflow-approval','notices','fence','deployment','claim','progress'],
- EVENT:['receiver-status','events/inbound','events/outcomes','signed-inbound'],
+ EVENT:['receiver-status','events/inbound','events/outcomes'],
  HISTORY:['history/inbound','history/outcomes','history/sync'],
  VISIT:['visits'], REVIEW:['certify','reconcile'], DISPATCH:['launch','opened'],
  LAUNCH:[]

@@ -1,9 +1,11 @@
 /**
  * Real signed-inbound runtime seam (SWARM-1415 items 6/7 + finish-1431 wiring).
  *
- * The only entry is a service-authenticated POST (EVENT role, HMAC over exact
- * bytes) to /api/ad-to-text/signed-inbound. The request carries the original
- * GHL raw callback bytes/signature/kid plus independent exact observations.
+ * The only entry is the already-authorized EVENT POST
+ * /api/ad-to-text/events/inbound carrying the strict marked envelope
+ * (schema 'ats.ghl.signed-inbound-envelope.v1'), authenticated with the
+ * events/inbound HMAC action. The envelope carries the original GHL raw
+ * callback bytes/signature/kid plus independent exact observations.
  * This module verifies the provider signature, derives the route from the
  * current signed route report, joins exact message/conversation reads through
  * item 7, applies the item 6 SMS-subtype gate to the exact message record, and
@@ -33,6 +35,45 @@ const E164 = /^\+[1-9]\d{7,14}$/;
 const OWNERS = new Set(['none', 'human', 'native_ghl', 'openclaw', 'other-bot', 'suppressed']);
 const STOP = /^\s*(stopall|stop|unsubscribe|cancel|end|quit)\b/i;
 const FRESH_MS = 120_000;
+
+/** Explicit marker for a signed-inbound envelope carried by events/inbound. */
+export const SIGNED_INBOUND_ENVELOPE_SCHEMA='ats.ghl.signed-inbound-envelope.v1';
+const SIGNED_INBOUND_ENVELOPE_KEYS=new Set(['schema','signedInbound','serviceScope','requestNonce']);
+const SIGNED_INBOUND_PAYLOAD_KEYS=new Set(['rawBody','signature','kid','message','conversation','delivery','permission','ownership','nowMs']);
+
+export type SignedInboundBodyKind='legacy'|'signed'|'invalid';
+
+/**
+ * Strictly classify a service-authenticated events/inbound body. The schema is
+ * the only domain separator from legacy events: an absent schema is exactly
+ * the old incoming() path; the exact schema routes to acceptSignedInbound and
+ * never falls back; any other schema or malformed marked envelope is invalid.
+ */
+export function classifySignedInboundBody(value:unknown):SignedInboundBodyKind{
+ if(!value||typeof value!=='object'||Array.isArray(value))return 'legacy';
+ const record=value as Record<string,unknown>;
+ if(!Object.hasOwn(record,'schema')){
+  // An envelope-shaped body missing its marker is not legacy: fail closed.
+  if(Object.hasOwn(record,'signedInbound'))return 'invalid';
+  return 'legacy';
+ }
+ if(record.schema!==SIGNED_INBOUND_ENVELOPE_SCHEMA)return 'invalid';
+ for(const key of Object.keys(record))if(!SIGNED_INBOUND_ENVELOPE_KEYS.has(key))return 'invalid';
+ const payload=record.signedInbound;
+ if(!payload||typeof payload!=='object'||Array.isArray(payload))return 'invalid';
+ for(const key of Object.keys(payload as Record<string,unknown>))if(!SIGNED_INBOUND_PAYLOAD_KEYS.has(key))return 'invalid';
+ return 'signed';
+}
+
+/**
+ * Production route wrapper: strip any caller-supplied nowMs before
+ * acceptSignedInbound so freshness always compares against server Date.now().
+ * Unit tests can still call acceptSignedInbound directly with an injected nowMs.
+ */
+export function signedInboundServerTimePayload(payload:Record<string,unknown>):SignedInboundPayload{
+ const {nowMs:_callerNowMs,...rest}=payload;
+ return rest as unknown as SignedInboundPayload;
+}
 
 /** Independent permission readback for the exact conversation/line. */
 export type InboundPermissionRead = {
