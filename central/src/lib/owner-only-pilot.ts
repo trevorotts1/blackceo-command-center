@@ -289,7 +289,7 @@ export function validateOwnerOnlyAssetBinding(binding: unknown): asserts binding
       throw new Error('owner-only asset binding block hashes differ for ' + name)
     }
   }
-  if (ownerOnlyAssetSetDigest(binding) !== binding.assetSetSha256) {
+  if (ownerOnlyAssetSetDigest({clips: binding.clips, blocks: binding.blocks, blockBytes: binding.blockBytes}) !== binding.assetSetSha256) {
     throw new Error('owner-only assetSetSha256 does not match the pinned clips/blocks')
   }
 }

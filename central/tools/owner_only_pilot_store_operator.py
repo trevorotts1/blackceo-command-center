@@ -11,8 +11,9 @@ Integration-1347 fixes:
   * every operation locks the live installation + observation row in one transaction
     and verifies active registration, epoch, release, state digest, fresh
     observation and unexpired authorization;
-  * refresh updates exactly one currently matching, still-fresh row using the
-    observation read under lock; stale/expired/revoked rows cannot be restamped;
+  * legacy blind refresh is retired; refresh_from_decision consumes a single-use signed
+    authoritative observation decision (owner_only_pilot_observation_decision.py);
+    stale/expired/revoked rows cannot be restamped and revocation cannot be cleared;
   * revoke remains an explicit operator action on the current row.
 """
 from __future__ import annotations
@@ -25,6 +26,8 @@ import os
 import time
 from datetime import datetime
 from urllib.parse import parse_qsl, urlsplit
+
+import owner_only_pilot_observation_decision as observation_decision
 
 ENV_ENABLE = "OWNER_ONLY_PILOT_OPERATOR_ENABLED"
 ENV_DB = "OWNER_ONLY_PILOT_OPERATOR_DATABASE_URL"
@@ -196,12 +199,6 @@ UPSERT_OBS_SQL = (
     " fresh_until=EXCLUDED.fresh_until, revoked_at=NULL, reason=NULL "
     "RETURNING installation_id"
 )
-REFRESH_SQL = (
-    "UPDATE owner_only_pilot_observation SET observed_at=to_timestamp(%s), fresh_until=to_timestamp(%s) "
-    "WHERE installation_id=%s AND installation_epoch=%s AND active_release_digest=%s "
-    " AND state_sha256=%s AND revoked=false AND fresh_until > to_timestamp(%s) "
-    " RETURNING installation_id"
-)
 REVOKE_SQL = (
     "UPDATE owner_only_pilot_observation SET revoked=true, revoked_at=to_timestamp(%s), "
     " reason=%s, observed_at=to_timestamp(%s), fresh_until=to_timestamp(%s) "
@@ -231,13 +228,17 @@ ROLE_PREFLIGHT_SQL = (
     "has_table_privilege(current_user,'installations','UPDATE'), "
     "has_table_privilege(current_user,'installations','DELETE'), "
     "has_function_privilege(current_user,'owner_only_pilot_lock_installation(text)','EXECUTE'), "
-    "has_function_privilege(current_user,'owner_only_pilot_runtime_read(text,bigint,text)','EXECUTE') "
+    "has_function_privilege(current_user,'owner_only_pilot_runtime_read(text,bigint,text)','EXECUTE'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation_decision','SELECT'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation_decision','INSERT'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation_decision','DELETE') "
     "FROM pg_roles r WHERE r.rolname=current_user"
 )
 PREFLIGHT_NAMES = ["role", "rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls",
                    "groups", "usage_public", "create_public", "state_select", "state_insert",
                    "state_update", "state_delete", "obs_select", "obs_insert", "obs_update", "obs_delete",
-                   "inst_update", "inst_delete", "lock_exec", "read_exec"]
+                   "inst_update", "inst_delete", "lock_exec", "read_exec",
+                   "ledger_select", "ledger_insert", "ledger_delete"]
 
 
 
@@ -296,10 +297,10 @@ def _assert_operator_role(cur):
     _need(set(rec["groups"] or []) == {"ats_owner_only_operator"},
           "operator role preflight: unexpected role memberships")
     for k in ("usage_public", "state_select", "state_insert", "obs_select", "obs_insert",
-              "obs_update", "lock_exec"):
+              "obs_update", "lock_exec", "ledger_select", "ledger_insert"):
         _need(rec[k] is True, "operator role preflight: required privilege missing " + k)
     for k in ("create_public", "state_update", "state_delete", "obs_delete", "inst_update",
-              "inst_delete", "read_exec"):
+              "inst_delete", "read_exec", "ledger_delete"):
         _need(rec[k] is False, "operator role preflight: dangerous privilege present " + k)
     return rec
 
@@ -493,28 +494,30 @@ def rotate(conn=None, now_epoch=None, operator_public_key_pem=None, state_bytes=
         if own: conn.close()
 
 
-def refresh(conn=None, now_epoch=None, operator_public_key_pem=None, installation_id=None):
-    """Refresh exactly one current matching observation; no blind restamp."""
-    _require_enabled()
-    now = float(time.time() if now_epoch is None else now_epoch)
-    _need(operator_public_key_pem is not None and installation_id, "operator key and installation id required")
+def refresh(*args, **kwargs):
+    """Retired legacy blind refresh — unavailability is intentional.
+
+    No observed_at/fresh_until write path exists without a consumed, signed
+    authoritative observation decision; use refresh_from_decision / CLI refresh-decision.
+    """
+    raise OperatorError(
+        "legacy blind refresh is retired; use refresh_from_decision with a fresh signed "
+        "authoritative observation decision (CLI: refresh-decision)")
+
+
+def refresh_from_decision(conn=None, now_epoch=None, authority_public_key_pem=None,
+                          operator_public_key_pem=None, decision_bytes=None):
+    """Decision-bound refresh via the shared operator connection, pin, and preflight."""
+    own = conn is None
     conn, own = _conn_for(conn)
     try:
         with conn.cursor() as cur:
             _assert_operator_role(cur)
-            reg = _lock_installation(cur, installation_id)
-            current = _read_current(cur, installation_id)
-            _need(current is not None, "no current observation to refresh")
-            _check_current(current, reg, installation_id, now, operator_public_key_pem,
-                           require_unrevoked=True)
-            cur.execute(REFRESH_SQL, (now, now + FRESH_SECONDS, installation_id,
-                                       current["state_epoch"], current["state_release"],
-                                       current["state_sha"], now))
-            _need(cur.fetchone() is not None, "refresh matched no current observation row")
-        conn.commit()
-        return {"ok": True, "action": "refresh", "installationId": installation_id,
-                "stateSha256": current["state_sha"], "observedAt": now,
-                "freshUntil": now + FRESH_SECONDS}
+        return observation_decision.refresh_from_decision(
+            conn=conn, now_epoch=now_epoch,
+            authority_public_key_pem=authority_public_key_pem,
+            operator_public_key_pem=operator_public_key_pem,
+            decision_bytes=decision_bytes)
     except Exception:
         try: conn.rollback()
         except Exception: pass
@@ -552,7 +555,9 @@ def recover(conn=None, operator_public_key_pem=None, state_bytes=None):
     Strict rotate/refresh are unchanged. Recovery still locks the active current
     installation and requires a DISTINCT fresh authorization whose scope matches
     its epoch/release; it never reads the previous state as authority. Prior states
-    stay immutable/inert, existing digests and re-used authorizations are refused.
+    stay immutable/inert; existing digests and re-used authorization fingerprints are
+    refused. authorizationRef names the stable original owner approval (it may repeat on
+    renewal); per-issuance identity is the signed authorization fingerprint + newer issuedAt.
     """
     _require_enabled()
     _need(operator_public_key_pem is not None and state_bytes is not None,
@@ -566,6 +571,10 @@ def recover(conn=None, operator_public_key_pem=None, state_bytes=None):
     release = scope.get("activeReleaseDigest")
     _need(isinstance(installation_id, str) and installation_id,
           "state scope installationId is missing")
+    issuance_id = auth.get("issuanceId")
+    _need(isinstance(issuance_id, str) and len(issuance_id) == 64
+          and all(c in "0123456789abcdef" for c in issuance_id),
+          "state authorization.issuanceId must be a lowercase 64-hex value")
     own = conn is None
     conn, own = _conn_for(conn)
     try:
@@ -591,8 +600,14 @@ def recover(conn=None, operator_public_key_pem=None, state_bytes=None):
             cur.execute(STATE_HISTORY_SQL, (installation_id,))
             prior = cur.fetchall()
             _need(len(prior) > 0, "no prior owner-only state evidence for recovery")
+            # authorizationRef is the immutable original owner approval and is expected
+            # to repeat on renewal. Per-issuance identity is the signed
+            # authorization.issuanceId (derived by the issuer from the fresh verified
+            # context), plus the full signed-authorization fingerprint and strict
+            # issuedAt check. Identical digest / fingerprint / issuanceId are replays.
             new_auth_sha = hashlib.sha256(canonical_bytes(auth)).hexdigest()
-            new_ref = auth.get("authorizationRef")
+            prior_issuance_ids = set()
+            prior_legacy_fingerprints = set()
             newest_issued = -1.0
             for _, old_bytes in prior:
                 try:
@@ -600,11 +615,19 @@ def recover(conn=None, operator_public_key_pem=None, state_bytes=None):
                 except Exception:
                     raise OperatorError("prior state evidence is invalid") from None
                 old_auth = old.get("authorization") or {}
+                old_auth_sha = hashlib.sha256(canonical_bytes(old_auth)).hexdigest()
                 newest_issued = max(newest_issued, parse_iso(old_auth.get("issuedAt")))
-                _need(hashlib.sha256(canonical_bytes(old_auth)).hexdigest() != new_auth_sha,
+                _need(old_auth_sha != new_auth_sha,
                       "recovery authorization is not distinct from prior state")
-                if isinstance(new_ref, str) and new_ref and old_auth.get("authorizationRef") == new_ref:
-                    _need(False, "recovery authorizationRef was already used")
+                old_iid = old_auth.get("issuanceId")
+                if isinstance(old_iid, str) and old_iid:
+                    prior_issuance_ids.add(old_iid)
+                else:
+                    prior_legacy_fingerprints.add(old_auth_sha)
+            _need(issuance_id not in prior_issuance_ids,
+                  "recovery authorization issuanceId was already used")
+            _need(issuance_id not in prior_legacy_fingerprints,
+                  "recovery authorization issuanceId matches a legacy authorization fingerprint")
             _need(issued > newest_issued,
                   "recovery authorization is not strictly newer than every prior state")
             cur.execute(INSERT_STATE_SQL, (installation_id, installation_epoch, release,
@@ -639,8 +662,9 @@ def main(argv=None):
     rot.add_argument("--state-file", required=True)
     rot.add_argument("--operator-public-key", required=True)
     rot.add_argument("--apply", action="store_true")
-    rf = sub.add_parser("refresh")
-    rf.add_argument("--installation-id", required=True)
+    rf = sub.add_parser("refresh-decision")
+    rf.add_argument("--decision", required=True)
+    rf.add_argument("--authority-public-key", required=True)
     rf.add_argument("--operator-public-key", required=True)
     rf.add_argument("--apply", action="store_true")
     rv = sub.add_parser("revoke")
@@ -670,13 +694,23 @@ def main(argv=None):
             if args.apply:
                 rotate(None, now_epoch=now, operator_public_key_pem=pub, state_bytes=raw)
             return 0
-        if args.command == "refresh":
-            print(json.dumps({"command": "refresh", "installationId": args.installation_id,
-                              "apply": bool(args.apply)}, sort_keys=True))
+        if args.command == "refresh-decision":
+            raw = open(args.decision, "rb").read()
+            authority = open(args.authority_public_key, "r", encoding="utf-8").read()
+            pub = open(args.operator_public_key, "r", encoding="utf-8").read()
+            decision = json.loads(raw)
+            key_id = observation_decision.verify_decision_signature(decision, authority)
+            observation_decision.validate_decision(decision, time.time())
+            print(json.dumps({"command": "refresh-decision",
+                              "installationId": decision.get("installationId"),
+                              "decisionSha256": observation_decision.decision_sha256(decision),
+                              "authorityKeyId": key_id, "apply": bool(args.apply)}, sort_keys=True))
             if args.apply:
-                pub = open(args.operator_public_key, "r", encoding="utf-8").read()
-                refresh(None, now_epoch=time.time(), operator_public_key_pem=pub,
-                        installation_id=args.installation_id)
+                out = refresh_from_decision(None, now_epoch=time.time(),
+                                            authority_public_key_pem=authority,
+                                            operator_public_key_pem=pub,
+                                            decision_bytes=raw)
+                print(json.dumps(out, sort_keys=True))
             return 0
         if args.command == "revoke":
             print(json.dumps({"command": "revoke", "installationId": args.installation_id,
@@ -703,7 +737,7 @@ def main(argv=None):
                         reason=args.reason)
             return 0
         ap.print_help(); return 2
-    except OperatorError as exc:
+    except (OperatorError, observation_decision.DecisionError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))
         return 2
 

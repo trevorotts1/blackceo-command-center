@@ -29,9 +29,9 @@ const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).
 const fail = (message: string): never => { throw new Error('actual-shape reader: ' + message) }
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 const exact = (value: unknown, keys: string[], what: string) => {
-  if (!obj(value)) fail(what + ' is not an object')
+  if (!obj(value)) return fail(what + ' is not an object')
   if (Object.keys(value).sort().join(',') !== [...keys].sort().join(',')) fail(what + ' fields are not exact')
-  return value as Record<string, any>
+  return value
 }
 const isHex = (v: unknown): v is string => typeof v === 'string' && H64.test(v)
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v)

@@ -10,8 +10,12 @@ was NOT applied. No live writes, no secrets, no browser state.
 - `rollback-owner-only-pilot-store.sql` — reverse of the migration.
 - `owner-only-pilot-store.ts` — server-only cache-free loader.
 - `owner-only-pilot-store.test.ts` — 13 synthetic store tests.
-- `owner_only_pilot_store_operator.py` — OFF-BY-DEFAULT operator rotation/revocation planner/apply.
-- `test_owner_only_pilot_store_operator.py` — 7 planner/gate tests.
+- `owner_only_pilot_store_operator.py` — OFF-BY-DEFAULT operator rotate/recover/revoke/disable and decision-bound refresh.
+- `test_owner_only_pilot_store_operator.py` — 21 operator tests.
+- `owner_only_pilot_observation_decision.py` — signed authoritative observation-decision validator + refresh_from_decision (low-level).
+- `test_owner_only_pilot_observation_decision.py` — 15 decision refresh tests.
+- `migration-owner-only-pilot-observation-decision.sql` (+ rollback) — single-use observation-decision ledger; apply after the base migration.
+- `OBSERVATION-DECISION-CONTRACT.md` — decision schema/signature/contract.
 - `test-output-store.txt` — captured test output.
 
 ## 1. Two distinct layers (required by runtime-1337)
@@ -112,12 +116,25 @@ fresh revocation on a shallow copy (the signed fields are untouched).
   state sha/file sha/signature, fresh observation, unexpired auth), rejects an existing
   `state_sha256` (duplicate/revoked/older replay), then INSERT state RETURNING and UPSERT the
   observation pointer with observed_at=now, fresh_until=now+300. One transaction.
-- `refresh(conn, now_epoch, operator_public_key_pem, installation_id)` validates the locked
-  current observation+state (not revoked, fresh_until > now, observed_at <= now+300,
-  unexpired auth, matching epoch/release/state digest + signature) then:
-  `UPDATE ... WHERE installation_id=... AND installation_epoch=... AND active_release_digest=...
-  AND state_sha256=... AND revoked=false AND fresh_until > now RETURNING ...` and requires
-  exactly one row. Stale/revoked/expired rows cannot be restamped.
+- The legacy blind `refresh()` path is retired: calling it raises OperatorError and the old
+  `refresh` CLI parser is gone (verified `hasattr(sop, 'REFRESH_SQL')` is false). No path
+  can bump `observed_at`/`fresh_until` without consuming a fresh signed authoritative
+  decision. `refresh_from_decision(conn=None, now_epoch=..., authority_public_key_pem=...,
+  operator_public_key_pem=..., decision_bytes=...)` uses the shared `_conn_for` target/TLS
+  pin and `_assert_operator_role` preflight, then delegates to
+  `owner_only_pilot_observation_decision.refresh_from_decision`. The decision schema
+  `ats.owner-only-pilot-media-observation-decision.v1` binds installation, epoch, release,
+  stateSha256, checkedAt/expiresAt (window <=300s) and revoked=false, is verified with the
+  pinned authority public key (no private key at runtime), inserted once into
+  `owner_only_pilot_observation_decision` (decision_sha256 PK, ON CONFLICT DO NOTHING must
+  RETURN one row), then updates the one matching observation with
+  fresh_until=min(now+300, expiresAt). Replay/self-restamp, stale/expired decision,
+  wrong scope/state, missing authority key, and revoked observation/decision are refused.
+  CLI: `refresh-decision --decision --authority-public-key --operator-public-key [--apply]`.
+- The ledger is append-only; operator role gets SELECT+INSERT, no DELETE/UPDATE. Operator
+  role preflight asserts `ledger_select`/`ledger_insert` true and `ledger_delete` false;
+  the runtime reader has no ledger privilege. Apply `migration-owner-only-pilot-observation-decision.sql`
+  after the base migration and its rollback before the base rollback.
 - `revoke(conn, now_epoch, installation_id, reason)` locks the installation, updates the
   current row to revoked=true + revoked_at + reason + fresh observation window, requires one
   RETURNING row. Evidence is untouched.
@@ -128,10 +145,18 @@ fresh revocation on a shallow copy (the signed fields are untouched).
   row. It requires prior state count > 0 (initial install still uses rotate). It never reads
   the prior observation as authority, so a stale/missing observation, expired previous auth
   or epoch change is recoverable. Distinctness: state digest must not exist for installation
-  (any epoch), authorization fingerprint must differ from every prior state's authorization,
-  authorizationRef must not repeat, and issuedAt must be strictly newer than every prior
-  state. INSERT immutable state + UPSERT observation (revoked=false, now..now+300); prior
-  states stay untouched/inert.
+  (any epoch), the signed authorization fingerprint (sha256 of canonical authorization
+  object, which includes issuedAt/expiresAt) must differ from every prior state, and
+  issuedAt must be strictly newer than every prior state. The candidate authorization MUST
+  also carry `issuanceId` (lowercase 64-hex); the issuer derives it from the fresh verified
+  context: sha256(canonical_bytes({"schema":"ats.owner-only-pilot-media-issuance.v1",
+  "context":context_doc_without_contextSignature})). The issuanceId must not equal any prior
+  state's issuanceId (or a legacy state's authorization fingerprint); legacy prior states
+  without the field remain accepted as history. `authorizationRef` names the immutable
+  original owner approval and may repeat across renewal issuances, so supported recovery
+  from the same approval is allowed while digest/fingerprint/issuance replay is refused.
+  INSERT immutable state + UPSERT observation (revoked=false, now..now+300); prior states
+  stay untouched/inert.
 - `disable(conn, now_epoch, installation_id, reason)` is non-destructive: it reuses revoke
   semantics (revoked=true, revoked_at/reason + fresh window) and leaves all
   `owner_only_pilot_state` rows/bytes/count unchanged. Same-digest recovery still fails; a
@@ -151,15 +176,17 @@ fresh revocation on a shallow copy (the signed fields are untouched).
 - Migration/rollback are review artifacts. Rollback runs in one transaction and drops
   view/function/tables/triggers and revokes grants.
 
-## 5. Tests — 13 TS store tests + 20 operator Python tests (+ SQL fixtures)
+## 5. Tests — 13 TS store tests + 21 operator Python tests + 15 observation-decision tests (+ SQL fixtures)
 
 `tests/owner-only-pilot-store-sql.test.ts` adds a SQL-backed PGlite fixture: it applies the real
 migration, exercises the reader login function, DB-clock stale/revoked/inactive/wrong-epoch
 rejections, replacement, duplicate/immutability, restricted operator lock/privileges, rollback
 and re-apply. `tests/fixtures/owner-only-pilot-store-wire-check.py` (with its .mjs server) uses
-the PGlite wire protocol and real psycopg2 to run `sop.rotate`, `refresh`, `revoke`, `recover`,
-`disable` as the restricted operator login: 22 checks including stale lock-out, recovery,
-distinct-authorization/replay rejection, non-destructive disable and pinned-connection setup.
+the PGlite wire protocol and real psycopg2 to run `sop.rotate`, decision-bound
+`refresh_from_decision`, `revoke`, `recover`, `disable` as the restricted operator login:
+25 checks including signed-decision refresh/replay, stale renewal, revoked-decision refusal,
+stale lock-out recovery, distinct-authorization/replay rejection, non-destructive disable,
+ledger privilege separation and pinned-connection setup.
 `sql-smoke-pglite.mjs` is the smaller standalone smoke from review.
 
 ## 5b. Real local PGlite SQL verification

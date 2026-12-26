@@ -46,6 +46,11 @@ await (async()=>{try{
  await db.exec('RESET ROLE');
  await db.exec(ROLL); assert.equal((await db.query("SELECT to_regclass('public.owner_only_pilot_state') AS x")).rows[0].x,null); ok('rollback drops store objects');
  await db.exec(MIG); assert.equal((await db.query("SELECT to_regclass('public.owner_only_pilot_state') AS x")).rows[0].x!=null,true); ok('migration reapplies after rollback');
+ await db.exec(readFileSync(C+'/migration-owner-only-pilot-observation-decision.sql','utf8')); ok('observation-decision ledger migration applies after base');
+ let lp=await db.query("SELECT has_table_privilege('ats_owner_only_operator','owner_only_pilot_observation_decision','SELECT') AS osel, has_table_privilege('ats_owner_only_operator','owner_only_pilot_observation_decision','INSERT') AS oins, has_table_privilege('ats_owner_only_operator','owner_only_pilot_observation_decision','DELETE') AS odel, has_table_privilege('ats_owner_only_login','owner_only_pilot_observation_decision','SELECT') AS rsel");
+ assert.equal(lp.rows[0].osel,true); assert.equal(lp.rows[0].oins,true); assert.equal(lp.rows[0].odel,false); assert.equal(lp.rows[0].rsel,false); ok('ledger grants SELECT+INSERT only to operator; reader has none');
+ await db.exec(readFileSync(C+'/rollback-owner-only-pilot-observation-decision.sql','utf8')); assert.equal((await db.query("SELECT to_regclass('public.owner_only_pilot_observation_decision') AS x")).rows[0].x,null); ok('ledger rollback drops ledger table');
+ await db.exec(readFileSync(C+'/migration-owner-only-pilot-observation-decision.sql','utf8')); assert.notEqual((await db.query("SELECT to_regclass('public.owner_only_pilot_observation_decision') AS x")).rows[0].x,null); ok('ledger migration re-applies after rollback');
  console.log('SQL_FIXTURE_PASSED '+passed);
  } catch(e){console.error('SQL_FIXTURE_FAIL',e.stack||e.message); process.exitCode=1;} finally { await db.close(); } })();
 })
