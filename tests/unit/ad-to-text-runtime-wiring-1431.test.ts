@@ -12,7 +12,7 @@ import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {register} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
-import {acceptSignedInbound, mergeInboundAuthority} from '../../src/lib/ad-to-text/signed-inbound';
+import {acceptSignedInbound, mergeInboundAuthority, resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound';
 import {validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
 
 // Same in-memory profile/campaign fixture shape as tests/unit/ad-to-text-control.test.ts.
@@ -181,4 +181,19 @@ test('workflow runtime draft validation is wired to the saved approval seam and 
   const missing = validDraft();
   (missing.draft.templates as any[]).splice(1, 1);
   assert.equal(validateWorkflowRuntimeDraft(missing).ok, false);
+});
+
+test('shared receiving number: signed body Priority Code prefix disambiguates exactly one live route', () => {
+  const {db, c, request} = fixture();
+  submit(db, c, p, request);
+  publish(db);
+  const code = c.prefix + '-A-6QX9T4K2MP';
+  reportRoutes(db, p, {pilot:p.pilotOnly, contactDigest:digest(JSON.stringify([...(p.pilotContactIds || [])].sort())),
+    observed:Date.now() + 5, routes:[
+      {campaignId:c.id, prefix:c.prefix, number:p.lines[0], revision:c.revision, expires:Date.now() + 90000},
+      {campaignId:'other-campaign', prefix:'ZZZZ', number:p.lines[0], revision:1, expires:Date.now() + 90000},
+    ]});
+  const chosen = resolveSignedInboundRoute(db, p, {to:p.lines[0], locationId:p.locationId, body:'hello ' + code}, null, Date.now());
+  assert.equal(chosen?.campaignId, c.id);
+  assert.equal(resolveSignedInboundRoute(db, p, {to:p.lines[0], locationId:p.locationId, body:'hello there'}, null, Date.now()), null);
 });
