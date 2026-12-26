@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
       // the ticket is identity proof only, exactly as the mismatch check above.
       const renewedAt = Math.floor(Date.now() / 1000) + INTERVIEW_SESSION_TTL_SECONDS;
       const renewed = await signTenantGrant({
-        purpose: 'session', tenantId: active.tenantId, companyId: active.companyId,
+        purpose: 'session', sessionKind: 'interview', tenantId: active.tenantId, companyId: active.companyId,
         installationId: active.installationId, host: active.host,
         subject: active.subject, exp: renewedAt, nonce: randomUUID(),
       });
@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'interview_already_complete' }, { status: 403, headers });
     }
     const expiresAt = Math.floor(Date.now() / 1000) + INTERVIEW_SESSION_TTL_SECONDS;
-    const token = await signTenantGrant({ ...grant, purpose: 'session', exp: expiresAt, nonce: randomUUID() });
+    const token = await signTenantGrant({ ...grant, purpose: 'session', sessionKind: 'interview', exp: expiresAt, nonce: randomUUID() });
     // The link is RE-OPENABLE through the fixed completion grace. Burning the nonce
     // on first redemption locked a client out of an unfinished interview the
     // moment they switched device, cleared cookies, or came back after the
