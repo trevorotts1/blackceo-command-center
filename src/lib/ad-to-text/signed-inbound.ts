@@ -65,6 +65,16 @@ export function classifySignedInboundBody(value:unknown):SignedInboundBodyKind{
  return 'signed';
 }
 
+/**
+ * Production route wrapper: strip any caller-supplied nowMs before
+ * acceptSignedInbound so freshness always compares against server Date.now().
+ * Unit tests can still call acceptSignedInbound directly with an injected nowMs.
+ */
+export function signedInboundServerTimePayload(payload:Record<string,unknown>):SignedInboundPayload{
+ const {nowMs:_callerNowMs,...rest}=payload;
+ return rest as unknown as SignedInboundPayload;
+}
+
 /** Independent permission readback for the exact conversation/line. */
 export type InboundPermissionRead = {
   locationId: string;

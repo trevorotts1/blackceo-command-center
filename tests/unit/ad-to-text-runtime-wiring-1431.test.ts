@@ -12,7 +12,7 @@ import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {register} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
-import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
+import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, signedInboundServerTimePayload, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
 import {validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
 import {actions} from '../../src/lib/ad-to-text/service-actions';
 
@@ -216,4 +216,12 @@ test('edge6 keeps exactly 7 service roles and 21 destinations; no signed-inbound
   assert.equal(Object.values(actions).reduce((n, list) => n + list.length, 0), 21);
   assert.equal(Object.values(actions).some(list => list.includes('signed-inbound')), false);
   assert.equal(existsSync('src/app/api/ad-to-text/signed-inbound'), false);
+});
+
+test('production envelope ignores caller nowMs (server time authoritative); acceptSignedInbound unit injection remains', () => {
+  const signedInbound = {rawBody:'{}', signature:'sig', kid:'kid', message:{}, conversation:{}, permission:{}, ownership:{}, nowMs:123};
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound}), 'signed');
+  const payload = signedInboundServerTimePayload(signedInbound);
+  assert.equal(Object.hasOwn(payload, 'nowMs'), false);
+  assert.equal(payload.rawBody, '{}');
 });

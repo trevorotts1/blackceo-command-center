@@ -15,7 +15,7 @@ import {verifyCsrfToken,CSRF_COOKIE_NAME} from '@/lib/csrf-protection';
 import {boundOrigin,setup,campaign,profile,requireThat,digest,run,uid,syncBoard,Issue} from '@/lib/ad-to-text/store';
 import {type Body,jobAuthorized,lease,submit,list,progress,certify,command,draft,locked} from '@/lib/ad-to-text/jobs';
 import {results,requirePilotContact,incoming,outcome,register,field} from '@/lib/ad-to-text/events';
-import {acceptSignedInbound,classifySignedInboundBody} from '@/lib/ad-to-text/signed-inbound';
+import {acceptSignedInbound,classifySignedInboundBody,signedInboundServerTimePayload} from '@/lib/ad-to-text/signed-inbound';
 import {transfer,transferInfo} from '@/lib/ad-to-text/transfer';
 import {launch} from '@/lib/ad-to-text/launch';
 import {exportCampaign} from '@/lib/ad-to-text/export';
@@ -147,6 +147,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   const inboundEnvelope=action==='events/inbound'?classifySignedInboundBody(b):'legacy';
   requireThat(inboundEnvelope!=='invalid','Invalid signed inbound envelope.',400);
   const signedInboundEnvelope=inboundEnvelope==='signed';
+  if(signedInboundEnvelope)requireThat(worker==='EVENT'&&!delegated,'Use the signed EVENT service.',403);
   let guard4Pilot: Awaited<ReturnType<typeof guard4PilotAuthority>>;
   if(worker==='WRITER'&&action==='workflow-approval'){
    try{guard4Pilot=await guard4PilotAuthority(p,JSON.parse(String(b.intent)));}catch{guard4Pilot=undefined;}
@@ -187,7 +188,12 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     case 'progress':return progress(db,p,b);
     case 'certify':return certify(db,p,b);
     case 'history/inbound':return incoming(db,p,b);
-    case 'events/inbound':return signedInboundEnvelope?acceptSignedInbound(db,p,b.signedInbound as never):incoming(db,p,b);
+    case 'events/inbound':{
+     if(!signedInboundEnvelope)return incoming(db,p,b);
+     // Server time is authoritative for freshness: a caller-supplied nowMs is ignored
+     // so queued delivery cannot freeze the signed-inbound freshness window.
+     return acceptSignedInbound(db,p,signedInboundServerTimePayload(b.signedInbound as Record<string,unknown>));
+    }
     case 'notices':return reminders(db,p,b);
     case 'history/outcomes':case 'events/outcomes':{
      const receipt=outcome(db,p,b);
