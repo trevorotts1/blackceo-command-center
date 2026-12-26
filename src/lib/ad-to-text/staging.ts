@@ -8,7 +8,8 @@ import path from 'node:path';
 import type { Profile } from './store';
 import { digest, Issue, requireThat, safeHttps } from './store';
 import { requestHost, tenantRegistration, tenantSessionToken, verifyTenantGrant } from '@/lib/auth/tenant-context';
-import { ownerSubjectForChatId, verifyAntiForgery, verifyExactOrigin, verifyFetchMetadata } from '@/lib/auth/owner-login';
+import { verifyAntiForgery, verifyExactOrigin, verifyFetchMetadata } from '@/lib/auth/owner-login';
+import { isCurrentOwnerSession } from '@/lib/auth/owner-session-current';
 
 export const STAGING_SCHEMA = 'ats.pre_activation_staging.v1';
 export const STAGING_AUTH_SCHEMA = 'ats.pre_activation_staging.authorization.v1';
@@ -139,9 +140,11 @@ export async function requireStagingOwner(request: StagingRequest, p: Profile): 
   if (reg.kind !== 'self' || reg.companyId !== p.companyId || reg.installationId !== p.installationId) throw new Issue('owner_session_missing', 403);
   const grant = await verifyTenantGrant(tenantSessionToken(request), host, 'session');
   if (!grant) throw new Issue('owner_session_missing', 403);
-  const expected = ownerSubjectForChatId(p.ownerChatId);
-  if (grant.subject !== expected || grant.tenantId !== p.tenantId || grant.companyId !== p.companyId ||
-      grant.installationId !== p.installationId || grant.host !== host) throw new Issue('owner_session_missing', 403);
+  if (!p.ownerChatId || grant.sessionKind !== 'owner' ||
+      !isCurrentOwnerSession({ subject: grant.subject, sessionKind: grant.sessionKind, installationId: grant.installationId, tenantId: grant.tenantId, companyId: grant.companyId || '', host }, p.ownerChatId) ||
+      grant.tenantId !== p.tenantId || grant.companyId !== p.companyId || grant.installationId !== p.installationId || grant.host !== host) {
+    throw new Issue('owner_session_missing', 403);
+  }
   const origin = verifyExactOrigin(request);
   if (origin === 'unconfigured') throw new Issue('owner_origin_unconfigured', 503);
   if (origin !== 'ok') throw new Issue('owner_origin_mismatch', 403);
