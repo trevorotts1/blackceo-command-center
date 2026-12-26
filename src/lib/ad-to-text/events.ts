@@ -1,4 +1,6 @@
 import { evaluateInbound, parseCode } from './sms.mjs';
+import {smsMessageTypeId} from './sms-trigger';
+import {extractTriggerIdentity} from './workflow-runtime-output';
 import { type DB, type Profile, type Run, type Campaign, campaign, requireThat } from './store';
 
 import {jobAuthorized,gateKey,bindingDigest} from './jobs';
@@ -73,6 +75,7 @@ export function requirePilotContact(p:Profile,b:Input){
 export function incoming(db:DB,p:Profile,b:Input) {
  requirePilotContact(p,b);
  const now=Date.now(),location=p.locationId, contact=field(b.contactId), thread=field(b.conversationId), id=field(b.messageId);
+ requireThat(extractTriggerIdentity({messageId:id,conversationId:thread}).ok,'Invalid message identity.');
  const provider = providerName(b.provider);
  const historical = b.historical === true || b.recordOnly === true || b.reconciled === true;
  const at = providerTime(b.atMs ?? b.receivedAtMs, now);
@@ -80,6 +83,9 @@ export function incoming(db:DB,p:Profile,b:Input) {
   'Invalid message scope.');
  requireThat(b.locationId===location && typeof b.body==='string' && b.body.length<16000,'Invalid message.');
  const ignore={decision:'ignore'};
+ // Only when a caller supplies a HighLevel subtype: accept the two reviewed SMS
+ // spellings (2 standard, 20 custom-provider) and fail closed on conflict/unknown.
+ if (['messageType','messageTypeId','messageTypeString'].some(k => b[k] !== undefined) && smsMessageTypeId(b) === null) return ignore;
  if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||at<now-120000||at>now+5000)))return ignore;
  if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
  const target=campaign(db,p,b.campaignId);
