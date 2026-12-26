@@ -1,6 +1,6 @@
 {
   "canonical_repo": "trevorotts1/openclaw-onboarding",
-  "canonical_commit": "3f0f336f7fd0d9c31e4de58379e680229a463910",
+  "canonical_commit": "28ac28fed7e4e88f1d5d2f0f0aa8aefd2b3c9a43",
   "canonical_package_path": "23-ai-workforce-blueprint/templates/role-library/presentations/scripts/presentation_job",
   "source": {
     "repo": "trevorotts1/openclaw-onboarding",
@@ -8,7 +8,7 @@
     "url": "https://github.com/trevorotts1/openclaw-onboarding",
     "mainline_ref": "refs/remotes/origin/main"
   },
-  "generated_at": "2026-12-25T16:54:53Z",
+  "generated_at": "2026-12-26T17:55:51Z",
   "generator_version": 1,
   "package_digest": "fa2b382cf1f0955a7138404d8e514dd25b09f6bd3d2f9a99d395f3b364e87a7f",
   "package_files": 82,
@@ -1111,9 +1111,9 @@
     },
     {
       "path": "providers.yaml",
-      "git_blob_sha": "b9dd454ef5d2d77b647fce5f502e672aba98604d",
-      "sha256": "5692279fad083af497ce401e753390c7adcda36ce29060e8ec05d866cb92b6f0",
-      "bytes": 10856
+      "git_blob_sha": "82b0223eeb1c2313c95e8d1e3e97e48e4b2a6cf7",
+      "sha256": "0aa4a1f12599e0d183e6f95fdeeae82b47eeb600e4e1dfa52bdb8af9ab385201",
+      "bytes": 10843
     },
     {
       "path": "recovery_gate.py",
