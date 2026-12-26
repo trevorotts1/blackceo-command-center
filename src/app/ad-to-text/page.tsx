@@ -19,15 +19,9 @@ export default function AdToTextPortal(){
    const {endpoint,code}=await res.json()
    const dst=new URL(endpoint)
    if(dst.protocol!=='https:'||dst.pathname!=='/api/enter'||!/^[a-f0-9]{64}$/.test(code))throw new Error()
-   const form=document.createElement('form'),field=document.createElement('input')
-   form.action=dst.href
-   form.method='post'
-   field.type='hidden'
-   field.name='code'
-   field.value=code
-   form.append(field)
-   document.body.append(form)
-   form.submit()
+   const handoff=new URL('/ad-to-text/enter',dst)
+   if(handoff.origin!==dst.origin)throw new Error()
+   location.replace(handoff.href+'#grant='+code)
   }
   void launch().catch(()=>setFailed(true))
   const back=(event:PageTransitionEvent)=>{if(event.persisted)setFailed(true)}
