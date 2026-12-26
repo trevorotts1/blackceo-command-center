@@ -1,19 +1,32 @@
-import {createHmac,randomBytes} from 'node:crypto'
+import {createHash,createHmac,randomBytes} from 'node:crypto'
 import {type DB,type Profile,campaign,digest,requireThat,safeHttps} from './store'
 import {secretFor,scope} from './service-auth'
 import {launchTicket} from './launch'
 import {NextRequest} from 'next/server'
 const random=()=>randomBytes(32).toString('hex')
 const release=()=>digest(process.env.AD_TO_TEXT_RELEASE||'')
+
+export const OWNER_LAUNCH_ASSERTION_SCHEMA='ats.owner-launch-assertion.v1'
+export const OWNER_LAUNCH_ASSERTION_VERSION=1
+export const OWNER_LAUNCH_ASSERTION_TTL_MS=60*60*1000
+export type OwnerLaunchActor={subject:string;email?:string|null;sessionKind?:string|null}
+export function ownerLaunchAssertionFor(p:Profile,actor:OwnerLaunchActor,grant:string,now=Date.now()){
+ const sessionKind=actor.sessionKind==='owner'?'owner':'access-only'
+ const actorSubject=sessionKind==='owner'?actor.subject:(actor.email??actor.subject)
+ const ownerActorSha256=createHash('sha256').update('ats.owner-actor.v1\n'+actorSubject).digest('hex')
+ return {schema:OWNER_LAUNCH_ASSERTION_SCHEMA,version:OWNER_LAUNCH_ASSERTION_VERSION,ownerActorSha256,sessionKind,
+  ownerSubject:digest(p.ownerSubject),grantSha256:digest(grant),installationId:p.installationId,
+  activeReleaseDigest:release(),issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+OWNER_LAUNCH_ASSERTION_TTL_MS).toISOString()}
+}
 const central=()=>process.env.AD_TO_TEXT_CENTRAL_ORIGIN!
 const denied='Reopen Ad to Text from your Command Center.'
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const maxPayload=15_000_000
-async function send(p:Profile,action:'authorize'|'render',data:object){
+async function send(p:Profile,action:'authorize'|'render',data:object,at=Date.now()){
  const aud=central()
  requireThat(safeHttps(aud)&&new URL(aud).origin===aud&&aud!==p.commandOrigin,denied,503)
  if(p.pilotOnly===true)requireThat(!!process.env.AD_TO_TEXT_PILOT_CENTRAL_ORIGIN&&aud===process.env.AD_TO_TEXT_PILOT_CENTRAL_ORIGIN,denied,503)
- const body=JSON.stringify({...data,at:Date.now(),nonce:random(),aud,scope:scope(p),owner:digest(p.ownerSubject),release:release()})
+ const body=JSON.stringify({...data,at,nonce:random(),aud,scope:scope(p),owner:digest(p.ownerSubject),release:release()})
  const signature=createHmac('sha256',secretFor(p,'PORTAL')).update('ats.'+action+'.v1\n'+body).digest('hex')
  const headers:Record<string,string>={'content-type':'application/json','x-ats-signature':signature}
  const previewKey=process.env.AD_TO_TEXT_VERCEL_PREVIEW_KEY
@@ -30,7 +43,7 @@ function grants(db:DB){
  db.exec('CREATE TABLE IF NOT EXISTS ats_portal_grant (id TEXT PRIMARY KEY, release TEXT NOT NULL, expires INTEGER NOT NULL)')
  db.prepare('DELETE FROM ats_portal_grant WHERE expires<=?').run(Date.now())
 }
-export async function start(db:DB,p:Profile,b:Record<string,unknown>){
+export async function start(db:DB,p:Profile,b:Record<string,unknown>,actor?:OwnerLaunchActor){
  // The launcher supplies a campaign hint and/or a signed launch fragment. Validate
  // both here, before a grant is issued, and never trust an unverified campaign id.
  const campaignId=b.campaignId??''
@@ -50,7 +63,11 @@ export async function start(db:DB,p:Profile,b:Record<string,unknown>){
  grants(db)
  db.prepare('INSERT INTO ats_portal_grant VALUES(?,?,?)').run(digest(grant),release(),Date.now()+31*60000)
  try{
-  const {code}=await send(p,'authorize',{grant,campaignId:selected,ticket})
+  if(actor&&actor.sessionKind&&actor.sessionKind!=='owner')requireThat(false,denied,403)
+  const at=Date.now()
+  const data:Record<string,unknown>={grant,campaignId:selected,ticket}
+  if(actor)data.ownerLaunchAssertion=ownerLaunchAssertionFor(p,actor,grant,at)
+  const {code}=await send(p,'authorize',data,at)
   requireThat(typeof code==='string'&&/^[a-f0-9]{64}$/.test(code),denied,503)
   return {endpoint:central()+'/api/enter',code}
  }catch(e){

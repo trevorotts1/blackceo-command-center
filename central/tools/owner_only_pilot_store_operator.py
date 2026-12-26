@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""OFF-BY-DEFAULT operator rotation/revocation for the owner-only pilot store.
+
+Not called by serving code. Mutations refuse unless
+OWNER_ONLY_PILOT_OPERATOR_ENABLED=1 and use the separate elevated
+OWNER_ONLY_PILOT_OPERATOR_DATABASE_URL.
+
+Integration-1347 fixes:
+  * rotation rejects expired/not-yet-valid authorization before insert;
+  * duplicate/revoked state digest replay is refused (no implicit un-revoke);
+  * every operation locks the live installation + observation row in one transaction
+    and verifies active registration, epoch, release, state digest, fresh
+    observation and unexpired authorization;
+  * refresh updates exactly one currently matching, still-fresh row using the
+    observation read under lock; stale/expired/revoked rows cannot be restamped;
+  * revoke remains an explicit operator action on the current row.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import time
+from datetime import datetime
+from urllib.parse import parse_qsl, urlsplit
+
+ENV_ENABLE = "OWNER_ONLY_PILOT_OPERATOR_ENABLED"
+ENV_DB = "OWNER_ONLY_PILOT_OPERATOR_DATABASE_URL"
+ENV_EXPECTED_TARGET = "OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET"
+ENV_ALLOW_LOCAL_INSECURE = "OWNER_ONLY_PILOT_OPERATOR_ALLOW_LOCAL_INSECURE"
+FRESH_SECONDS = 300
+MAX_AUTH_WINDOW = 86400
+STATE_SCHEMA = "ats.owner-only-pilot-media-runtime-state.v1"
+AUTH_SCHEMA = "ats.owner-only-pilot-media-owner-authorization.v1"
+
+
+class OperatorError(ValueError):
+    pass
+
+
+def _need(cond, message):
+    if not cond:
+        raise OperatorError(message)
+
+
+def enabled(env=None):
+    env = os.environ if env is None else env
+    return env.get(ENV_ENABLE) == "1"
+
+
+def _require_enabled():
+    if not enabled():
+        raise OperatorError(
+            "off by default: set OWNER_ONLY_PILOT_OPERATOR_ENABLED=1 explicitly before "
+            "rotating, refreshing or revoking an owner-only pilot store row")
+
+
+def canonical_bytes(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def parse_iso(value):
+    _need(isinstance(value, str) and value, "timestamp is missing")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise OperatorError("invalid ISO timestamp: " + str(value)) from None
+    _need(parsed.tzinfo is not None, "timestamp needs a timezone")
+    return parsed.timestamp()
+
+
+def _epoch(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.timestamp()
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return parse_iso(value)
+    raise OperatorError("unrecognized timestamp value")
+
+
+def state_digests(state_bytes):
+    raw = bytes(state_bytes)
+    try:
+        state = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise OperatorError("state file is not valid UTF-8 JSON") from None
+    _need(isinstance(state, dict), "state file must be a JSON object")
+    unsigned = {k: v for k, v in state.items() if k not in ("operatorSignature", "revocation")}
+    return (hashlib.sha256(canonical_bytes(unsigned)).hexdigest(),
+            hashlib.sha256(raw).hexdigest())
+
+
+def verify_operator_signature(state_bytes, operator_public_key_pem):
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key, Encoding, PublicFormat
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    try:
+        state = json.loads(bytes(state_bytes).decode("utf-8"))
+    except Exception:
+        raise OperatorError("state is not valid JSON") from None
+    sig = state.get("operatorSignature") if isinstance(state, dict) else None
+    _need(isinstance(sig, dict) and sig.get("algorithm") == "Ed25519", "operatorSignature is missing/not Ed25519")
+    try:
+        key = load_pem_public_key(operator_public_key_pem.encode("ascii"))
+    except Exception:
+        raise OperatorError("operator public key could not be parsed") from None
+    _need(isinstance(key, Ed25519PublicKey), "operator public key is not Ed25519")
+    der = key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    _need(sig.get("keyId") == hashlib.sha256(der).hexdigest(), "operator signature keyId mismatch")
+    try:
+        sig_bytes = base64.b64decode(sig.get("signature", "").encode("ascii"), validate=True)
+    except Exception:
+        raise OperatorError("operator signature is not valid base64") from None
+    _need(len(sig_bytes) == 64, "operator signature is not 64 bytes")
+    unsigned = {k: v for k, v in state.items() if k not in ("operatorSignature", "revocation")}
+    try:
+        key.verify(sig_bytes, canonical_bytes(unsigned))
+    except Exception:
+        raise OperatorError("operator signature does not verify") from None
+    return True
+
+
+def validate_authorization_window(state, now_epoch):
+    auth = state.get("authorization") if isinstance(state, dict) else None
+    _need(isinstance(auth, dict), "state authorization is missing")
+    issued = parse_iso(auth.get("issuedAt"))
+    expires = parse_iso(auth.get("expiresAt"))
+    _need(issued <= now_epoch < expires, "authorization is expired or not yet valid")
+    _need(0 < expires - issued <= MAX_AUTH_WINDOW, "authorization window is out of range")
+    return issued, expires
+
+
+def validate_state_for_installation(state_bytes, installation_id, installation_epoch,
+                                    active_release_digest, now_epoch):
+    raw = bytes(state_bytes)
+    try:
+        state = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise OperatorError("state file is not valid UTF-8 JSON") from None
+    _need(state.get("schema") == STATE_SCHEMA, "state schema is not recognized")
+    auth = state.get("authorization") or {}
+    _need(auth.get("schema") == AUTH_SCHEMA, "state authorization schema is not recognized")
+    scope = auth.get("scope") or {}
+    _need(scope.get("installationId") == installation_id, "state installationId differs")
+    _need(scope.get("installationEpoch") == installation_epoch, "state installationEpoch differs")
+    _need(scope.get("activeReleaseDigest") == active_release_digest, "state activeReleaseDigest differs")
+    issued, expires = validate_authorization_window(state, now_epoch)
+    state_sha, file_sha = state_digests(raw)
+    return {"state_sha256": state_sha, "state_file_sha256": file_sha,
+            "issued_epoch": issued, "expires_epoch": expires,
+            "issued_at": auth.get("issuedAt"), "expires_at": auth.get("expiresAt"),
+            "operator_key_id": (state.get("operatorSignature") or {}).get("keyId")}
+
+
+# Every mutation holds a row lock in one transaction. The restricted operator role
+# has no direct UPDATE grant on installations, so the lock goes through the
+# SECURITY DEFINER helper (row locking otherwise requires an UPDATE privilege).
+LOCK_INSTALLATION_SQL = (
+    "SELECT id, epoch, release_hash AS release, active "
+    "FROM owner_only_pilot_lock_installation(%s)"
+)
+CURRENT_SQL = (
+    "SELECT o.installation_epoch, o.active_release_digest, o.state_sha256, o.revoked, "
+    " o.observed_at, o.fresh_until, s.state_sha256, s.state_file_sha256, s.state_bytes, "
+    " s.authorization_expires_at, s.issued_at, s.operator_key_id, s.installation_epoch, "
+    " s.active_release_digest "
+    "FROM owner_only_pilot_observation o "
+    "JOIN owner_only_pilot_state s ON s.installation_id=o.installation_id "
+    " AND s.installation_epoch=o.installation_epoch "
+    " AND s.active_release_digest=o.active_release_digest "
+    " AND s.state_sha256=o.state_sha256 "
+    "WHERE o.installation_id=%s FOR UPDATE OF o"
+)
+STATE_COUNT_SQL = "SELECT count(*)::int FROM owner_only_pilot_state WHERE installation_id=%s"
+STATE_EXISTS_SQL = "SELECT 1 FROM owner_only_pilot_state WHERE installation_id=%s AND state_sha256=%s LIMIT 1"
+INSERT_STATE_SQL = (
+    "INSERT INTO owner_only_pilot_state "
+    "(installation_id, installation_epoch, active_release_digest, state_sha256, state_file_sha256, "
+    " state_bytes, authorization_expires_at, issued_at, operator_key_id) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING installation_id"
+)
+UPSERT_OBS_SQL = (
+    "INSERT INTO owner_only_pilot_observation "
+    "(installation_id, installation_epoch, active_release_digest, state_sha256, revoked, "
+    " observed_at, fresh_until, revoked_at, reason) "
+    "VALUES (%s,%s,%s,%s,false,to_timestamp(%s),to_timestamp(%s),NULL,NULL) "
+    "ON CONFLICT (installation_id) DO UPDATE SET "
+    " installation_epoch=EXCLUDED.installation_epoch, active_release_digest=EXCLUDED.active_release_digest, "
+    " state_sha256=EXCLUDED.state_sha256, revoked=false, observed_at=EXCLUDED.observed_at, "
+    " fresh_until=EXCLUDED.fresh_until, revoked_at=NULL, reason=NULL "
+    "RETURNING installation_id"
+)
+REFRESH_SQL = (
+    "UPDATE owner_only_pilot_observation SET observed_at=to_timestamp(%s), fresh_until=to_timestamp(%s) "
+    "WHERE installation_id=%s AND installation_epoch=%s AND active_release_digest=%s "
+    " AND state_sha256=%s AND revoked=false AND fresh_until > to_timestamp(%s) "
+    " RETURNING installation_id"
+)
+REVOKE_SQL = (
+    "UPDATE owner_only_pilot_observation SET revoked=true, revoked_at=to_timestamp(%s), "
+    " reason=%s, observed_at=to_timestamp(%s), fresh_until=to_timestamp(%s) "
+    "WHERE installation_id=%s RETURNING installation_id"
+)
+
+
+DB_NOW_SQL = "SELECT extract(epoch from now())::float8"
+STATE_HISTORY_SQL = (
+    "SELECT state_sha256, state_bytes FROM owner_only_pilot_state "
+    "WHERE installation_id=%s ORDER BY issued_at,state_sha256"
+)
+ROLE_PREFLIGHT_SQL = (
+    "SELECT current_user, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, "
+    "COALESCE((SELECT array_agg(g.rolname ORDER BY g.rolname) FROM pg_auth_members am "
+    "JOIN pg_roles g ON g.oid=am.roleid JOIN pg_roles u ON u.oid=am.member "
+    "WHERE u.rolname=current_user), ARRAY[]::text[]), "
+    "has_schema_privilege(current_user,'public','USAGE'), has_schema_privilege(current_user,'public','CREATE'), "
+    "has_table_privilege(current_user,'owner_only_pilot_state','SELECT'), "
+    "has_table_privilege(current_user,'owner_only_pilot_state','INSERT'), "
+    "has_table_privilege(current_user,'owner_only_pilot_state','UPDATE'), "
+    "has_table_privilege(current_user,'owner_only_pilot_state','DELETE'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation','SELECT'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation','INSERT'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation','UPDATE'), "
+    "has_table_privilege(current_user,'owner_only_pilot_observation','DELETE'), "
+    "has_table_privilege(current_user,'installations','UPDATE'), "
+    "has_table_privilege(current_user,'installations','DELETE'), "
+    "has_function_privilege(current_user,'owner_only_pilot_lock_installation(text)','EXECUTE'), "
+    "has_function_privilege(current_user,'owner_only_pilot_runtime_read(text,bigint,text)','EXECUTE') "
+    "FROM pg_roles r WHERE r.rolname=current_user"
+)
+PREFLIGHT_NAMES = ["role", "rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls",
+                   "groups", "usage_public", "create_public", "state_select", "state_insert",
+                   "state_update", "state_delete", "obs_select", "obs_insert", "obs_update", "obs_delete",
+                   "inst_update", "inst_delete", "lock_exec", "read_exec"]
+
+
+
+class _CursorAdapter:
+    """psycopg2 cursor adapter that maps one row tuple to a dict by column names."""
+    def __init__(self, cur, names):
+        self.cur = cur
+        self.names = names
+    def fetchone(self):
+        row = self.cur.fetchone()
+        return None if row is None else dict(zip(self.names, row))
+
+
+def _dictrow(cur, names):
+    return _CursorAdapter(cur, names)
+
+
+def _rows_to_dicts(cur, names):
+    return [dict(zip(names, row)) for row in cur.fetchall()]
+
+
+CUR_NAMES = ["obs_epoch", "obs_release", "obs_sha", "revoked", "observed_at", "fresh_until",
+             "state_sha", "state_file_sha", "state_bytes", "authorization_expires_at",
+             "issued_at", "operator_key_id", "state_epoch", "state_release"]
+INST_NAMES = ["id", "epoch", "release", "active"]
+
+
+def _lock_installation(cur, installation_id):
+    cur.execute(LOCK_INSTALLATION_SQL, (installation_id,))
+    rec = _dictrow(cur, INST_NAMES).fetchone()
+    _need(rec is not None, "installation does not exist")
+    return rec
+
+
+def _read_current(cur, installation_id):
+    cur.execute(CURRENT_SQL, (installation_id,))
+    return _dictrow(cur, CUR_NAMES).fetchone()
+
+
+def _db_now(cur):
+    cur.execute(DB_NOW_SQL)
+    row = cur.fetchone()
+    _need(row is not None, "database clock unavailable")
+    return float(row[0])
+
+
+def _assert_operator_role(cur):
+    cur.execute(ROLE_PREFLIGHT_SQL)
+    row = cur.fetchone()
+    _need(row is not None, "operator role preflight: current role is not visible")
+    rec = dict(zip(PREFLIGHT_NAMES, row))
+    _need(rec["role"] == "ats_owner_only_operator_login",
+          "operator role preflight: current_user is not ats_owner_only_operator_login")
+    for k in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls"):
+        _need(rec[k] is False, "operator role preflight: privileged role attribute " + k)
+    _need(set(rec["groups"] or []) == {"ats_owner_only_operator"},
+          "operator role preflight: unexpected role memberships")
+    for k in ("usage_public", "state_select", "state_insert", "obs_select", "obs_insert",
+              "obs_update", "lock_exec"):
+        _need(rec[k] is True, "operator role preflight: required privilege missing " + k)
+    for k in ("create_public", "state_update", "state_delete", "obs_delete", "inst_update",
+              "inst_delete", "read_exec"):
+        _need(rec[k] is False, "operator role preflight: dangerous privilege present " + k)
+    return rec
+
+
+def _check_current(row, reg, installation_id, now_epoch, operator_public_key_pem,
+                   require_unrevoked):
+    """Verify the locked current observation AND its immutable state evidence."""
+    _need(row is not None, "no current owner-only observation for installation")
+    _need(str(reg["id"]) == str(installation_id), "locked installation mismatch")
+    _need(reg["active"] is True, "installation is inactive")
+    _need(row["obs_epoch"] == reg["epoch"] and row["obs_release"] == reg["release"],
+          "observation epoch/release differs from current installation")
+    _need(row["state_epoch"] == reg["epoch"] and row["state_release"] == reg["release"],
+          "state epoch/release differs from current installation")
+    _need(row["obs_sha"] == row["state_sha"], "observation state digest differs from evidence row")
+    if require_unrevoked:
+        _need(row["revoked"] is False, "current observation is revoked")
+    observed = _epoch(row["observed_at"])
+    fresh = _epoch(row["fresh_until"])
+    _need(observed <= now_epoch + FRESH_SECONDS and fresh > now_epoch,
+          "current observation is stale or in the future")
+    state_sha, file_sha = state_digests(row["state_bytes"])
+    _need(state_sha == row["state_sha"], "current state canonical digest mismatch")
+    _need(file_sha == row["state_file_sha"], "current state file digest mismatch")
+    verify_operator_signature(row["state_bytes"], operator_public_key_pem)
+    try:
+        auth = json.loads(bytes(row["state_bytes"]).decode("utf-8")).get("authorization", {})
+        auth_issued = parse_iso(auth.get("issuedAt"))
+        auth_expires = parse_iso(auth.get("expiresAt"))
+    except Exception:
+        raise OperatorError("current state authorization window is invalid") from None
+    _need(auth_issued <= now_epoch < auth_expires, "current state authorization is expired or not yet valid")
+    _need(_epoch(row["authorization_expires_at"]) == auth_expires, "authorization_expires_at column mismatch")
+    return row
+
+
+def _parse_expected_target(value):
+    _need(isinstance(value, str) and value and "/" in value,
+          "OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET must be host:port/dbname")
+    try:
+        u = urlsplit("postgresql://" + value)
+    except Exception:
+        raise OperatorError("invalid OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET") from None
+    port = u.port
+    db = u.path.lstrip("/")
+    _need(u.hostname and port is not None and db and "/" not in db and not u.query and not u.fragment
+          and not u.username and not u.password, "invalid OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET")
+    return u.hostname, int(port), db
+
+
+def _validate_operator_url(url, expected_target, allow_local_insecure=False):
+    _need(isinstance(url, str) and url.strip() == url and url, "operator database URL is missing")
+    p = urlsplit(url)
+    _need(p.scheme in ("postgres", "postgresql") and p.hostname and p.username is not None
+          and p.password is not None and not p.fragment,
+          "operator URL must be a password-bearing postgres URL")
+    port = p.port or 5432
+    db = p.path.lstrip("/")
+    _need(db and p.path == "/" + db, "operator URL database path is missing")
+    eh, ep, ed = _parse_expected_target(expected_target)
+    _need(p.hostname.lower() == eh.lower() and port == ep and db == ed,
+          "operator URL target does not equal OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET")
+    q = parse_qsl(p.query, keep_blank_values=True)
+    qd = dict(q)
+    _need(len(qd) == len(q), "duplicate operator URL option")
+    _need(set(qd) <= {"sslmode", "sslrootcert", "channel_binding"},
+          "operator URL may only carry sslmode, sslrootcert and channel_binding")
+    local = bool(allow_local_insecure) and p.hostname in ("127.0.0.1", "localhost", "::1")
+    if not local:
+        _need(qd.get("sslmode") in ("verify-full", "verify-ca"),
+              "operator URL must set sslmode=verify-full or verify-ca")
+        cert = qd.get("sslrootcert", "")
+        _need(isinstance(cert, str) and cert and os.path.isfile(cert),
+              "operator URL requires an existing sslrootcert path")
+    return {"url": url, "host": p.hostname, "port": port, "database": db,
+            "allow_local_insecure": local}
+
+
+def _operator_connection_config(env=None):
+    env = os.environ if env is None else env
+    url = env.get(ENV_DB)
+    _need(isinstance(url, str) and url.strip(), "OWNER_ONLY_PILOT_OPERATOR_DATABASE_URL is required to apply")
+    expected = env.get(ENV_EXPECTED_TARGET)
+    _need(isinstance(expected, str) and expected and expected.strip() == expected,
+          "OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET is required to pin the operator connection")
+    allow = env.get(ENV_ALLOW_LOCAL_INSECURE) == "1"
+    return _validate_operator_url(url.strip(), expected, allow)
+
+
+def _address_matches(host, port, actual):
+    import socket, ipaddress
+    try:
+        want = {ipaddress.ip_address(ai[4][0]).compressed for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+        got = ipaddress.ip_address(str(actual)).compressed
+        return got in want
+    except Exception:
+        return False
+
+
+def _verify_connected_target(conn, cfg):
+    with conn.cursor() as cur:
+        cur.execute("SELECT current_database(), inet_server_addr()::text, inet_server_port()")
+        row = cur.fetchone()
+    _need(row is not None, "operator connection target could not be read")
+    _need(row[0] == cfg["database"], "operator connection database differs from pinned target")
+    if cfg.get("allow_local_insecure"):
+        return
+    _need(row[1] is not None and _address_matches(cfg["host"], cfg["port"], row[1]),
+          "operator server address differs from pinned target")
+    _need(row[2] is not None and int(row[2]) == cfg["port"], "operator server port differs from pinned target")
+    _need(bool(getattr(conn.info, "ssl_in_use", False)), "operator connection is not TLS")
+
+
+def _conn_for(conn):
+    if conn is not None:
+        return conn, False
+    cfg = _operator_connection_config()
+    try:
+        import psycopg2
+    except Exception:
+        raise OperatorError("psycopg2 is required to apply operator commands") from None
+    try:
+        conn = psycopg2.connect(cfg["url"], connect_timeout=10)
+    except Exception:
+        raise OperatorError("operator database connection failed") from None
+    try:
+        _verify_connected_target(conn, cfg)
+    except Exception:
+        conn.close()
+        raise
+    return conn, True
+
+
+def rotate(conn=None, now_epoch=None, operator_public_key_pem=None, state_bytes=None):
+    """Atomic operator rotation: lock current identity, verify, insert NEW state only."""
+    _require_enabled()
+    now = float(time.time() if now_epoch is None else now_epoch)
+    _need(operator_public_key_pem is not None and state_bytes is not None,
+          "operator public key and state bytes are required")
+    verify_operator_signature(state_bytes, operator_public_key_pem)
+    state = json.loads(bytes(state_bytes).decode("utf-8"))
+    scope = state["authorization"]["scope"]
+    installation_id = scope["installationId"]
+    installation_epoch = scope["installationEpoch"]
+    release = scope["activeReleaseDigest"]
+    validate_authorization_window(state, now)  # expiry/not-yet-valid before any insert
+    own = conn is None
+    conn, own = _conn_for(conn)
+    try:
+        with conn.cursor() as cur:
+            _assert_operator_role(cur)
+            reg = _lock_installation(cur, installation_id)
+            _need(reg["active"] is True, "installation is inactive")
+            _need(reg["epoch"] == installation_epoch and reg["release"] == release,
+                  "state epoch/release differs from locked installation")
+            current = _read_current(cur, installation_id)
+            if current is not None:
+                _check_current(current, reg, installation_id, now, operator_public_key_pem,
+                               require_unrevoked=False)
+                _need(float(validate_authorization_window(state, now)[0]) >=
+                      parse_iso(json.loads(bytes(current["state_bytes"]).decode("utf-8"))
+                                ["authorization"]["issuedAt"]),
+                      "old state replay: new state authorization predates current state")
+            else:
+                cur.execute(STATE_COUNT_SQL, (installation_id,))
+                count = cur.fetchone()[0]
+                _need(count == 0, "state evidence exists without a current observation; refuse restore")
+            cur.execute(STATE_EXISTS_SQL, (installation_id, state_sha := state_digests(state_bytes)[0]))
+            _need(cur.fetchone() is None,
+                  "state digest already exists (replay/revoked state cannot be restored)")
+            digests = state_digests(state_bytes)
+            _need(digests[0] == state_sha, "state digest changed during rotation")
+            cur.execute(INSERT_STATE_SQL, (installation_id, installation_epoch, release,
+                                            state_sha, digests[1], bytes(state_bytes),
+                                            state["authorization"]["expiresAt"],
+                                            state["authorization"]["issuedAt"],
+                                            state["operatorSignature"]["keyId"]))
+            inserted = cur.fetchone()
+            _need(inserted is not None, "state insert did not create a new row")
+            cur.execute(UPSERT_OBS_SQL, (installation_id, installation_epoch, release,
+                                          state_sha, now, now + FRESH_SECONDS))
+            _need(cur.fetchone() is not None, "observation upsert failed")
+        conn.commit()
+        return {"ok": True, "action": "rotate", "installationId": installation_id,
+                "stateSha256": state_sha, "observedAt": now, "freshUntil": now + FRESH_SECONDS}
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+        raise
+    finally:
+        if own: conn.close()
+
+
+def refresh(conn=None, now_epoch=None, operator_public_key_pem=None, installation_id=None):
+    """Refresh exactly one current matching observation; no blind restamp."""
+    _require_enabled()
+    now = float(time.time() if now_epoch is None else now_epoch)
+    _need(operator_public_key_pem is not None and installation_id, "operator key and installation id required")
+    conn, own = _conn_for(conn)
+    try:
+        with conn.cursor() as cur:
+            _assert_operator_role(cur)
+            reg = _lock_installation(cur, installation_id)
+            current = _read_current(cur, installation_id)
+            _need(current is not None, "no current observation to refresh")
+            _check_current(current, reg, installation_id, now, operator_public_key_pem,
+                           require_unrevoked=True)
+            cur.execute(REFRESH_SQL, (now, now + FRESH_SECONDS, installation_id,
+                                       current["state_epoch"], current["state_release"],
+                                       current["state_sha"], now))
+            _need(cur.fetchone() is not None, "refresh matched no current observation row")
+        conn.commit()
+        return {"ok": True, "action": "refresh", "installationId": installation_id,
+                "stateSha256": current["state_sha"], "observedAt": now,
+                "freshUntil": now + FRESH_SECONDS}
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+        raise
+    finally:
+        if own: conn.close()
+
+
+def revoke(conn=None, now_epoch=None, installation_id=None, reason=None):
+    _require_enabled()
+    now = float(time.time() if now_epoch is None else now_epoch)
+    _need(installation_id and isinstance(reason, str) and reason.strip(),
+          "installation id and reason required")
+    conn, own = _conn_for(conn)
+    try:
+        with conn.cursor() as cur:
+            _assert_operator_role(cur)
+            _lock_installation(cur, installation_id)
+            cur.execute(REVOKE_SQL, (now, reason.strip(), now, now + FRESH_SECONDS, installation_id))
+            _need(cur.fetchone() is not None, "revocation matched no observation row")
+        conn.commit()
+        return {"ok": True, "action": "revoke", "installationId": installation_id,
+                "reason": reason.strip()}
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+        raise
+    finally:
+        if own: conn.close()
+
+
+def recover(conn=None, operator_public_key_pem=None, state_bytes=None):
+    """Recovery path after a stale/missing observation, expired prior auth or epoch change.
+
+    Strict rotate/refresh are unchanged. Recovery still locks the active current
+    installation and requires a DISTINCT fresh authorization whose scope matches
+    its epoch/release; it never reads the previous state as authority. Prior states
+    stay immutable/inert, existing digests and re-used authorizations are refused.
+    """
+    _require_enabled()
+    _need(operator_public_key_pem is not None and state_bytes is not None,
+          "operator public key and state bytes are required")
+    verify_operator_signature(state_bytes, operator_public_key_pem)
+    state = json.loads(bytes(state_bytes).decode("utf-8"))
+    auth = state.get("authorization") or {}
+    scope = auth.get("scope") or {}
+    installation_id = scope.get("installationId")
+    installation_epoch = scope.get("installationEpoch")
+    release = scope.get("activeReleaseDigest")
+    _need(isinstance(installation_id, str) and installation_id,
+          "state scope installationId is missing")
+    own = conn is None
+    conn, own = _conn_for(conn)
+    try:
+        with conn.cursor() as cur:
+            _assert_operator_role(cur)
+            now = _db_now(cur)
+            validation = validate_state_for_installation(
+                state_bytes, installation_id, installation_epoch, release, now)
+            issued, expires = validation["issued_epoch"], validation["expires_epoch"]
+            reg = _lock_installation(cur, installation_id)
+            _need(reg["active"] is True, "installation is inactive")
+            _need(reg["epoch"] == installation_epoch and reg["release"] == release,
+                  "recovery state epoch/release differs from locked active installation")
+            cur.execute(STATE_COUNT_SQL, (installation_id,))
+            count_row = cur.fetchone()
+            _need(count_row is not None and int(count_row[0]) > 0,
+                  "no prior owner-only state evidence; use rotate for initial install")
+            digests = (validation["state_sha256"], validation["state_file_sha256"])
+            state_sha = digests[0]
+            cur.execute(STATE_EXISTS_SQL, (installation_id, state_sha))
+            _need(cur.fetchone() is None,
+                  "state digest already exists (replay/revoked/superseded state cannot be restored)")
+            cur.execute(STATE_HISTORY_SQL, (installation_id,))
+            prior = cur.fetchall()
+            _need(len(prior) > 0, "no prior owner-only state evidence for recovery")
+            new_auth_sha = hashlib.sha256(canonical_bytes(auth)).hexdigest()
+            new_ref = auth.get("authorizationRef")
+            newest_issued = -1.0
+            for _, old_bytes in prior:
+                try:
+                    old = json.loads(bytes(old_bytes).decode("utf-8"))
+                except Exception:
+                    raise OperatorError("prior state evidence is invalid") from None
+                old_auth = old.get("authorization") or {}
+                newest_issued = max(newest_issued, parse_iso(old_auth.get("issuedAt")))
+                _need(hashlib.sha256(canonical_bytes(old_auth)).hexdigest() != new_auth_sha,
+                      "recovery authorization is not distinct from prior state")
+                if isinstance(new_ref, str) and new_ref and old_auth.get("authorizationRef") == new_ref:
+                    _need(False, "recovery authorizationRef was already used")
+            _need(issued > newest_issued,
+                  "recovery authorization is not strictly newer than every prior state")
+            cur.execute(INSERT_STATE_SQL, (installation_id, installation_epoch, release,
+                                            state_sha, digests[1], bytes(state_bytes),
+                                            auth["expiresAt"], auth["issuedAt"],
+                                            state["operatorSignature"]["keyId"]))
+            _need(cur.fetchone() is not None, "recovery state insert did not create a new row")
+            cur.execute(UPSERT_OBS_SQL, (installation_id, installation_epoch, release,
+                                          state_sha, now, now + FRESH_SECONDS))
+            _need(cur.fetchone() is not None, "recovery observation upsert failed")
+        conn.commit()
+        return {"ok": True, "action": "recover", "installationId": installation_id,
+                "stateSha256": state_sha, "observedAt": now, "freshUntil": now + FRESH_SECONDS}
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+        raise
+    finally:
+        if own: conn.close()
+
+
+def disable(conn=None, now_epoch=None, installation_id=None, reason=None):
+    """Non-destructive disable: revoke observation only; immutable states untouched."""
+    out = revoke(conn=conn, now_epoch=now_epoch, installation_id=installation_id, reason=reason)
+    return {**out, "action": "disable"}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="command")
+    rot = sub.add_parser("rotate")
+    rot.add_argument("--state-file", required=True)
+    rot.add_argument("--operator-public-key", required=True)
+    rot.add_argument("--apply", action="store_true")
+    rf = sub.add_parser("refresh")
+    rf.add_argument("--installation-id", required=True)
+    rf.add_argument("--operator-public-key", required=True)
+    rf.add_argument("--apply", action="store_true")
+    rv = sub.add_parser("revoke")
+    rv.add_argument("--installation-id", required=True)
+    rv.add_argument("--reason", required=True)
+    rv.add_argument("--apply", action="store_true")
+    rc = sub.add_parser("recover")
+    rc.add_argument("--state-file", required=True)
+    rc.add_argument("--operator-public-key", required=True)
+    rc.add_argument("--apply", action="store_true")
+    dis = sub.add_parser("disable")
+    dis.add_argument("--installation-id", required=True)
+    dis.add_argument("--reason", required=True)
+    dis.add_argument("--apply", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        if args.command == "rotate":
+            raw = open(args.state_file, "rb").read()
+            pub = open(args.operator_public_key, "r", encoding="utf-8").read()
+            state = json.loads(raw)
+            sc = state["authorization"]["scope"]
+            now = time.time()
+            validate_authorization_window(state, now)
+            verify_operator_signature(raw, pub)
+            print(json.dumps({"command": "rotate", "installationId": sc["installationId"],
+                              "stateSha256": state_digests(raw)[0], "apply": bool(args.apply)}, sort_keys=True))
+            if args.apply:
+                rotate(None, now_epoch=now, operator_public_key_pem=pub, state_bytes=raw)
+            return 0
+        if args.command == "refresh":
+            print(json.dumps({"command": "refresh", "installationId": args.installation_id,
+                              "apply": bool(args.apply)}, sort_keys=True))
+            if args.apply:
+                pub = open(args.operator_public_key, "r", encoding="utf-8").read()
+                refresh(None, now_epoch=time.time(), operator_public_key_pem=pub,
+                        installation_id=args.installation_id)
+            return 0
+        if args.command == "revoke":
+            print(json.dumps({"command": "revoke", "installationId": args.installation_id,
+                              "reason": args.reason, "apply": bool(args.apply)}, sort_keys=True))
+            if args.apply:
+                revoke(None, now_epoch=time.time(), installation_id=args.installation_id,
+                       reason=args.reason)
+            return 0
+        if args.command == "recover":
+            raw = open(args.state_file, "rb").read()
+            pub = open(args.operator_public_key, "r", encoding="utf-8").read()
+            state = json.loads(raw)
+            sc = state["authorization"]["scope"]
+            print(json.dumps({"command": "recover", "installationId": sc["installationId"],
+                              "stateSha256": state_digests(raw)[0], "apply": bool(args.apply)}, sort_keys=True))
+            if args.apply:
+                recover(None, operator_public_key_pem=pub, state_bytes=raw)
+            return 0
+        if args.command == "disable":
+            print(json.dumps({"command": "disable", "installationId": args.installation_id,
+                              "reason": args.reason, "apply": bool(args.apply)}, sort_keys=True))
+            if args.apply:
+                disable(None, now_epoch=time.time(), installation_id=args.installation_id,
+                        reason=args.reason)
+            return 0
+        ap.print_help(); return 2
+    except OperatorError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

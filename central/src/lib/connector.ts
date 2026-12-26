@@ -1,11 +1,23 @@
 import {randomBytes,randomUUID} from 'node:crypto'
 import type {NextRequest} from 'next/server'
 import {db,hex,hash,open,seal,key,portalHeaders,mac,origin,cookie,check,read,type Account} from './core'
+import type {OwnerLaunchAssertion} from './owner-launch-assertion'
 
-type Session=Account&{token_hash:string;tab_hash:string;sealed:string}
+type Session=Account&{token_hash:string;tab_hash:string;sealed:string;owner_launch_assertion?:OwnerLaunchAssertion}
 const chunk=2*1024*1024
 export const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 export const csrf=(s:Session)=>mac(key(s),'ats.csrf.v1\n'+s.token_hash)
+function sealedSession(s:Session):{grant:string;owner_launch_assertion?:OwnerLaunchAssertion}{
+ const raw=open('grant/'+s.id+'/'+s.token_hash,s.sealed).toString()
+ if(raw.startsWith('{')){
+  try{
+   const v=JSON.parse(raw)
+   if(v&&typeof v.grant==='string'&&(v.ownerLaunchAssertion===undefined||typeof v.ownerLaunchAssertion==='object'))
+    return {grant:v.grant,...(v.ownerLaunchAssertion===undefined?{}:{owner_launch_assertion:v.ownerLaunchAssertion})}
+  }catch{}
+ }
+ return {grant:raw}
+}
 export async function session(req:NextRequest,path:string){
  const token=req.cookies.get(cookie)?.value
  check(new URL(req.url).origin===origin()&&hex(token),401)
@@ -19,6 +31,9 @@ export async function session(req:NextRequest,path:string){
   check(req.headers.get('origin')===origin())
   if(path!=='exchange')check(req.headers.get('x-ats-csrf')===csrf(s))
  }
+ // New sessions seal {grant, ownerLaunchAssertion}; legacy sessions seal grant only.
+ // Decode assertion for the owner-only gate; never reject legacy sessions here.
+ try{const q=sealedSession(s);if(q.owner_launch_assertion!==undefined)(s as any).owner_launch_assertion=q.owner_launch_assertion}catch{}
  return s
 }
 export async function uploadPart(req:NextRequest,s:Session,id:string,part:string){
@@ -68,7 +83,7 @@ export async function connect(req:NextRequest,s:Session,path:string){
  if(method!=='GET')check(path==='assets'?type.startsWith('multipart/form-data;'):type.startsWith('application/json'),400)
  const op=method!=='GET'&&!['pending','exchange','ack','logout'].includes(path)?randomUUID():null
  if(op)await db().query('INSERT INTO operations(installation,op,action,request_hash) VALUES($1,$2,$3,$4)',[s.id,op,path,hash(data)])
- const grant=open('grant/'+s.id+'/'+s.token_hash,s.sealed).toString()
+ const {grant}=sealedSession(s)
  const raw=JSON.stringify({grant,method,path,query,contentType:type,payload:data.toString('base64'),
   serviceScope:s.scope,requestNonce:randomBytes(16).toString('hex')})
  const stamp=String(Math.floor(Date.now()/1000))

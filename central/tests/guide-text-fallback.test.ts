@@ -34,9 +34,16 @@ test('central Workspace gates the video guide on guideBase and offers the writte
 });
 
 test('central route advertises guideBase only when the media manifest hash matches', () => {
-  assert.match(route, /const media=!!s\.media_hash&&s\.media_hash===process\.env\.ATS_MEDIA_MANIFEST_SHA256/);
-  assert.match(route, /guideBase:media\?'\/api\/ad-to-text\/guides':''/);
-  assert.match(route, /if\(method==='GET'&&parts\[0\]==='guides'\)\{\s*check\(media&&parts\.length===2,404\)\s*return await guide\(parts\[1\],req\.headers\.get\('range'\)\)/);
+  assert.match(route, /const stockMedia=!!s\.media_hash&&s\.media_hash===process\.env\.ATS_MEDIA_MANIFEST_SHA256/);
+  assert.match(route, /if\(ownerOnlyStoreEnabled\(\)\)\{/);
+  assert.match(route, /loadOwnerOnlyStateForSession\(s,Date\.now\(\)\)/);
+  assert.match(route, /check\(stockMedia,404\)/);
+  assert.match(route, /if\(ownerState\)guideBase=ownerOnlyGate\(s,null,\{state:ownerState\}\)\.guideBase/);
+  assert.match(route, /else if\(stockMedia\)guideBase='\/api\/ad-to-text\/guides'/);
+  // The owner-only gate is authoritative for an owner-only state and the stock
+  // route is unchanged otherwise (no stock bypass for an owner-only library).
+  assert.ok(route.includes('check(stockMedia,404)'));
+  assert.equal((route.match(/loadOwnerOnlyStateForSession\(/g) ?? []).length, 2);
 });
 
 test('central media 404 message matches the written-guide fallback', () => {
