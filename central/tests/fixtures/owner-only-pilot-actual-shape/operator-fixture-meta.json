@@ -1,0 +1,14 @@
+{
+  "canonicalPayloadSha256": "a9b1c2ae9cecad509b41558dbff047e069bcaa99a4910fd3b5ef50e1820975ce",
+  "stateFileSha256": "f65a1079c41831bc2664eded9ccc114ccdaaa09451b8c88ccfbe9ef4e538d5f5",
+  "scopeSha256": "c9156a1d3203289e8f04504318741f545d497cb7ddaf2f8a05958944f5b5a06c",
+  "operatorSignerSpkiSha256": "8d54c52de183120a1fd8774b27b7fa28ed272e8a4c0c12e34bafbd8011cf026b",
+  "manifestSha256": "d8b2cd4213d89f7f50b8630075e1fc5cd323423ad5342dd9b3f4262ec5b036d5",
+  "indexSha256": "f56e053389da460290b38776537421c5914ba2bd41ce3e8e52cb85f44e2a00bb",
+  "ownerApprovalSha256": "6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+  "protectedGhlReceiptSha256": "9ff7ef20161e87a47f482d34dbeb36746d4ebd9d894c6d27eee19e48f333b79a",
+  "signingKeySpkiSha256": "174d8afbe8ec8392780209e4c02dbaccf3199f28c8dd43dc94ce8d7162549e3e",
+  "asOf": 1798311600.0,
+  "schema": "ats.owner-only-pilot-operator-fixture-meta.v1",
+  "syntheticOnly": true
+}

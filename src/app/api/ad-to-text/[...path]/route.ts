@@ -79,7 +79,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
    if(!call)return json({ok:true});
    return dispatch(call.req,{params:Promise.resolve({path:call.path})},true);
   }
-  if(action==='portal-start'&&!delegated)return json(await start(db,p,JSON.parse((await body(req,2048)).toString())));
+  if(action==='portal-start'&&!delegated)return json(await start(db,p,JSON.parse((await body(req,2048)).toString()),t));
   if(!write){
    if(path.length===2&&path[0]==='guides'&&p.guideBase==='/api/ad-to-text/guides')return await guide(path[1],req.headers.get('range'));
    if(action==='session'){

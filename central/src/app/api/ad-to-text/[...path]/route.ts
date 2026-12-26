@@ -2,6 +2,8 @@ import {NextResponse,type NextRequest} from 'next/server'
 import {headers,check,refuse,cookie,db} from '@/lib/core'
 import {session,connect,record,uploadPart,csrf} from '@/lib/connector'
 import {guide} from '@/lib/media'
+import {ownerOnlyGate} from '@/lib/owner-only-pilot'
+import {ownerOnlyStoreEnabled,loadOwnerOnlyStateForSession} from '@/lib/owner-only-pilot-store'
 
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
@@ -12,9 +14,22 @@ async function handle(req:NextRequest,context:Context){
   const parts=(await context.params).path,path=parts.join('/'),method=req.method
   check(parts.every(k=>/^[a-zA-Z0-9.-]+$/.test(k)),404)
   const s=await session(req,path)
-  const media=!!s.media_hash&&s.media_hash===process.env.ATS_MEDIA_MANIFEST_SHA256
+  const stockMedia=!!s.media_hash&&s.media_hash===process.env.ATS_MEDIA_MANIFEST_SHA256
   if(method==='GET'&&parts[0]==='guides'){
-   check(media&&parts.length===2,404)
+   check(parts.length===2,404)
+   if(ownerOnlyStoreEnabled()){
+    // Owner-only pilot: the signed owner binding is authoritative for an owner-only
+    // library; a stock media_hash must not bypass the owner gate.
+    const ownerState=await loadOwnerOnlyStateForSession(s,Date.now())
+    if(ownerState){
+     check(ownerOnlyGate(s,{name:parts[1],range:req.headers.get('range')},{state:ownerState}).allow,404)
+     return await guide(parts[1],req.headers.get('range'))
+    }
+    // An owner-launched session (signed provenance assertion) may never fall back to
+    // the stock media path: no current state -> deny.
+    if(s.owner_launch_assertion)check(false,404)
+   }
+   check(stockMedia,404)
    return await guide(parts[1],req.headers.get('range'))
   }
   if(method==='POST'&&parts[0]==='upload'&&parts.length===3){
@@ -46,8 +61,16 @@ async function handle(req:NextRequest,context:Context){
   if(res.ok&&path==='session'){
    check(value.companyId===s.scope.companyId&&value.locationId===s.scope.locationId&&value.workspaceId===s.scope.workspaceId&&
      value.companyName===s.business&&value.userId===s.owner_hash)
+   let guideBase=''
+   if(ownerOnlyStoreEnabled()){
+    // Query the owner-only store only for this eligible session request. If an owner-only
+    // state exists, its gate is authoritative (stock media_hash cannot bypass it).
+    const ownerState=await loadOwnerOnlyStateForSession(s,Date.now())
+    if(ownerState)guideBase=ownerOnlyGate(s,null,{state:ownerState}).guideBase
+    else if(!s.owner_launch_assertion&&stockMedia)guideBase='/api/ad-to-text/guides'
+   }else if(stockMedia)guideBase='/api/ad-to-text/guides'
    Object.assign(value,{csrf:csrf(s),installationId:s.id,commandOrigin:s.scope.origin,boardUrl:s.scope.origin+'/tasks/all',
-    guideBase:media?'/api/ad-to-text/guides':''})
+    guideBase})
   }
   await record(s,op,res.status,value)
   return Response.json(value,{headers,status:res.status})

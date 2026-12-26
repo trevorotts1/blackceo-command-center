@@ -12,10 +12,13 @@ export async function POST(req:Request){
   // The deletion is the redemption. A concurrent or repeated request gets no row.
   const row=(await db().query("DELETE FROM launches l USING installations i WHERE l.code_hash=$1 AND l.installation=i.id AND i.active AND l.epoch=i.epoch AND l.expires>now() RETURNING l.*",[id])).rows[0]
   check(row)
-  const {grant,campaignId,ticket}=JSON.parse(open('launch/'+row.installation+'/'+id,row.sealed).toString())
+  const {grant,campaignId,ticket,ownerLaunchAssertion}=JSON.parse(open('launch/'+row.installation+'/'+id,row.sealed).toString())
   const token=random(),tab=random(),session=hash(token),nonce=random()
+  const sealed=grant===undefined?undefined:ownerLaunchAssertion===undefined
+    ?seal('grant/'+row.installation+'/'+session,grant)
+    :seal('grant/'+row.installation+'/'+session,JSON.stringify({grant,ownerLaunchAssertion}))
   await db().query("INSERT INTO sessions VALUES($1,$2,$3,$4,$5,now()+interval '30 minutes')",
-    [session,row.installation,row.epoch,hash(tab),seal('grant/'+row.installation+'/'+session,grant)])
+    [session,row.installation,row.epoch,hash(tab),sealed])
   const target='/ad-to-text'+(campaignId?'?campaignId='+encodeURIComponent(campaignId):'')+(ticket?'#ticket='+encodeURIComponent(ticket):'')
   const data=JSON.stringify([tab,row.installation,target]).replace(/</g,'\\u003c')
   const res=new NextResponse('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Opening Ad to Text</title><p>Opening your campaign…</p><script nonce="'+nonce+'">const [tab,installation,target]='+data+';sessionStorage.setItem("ats.workspace",tab);sessionStorage.setItem("ats.installation",installation);location.replace(target)</script></html>',

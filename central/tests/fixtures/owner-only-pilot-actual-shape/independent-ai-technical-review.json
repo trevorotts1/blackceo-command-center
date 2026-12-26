@@ -1,0 +1,534 @@
+{
+  "schema": "ats.guide-independent-ai-pilot-technical-review.v1",
+  "reviewerIdentity": "Synthetic independent AI technical reviewer",
+  "reviewStartUtc": "2026-12-26T18:00:00+00:00",
+  "reviewCompletedUtc": "2026-12-26T18:05:00+00:00",
+  "productionIndependence": {
+    "createdOriginalRecordings": false,
+    "editedOriginalRecordings": false,
+    "assembledOriginalRecordings": false,
+    "priorRole": "Synthetic fixture independence statement; no real claim."
+  },
+  "scope": "Synthetic private pilot technical review only",
+  "pinnedManifest": {
+    "path": "synthetic/library/manifest.json",
+    "sha256": "d8b2cd4213d89f7f50b8630075e1fc5cd323423ad5342dd9b3f4262ec5b036d5"
+  },
+  "pinnedPreReleaseManifest": {
+    "path": "synthetic/pre-release.json",
+    "sha256": "061630604af23b562935df6ec38a9e9ea78d5b44bb3c2631ba7ef94b7a67f3ae"
+  },
+  "originalProtectedReceipt": {
+    "path": "synthetic/protected.json",
+    "sha256": "9ff7ef20161e87a47f482d34dbeb36746d4ebd9d894c6d27eee19e48f333b79a"
+  },
+  "methods": [
+    "Synthetic decode check",
+    "Synthetic frame check",
+    "Synthetic caption check"
+  ],
+  "scopeDefinitions": {
+    "artifactIdentity": "Synthetic definition for artifactIdentity",
+    "spokenMeaning": "Synthetic definition for spokenMeaning",
+    "timing": "Synthetic definition for timing",
+    "framing": "Synthetic definition for framing",
+    "captions": "Synthetic definition for captions"
+  },
+  "clipCount": 13,
+  "technicalPassCounts": {
+    "artifactIdentity": 13,
+    "spokenMeaning": 13,
+    "timing": 13,
+    "framing": 13,
+    "captions": 13
+  },
+  "cues": 72,
+  "estimatedBoundaries": 144,
+  "maxAbsoluteCueBoundaryDifferenceMs": 460,
+  "limitations": [
+    "SYNTHETIC FIXTURE ONLY",
+    "No human review claimed"
+  ],
+  "rightsReviewed": false,
+  "humanIndependentReview": false,
+  "releaseQualification": false,
+  "supportingEvidence": {
+    "freshDecodeAndAssetChecks": {
+      "path": "synthetic/evidence/fresh-decode.json",
+      "sha256": "7ede1c79fba2f8bde41847a8022560300a703d37aee84b4db9a94e2427cd6646"
+    },
+    "freshUnpromptedAsr": {
+      "path": "synthetic/evidence/asr.json",
+      "sha256": "cf7843c4e8a79c87d8f9f34fa45cca69739620f4d4084fed52839836c644a89d"
+    },
+    "styleWordBoundary": {
+      "path": "synthetic/evidence/style-word.json",
+      "sha256": "893a4b20d6bdf26681ee40b193b5b5e3be706ead11131bf915e90b26639fcb84"
+    },
+    "frameSheets": {
+      "frames-01.png": {
+        "path": "synthetic/evidence/frames-01.png",
+        "sha256": "3bda7a6ab2698968ad241f5f12eac0e7bb139e567bb4c293589bc8daa0282dfd"
+      },
+      "frames-02.png": {
+        "path": "synthetic/evidence/frames-02.png",
+        "sha256": "71b880b7aa6b132e8d04ad72d31a23c3aef6b20d9a2736162ce49caad699b81c"
+      },
+      "frames-03.png": {
+        "path": "synthetic/evidence/frames-03.png",
+        "sha256": "a0638e19eb6905990aaa264bb66a42f8da4ad97adf19cd6632e33f262b7e6960"
+      }
+    },
+    "priorAsr": {
+      "path": "synthetic/evidence/prior-asr.json",
+      "sha256": "ea7a24799f1d4aab62857064b6fdd50556a91f0b10e25c16f042093dff20be5a"
+    },
+    "recentLocalOwnerUi": {
+      "path": "synthetic/evidence/owner-ui.json",
+      "sha256": "3ccde49508552123e2825b0c37056dbbb60ae38c3e42848209a2d45682d2ee4d"
+    },
+    "localCaptionFallbackAndRetry": {
+      "path": "synthetic/evidence/caption-retry.json",
+      "sha256": "fc945feab8861884e71a4002de88f1432d6c5ebd755583877f5b0ae9706e6294"
+    },
+    "ownerApprovalReferenceOnly": {
+      "path": "synthetic/owner-approval.json",
+      "sha256": "6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726"
+    },
+    "legacyReadinessReferenceOnly": {
+      "path": "synthetic/legacy-readiness.json",
+      "sha256": "f5f03f774cd3a0359ba1afd3c363cfd64feed42f37a3357bdf6b63c398baa761"
+    }
+  },
+  "clips": {
+    "offer": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "223da03958f894bc176e63482e76fdcaacb9cb1c4e00e7b6569e7bbf5e50abc6",
+        "jpg": "ae9a22dad8b76c8730fa7bb6f51fa2f9efc84422c3b36dac8d9a3234982229bf",
+        "vtt": "12f02c52491e712bd0a325dcf37246102829a41285b8e862cbef3fce06a4d442",
+        "txt": "9c3d52c47328440428c712e97430b4577ca47c9e58ebf2d5d0ad50e6b6f41fe1"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for offer.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 12.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for offer.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "audience": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "5ed266897e2ec937b63d050f755fcdde2c46e5404b78898eaef1b4d83cc2d33f",
+        "jpg": "9864793f9eb3c9a5c2e05dc6e524f2a824da355d36d7785bf7712958b4a95604",
+        "vtt": "3db0086e29962e34aca54abfd143e9564b7a19e09b774cb11d865ef3c6584d4b",
+        "txt": "9c149e7ec32661783d23a118f3f3046c923e7d531970f67d8e5aa499fdedf636"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for audience.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 12.5,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for audience.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "goal": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "113a99f733e1920b014f8872e0ef72aa4c8c2212ad637c512f6dc3393567aeff",
+        "jpg": "c36e9d1b69640a950150403cb2291f1f6f3dc68df5905dc3c36af4ab74354e8b",
+        "vtt": "e6e7c92a6461b1ce82d89f37d6450a575072a8162c66f8579f8734b0dd1fa861",
+        "txt": "2c0cf60c7de0ce0dec9285cb7c6102c59b17d7e442e4defe5b68abea2981e110"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for goal.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 13.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for goal.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "line": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "12abec1f241c3d242f0bcba8260f9f9f18ec3412befd540f44b1f4e0ac115f22",
+        "jpg": "409b53f1bebfb023d7a6fc5d605ef25dcc8e599fea709933a3aa59405df902df",
+        "vtt": "02a5e266e914a075c7d4421e696d46e08402d5b9f64faf77235f9ad962550006",
+        "txt": "67a31638199d4301e2627d3f29ebda85b45e913938654f52313c501d81c5c26b"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for line.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 13.5,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for line.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "draft": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "42119556f7aa872d086b718898d1aa8813da84f4cd9a6d916c0976ba8c976245",
+        "jpg": "84ce1aa735537736d2716c867a0928deb6faa1dce73bc3979e0c445133250b5e",
+        "vtt": "275f07396784018c438e5dd9293564ae7fe93b6bb3ffcd715580da94d5cda617",
+        "txt": "ffa4b068c38d3471f41554420a818247f0d7d29b5ba2b9943d6b9c43a4d0a4fc"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for draft.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 14.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for draft.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "reply": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "c25b4a4bedf20e42f5ee7400a769f846d84e0a264bebbaafa23b47e936384aea",
+        "jpg": "7baeabc4f7aadc54f89d01329114e21f9691b7e6ed084ee25c92406e38f823a6",
+        "vtt": "e250d69de2dedac764b6cab4597e57bd7295d39dd3e3ecb99910d732c3ff9231",
+        "txt": "04a7822564460871f6a70115566ee5bd45310f5f8d678ab33e202b074dd62827"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for reply.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 14.5,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for reply.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "voice": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "82367245780b63ec01b361a97ed504b2d15605c662d68db7547189f68ee5f8dd",
+        "jpg": "91e5eaa3162d403531677c44dc43a35a3c52db7949c58121f7d3cccca2408a2e",
+        "vtt": "7179ba9c34031593d42e8a4ebb7088a58d3339d4f62e56e85e60e2e1a2def823",
+        "txt": "1e2c381b0209127e1d67873c164bee726d90d1c83d85e79a05b5f40215b146d1"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for voice.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 15.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for voice.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "objection": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "4f0f844f10e44ea59444f38800808a73918fb15699a79ea2517ed2f332527e74",
+        "jpg": "f8f225c861c843b2ec8e15332e5de84621c77b97089f44218b1b3d9c2c1c9fc2",
+        "vtt": "e3328237eab1546b16eeb1b0b8ab4f135c5e50edad395ebb86647a52b8b95e85",
+        "txt": "a0162ac2ba9666a2acac9bfb7068fd2502e445e5ee01e5fe6eafdf43f36b747a"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for objection.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 15.5,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for objection.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "destination": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "2544f00d330d19c6435144be5fe028166477a8aa42541d5f1aefe28fc1643a1f",
+        "jpg": "5638361e7ffbabc90586dea3627dc13369ead448e3b0326e84a229e4645bb121",
+        "vtt": "7553a8c805be672644cf3d6c69a1d28acc5f11b9a8bc524188bdcecf757e7365",
+        "txt": "4af9e2ebf015f840f99435e570254e2f3ea5f738e413da7e183414b66179c654"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for destination.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 16.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for destination.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "style": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "fedf9b0e915e52ae022bfa7169a4dfcc1906b2600239f062ea5fd23d632a0c44",
+        "jpg": "fe55308c3535b709a6a5e8f7863b96bd8e13533162cca0a0d855b7df51f66453",
+        "vtt": "bed19c76fe90117e90c25c61bc823365c40139ea700fe9f280afee1ca4ab1943",
+        "txt": "f0f6ef930fef286b1caf20eb78147ffbefd6f67f2df5866e7c9d37e3740e8283"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for style.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 16.5,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for style.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "review": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "c5b99d05309a32045d5f54475fd21128991f48f04906b926a44838504ce9b26c",
+        "jpg": "67a8253dcd5200102d46b07be4484f17dc8795cc3f6d770e4f74afb7cc2b1788",
+        "vtt": "3561da728c0bfe8b04b7c2967b673001859c893ea8204563fefe4f04d2151e9e",
+        "txt": "f3e74670f81d4ca1bd7043843d4b3bfd1de845b5455b733ee18301d3991e40ce"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for review.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 17.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for review.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "qualify": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "a41267cda7b199634ab62a654d5391faf5deb12eca67fe1e9bcf15c4b892ef5b",
+        "jpg": "b9f9d241329fad504d142e9e8dd872453c41b49585b3f726c8bbe81c9dcdbfe4",
+        "vtt": "95310aec88ed5a1d5a2d46034b022d347ffd66df5ddd8b94fbd69341a7668ab3",
+        "txt": "7b26a8971b80f35c2d1a86aa2b66539046d4ff97e384ea29e20030c0adde7bdd"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for qualify.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 17.5,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for qualify.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    },
+    "sale": {
+      "technicalPass": {
+        "artifactIdentity": true,
+        "spokenMeaning": true,
+        "timing": true,
+        "framing": true,
+        "captions": true
+      },
+      "fileSha256": {
+        "mp4": "e9d13bf3c6de96adee50ae96e92821478ddc187b34bc88a469e8c372460ffd3d",
+        "jpg": "50a3054e8f4c6e2bc21c91d238c25728157e4a7012cb39f65b820905ba648551",
+        "vtt": "9c66fca5d6425c09730eb3dffc8c66aeacbd2ed79380dcd22c3286841f7f57a7",
+        "txt": "db01b535b9f4dbcc69be2f0ad5f67fc3d8e555503f37e8671393ecc930ef7646"
+      },
+      "speechReviewedViaASR": true,
+      "wordForWordHumanListen": false,
+      "recognizedMeaning": "Synthetic recognized meaning for sale.",
+      "ASRAlignmentDifferences": [],
+      "measuredCues": 5,
+      "estimatedBoundaries": 10,
+      "unresolvedBoundaries": [],
+      "maxAbsoluteCueBoundaryDifferenceMs": 180,
+      "durationSeconds": 18.0,
+      "sampleSeconds": [
+        0.25,
+        1.25,
+        2.25
+      ],
+      "framingNote": "Synthetic framing note for sale.",
+      "captionsExactAgainstPinnedScriptAndVTT": true,
+      "verbatimAudioToCaptionsUncertainty": null,
+      "supplementalLocalBrowserGuideCheck": false
+    }
+  }
+}

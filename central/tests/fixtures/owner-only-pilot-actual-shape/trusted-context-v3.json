@@ -1,0 +1,57 @@
+{
+  "contextSignature": {
+    "algorithm": "Ed25519",
+    "keyId": "127127f84b4d999342f8f78b01e2d8acc05b2e42dd756fc903ca5faaf972958e",
+    "signature": "10GsHcJU7EQ2mP42LwYLLUC3XU/cJyJRPdK+tNAYKosNp9muTMxIlO1cmMrgxFvuu/QdPtdzYuzbGivmAY1TBw=="
+  },
+  "evidenceBindings": {
+    "aiTechnicalReviewSha256": "9d49c8f7487ab75f83497371d2b6805f7f899a965ab40ffa91902251dde553c0",
+    "aiTechnicalReviewWrapperSha256": "72c686001af584ea9fdf3f64f0489ad6bc889c25b034c49930c4ca027a465d98",
+    "assetSetSha256": "82def40a5a1db3a53b6aaf9d9ce4bfe9a2fc0cc911f7bcd351c02b7a1b520761",
+    "folderId": "folder_synthetic",
+    "indexSha256": "f56e053389da460290b38776537421c5914ba2bd41ce3e8e52cb85f44e2a00bb",
+    "keyId": "3f793a21a1061059bb8365ad47d4dbf2a73be6d54690939ad4cce31a5b90c6bd",
+    "locationId": "synthetic_location",
+    "manifestSha256": "d8b2cd4213d89f7f50b8630075e1fc5cd323423ad5342dd9b3f4262ec5b036d5",
+    "ownerApprovalSha256": "6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+    "preReleaseSha256": "061630604af23b562935df6ec38a9e9ea78d5b44bb3c2631ba7ef94b7a67f3ae",
+    "privateInterviewSha256": "e0fb0b9eb9ee6a2598e3e6aa49779e749f9557b57e662cd4f119eeadc0f85bf6",
+    "protectedGhlReceiptSha256": "9ff7ef20161e87a47f482d34dbeb36746d4ebd9d894c6d27eee19e48f333b79a",
+    "signingKeySpkiSha256": "174d8afbe8ec8392780209e4c02dbaccf3199f28c8dd43dc94ce8d7162549e3e"
+  },
+  "expiresAt": "2026-12-27T18:00:00Z",
+  "issuedAt": "2026-12-26T18:00:00Z",
+  "ownerProvenance": {
+    "current": true,
+    "expiresAt": "2026-12-27T18:00:00Z",
+    "observedAt": "2026-12-26T18:30:00Z",
+    "ownerIdentitySha256": "d82a5b7fef5a7084375e55e045d78d4c7fdaa74b61711356aef5c50b3e74b2fd",
+    "ownerSubject": "owner-hash-synthetic",
+    "reference": "portal-start:signed-owner-session:synthetic-1"
+  },
+  "revocation": {
+    "activeReleaseDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "checkedAt": "2026-12-26T18:59:30Z",
+    "installationEpoch": 7,
+    "revoked": false
+  },
+  "schema": "ats.owner-only-pilot-media-trusted-context.v1",
+  "scope": {
+    "activeReleaseDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "audience": "owner-only",
+    "capability": "owner-only-pilot-media",
+    "centralOrigin": "https://central.example",
+    "commandOrigin": "https://command.example",
+    "companyId": "company-synthetic",
+    "installationEpoch": 7,
+    "installationId": "inst-owner-only",
+    "kind": "owner-only-pilot-media",
+    "locationId": "synthetic_location",
+    "ownerIdentitySha256": "d82a5b7fef5a7084375e55e045d78d4c7fdaa74b61711356aef5c50b3e74b2fd",
+    "ownerSubject": "owner-hash-synthetic",
+    "permissionRevision": "perm-synthetic-1",
+    "tenantId": "tenant-synthetic",
+    "workspaceId": "workspace-synthetic"
+  },
+  "scopeSha256": "c9156a1d3203289e8f04504318741f545d497cb7ddaf2f8a05958944f5b5a06c"
+}
