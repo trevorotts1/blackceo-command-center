@@ -1,13 +1,16 @@
 import {NextResponse} from 'next/server'
 import {db,read,open,seal,hash,hex,random,cookie,headers,origin,check} from '@/lib/core'
+export async function GET(){
+ return new Response('Go back to your Command Center and open it again.',{status:405,headers:{...headers,'Content-Type':'text/plain; charset=utf-8','Allow':'POST'}})
+}
 export async function POST(req:Request){
  try{
-  check(new URL(req.url).origin===origin()&&req.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
+  check(new URL(req.url).origin===origin()&&req.headers.get('origin')===origin()&&req.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded'))
   const code=new URLSearchParams((await read(req,256)).toString()).get('code')
   check(hex(code))
   const id=hash(code)
   // The deletion is the redemption. A concurrent or repeated request gets no row.
-  const row=(await db().query("DELETE FROM launches l USING installations i WHERE l.code_hash=$1 AND l.installation=i.id AND i.active AND l.epoch=i.epoch AND l.expires>now() AND i.scope->>'origin'=$2 RETURNING l.*",[id,req.headers.get('origin')])).rows[0]
+  const row=(await db().query("DELETE FROM launches l USING installations i WHERE l.code_hash=$1 AND l.installation=i.id AND i.active AND l.epoch=i.epoch AND l.expires>now() RETURNING l.*",[id])).rows[0]
   check(row)
   const {grant,campaignId,ticket}=JSON.parse(open('launch/'+row.installation+'/'+id,row.sealed).toString())
   const token=random(),tab=random(),session=hash(token),nonce=random()
