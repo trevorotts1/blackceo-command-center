@@ -56,7 +56,8 @@ def signed_state(issued=None, expires=None):
     base = {'schema': 'ats.owner-only-pilot-media-runtime-state.v1',
             'authorization': {'issuedAt': _iso(issued), 'expiresAt': _iso(expires),
                               'scope': {'installationId': INST, 'installationEpoch': EPOCH,
-                                        'activeReleaseDigest': REL}},
+                                        'activeReleaseDigest': REL},
+                              'issuanceId': 'b' * 64},
             'note': 'synthetic'}
     sig = OP_PRIV.sign(od.canonical_bytes(base))
     full = dict(base)
@@ -263,6 +264,32 @@ class ObservationDecisionTests(unittest.TestCase):
         with self.assertRaises(od.DecisionError):
             self.call(conn=c)
         self.assertTrue(c.rolled); self.assertFalse(c.committed)
+
+    def test_decision_issuanceId_must_match_state_authorization(self):
+        d = make_decision(self.sha, issuanceId='c' * 64)
+        with self.assertRaises(od.DecisionError) as e:
+            self.call(decision=json.dumps(d).encode())
+        self.assertIn('issuanceId differs', str(e.exception))
+
+    def test_decision_without_issuanceId_is_allowed(self):
+        d = make_decision(self.sha)
+        d.pop('issuanceId')
+        d.pop('decisionSignature')
+        d['decisionSignature'] = {'algorithm': 'Ed25519', 'keyId': AUTH_KID,
+                                  'signature': base64.b64encode(AUTH_PRIV.sign(od.canonical_bytes(d))).decode()}
+        c, out = self.call(decision=json.dumps(d).encode())
+        self.assertTrue(c.committed)
+
+    def test_state_without_issuanceId_rejects_supplied_issuanceId(self):
+        raw, (sha, _), _, _ = signed_state()
+        st = json.loads(raw); st['authorization'].pop('issuanceId', None)
+        st.pop('operatorSignature'); st['operatorSignature'] = {'algorithm': 'Ed25519', 'keyId': OP_KID,
+          'signature': base64.b64encode(OP_PRIV.sign(od.canonical_bytes(st))).decode()}
+        raw = json.dumps(st, ensure_ascii=False, separators=(',', ':')).encode()
+        sha = od.state_digests(raw)[0]
+        c = FakeConn(current_target=current_tuple(raw))
+        with self.assertRaises(od.DecisionError):
+            self.call(conn=c, decision=json.dumps(make_decision(sha)).encode())
 
 
 if __name__ == '__main__':

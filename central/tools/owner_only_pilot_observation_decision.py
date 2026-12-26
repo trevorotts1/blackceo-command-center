@@ -312,9 +312,12 @@ def refresh_from_decision(conn=None, now_epoch=None, authority_public_key_pem=No
                   'decision epoch/release differs from locked installation')
             cur.execute(CURRENT_SQL, (installation_id,))
             row = _row_dict(cur, CUR_NAMES)
-            _check_current(row, reg, installation_id, now, operator_public_key_pem)
+            state = _check_current(row, reg, installation_id, now, operator_public_key_pem)
             _need(row['state_sha'] == decision['stateSha256'],
                   'decision stateSha256 differs from current state evidence (unknown/stale state)')
+            if 'issuanceId' in decision:
+                _need((state.get('authorization') or {}).get('issuanceId') == decision['issuanceId'],
+                      'decision issuanceId differs from current state authorization')
             cur.execute(INSERT_DECISION_SQL,
                         (d_sha, installation_id, decision['installationEpoch'],
                          decision['activeReleaseDigest'], decision['stateSha256'],
