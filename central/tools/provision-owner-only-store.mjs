@@ -1,0 +1,523 @@
+// Provision the owner-only pilot store on an EXISTING Skill 87 database.
+//
+// This is the follow-up to central/tools/bootstrap-neon.mjs (new empty DB only):
+// it applies the canonical owner-only pilot migration to an existing database
+// and creates distinct managed credentials for its two least-privilege logins.
+// It never prints or embeds a URL or password in stdout/evidence; credential
+// URLs go only to new owner-only files chosen by the operator.
+//
+// Read-only unless --apply is given. No live calls are made by this tool until
+// an operator runs it with a real admin URL file.
+import { createHash, randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { link, lstat, open, readFile, stat, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import pg from 'pg';
+
+export class Refused extends Error {}
+
+export function requireInput(condition, message) {
+  if (!condition) throw new Refused(message);
+}
+
+export function sha256Hex(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export const ROLE_NAMES = Object.freeze({
+  readerGroup: 'ats_owner_only_reader',
+  readerLogin: 'ats_owner_only_login',
+  operatorGroup: 'ats_owner_only_operator',
+  operatorLogin: 'ats_owner_only_operator_login',
+});
+
+const ALL_ROLES = Object.values(ROLE_NAMES);
+const GROUPS = [ROLE_NAMES.readerGroup, ROLE_NAMES.operatorGroup];
+const LOGINS = [ROLE_NAMES.readerLogin, ROLE_NAMES.operatorLogin];
+const LOGIN_GROUPS = new Map([[ROLE_NAMES.readerLogin, ROLE_NAMES.readerGroup],
+  [ROLE_NAMES.operatorLogin, ROLE_NAMES.operatorGroup]]);
+const EXPECTED_OPERATOR_GRANTS = [
+  'owner_only_pilot_state.SELECT', 'owner_only_pilot_state.INSERT',
+  'owner_only_pilot_observation.SELECT', 'owner_only_pilot_observation.INSERT',
+  'owner_only_pilot_observation.UPDATE',
+];
+const ROLE_FIELDS = ['rolinherit', 'rolcanlogin', 'rolsuper', 'rolcreatedb', 'rolcreaterole',
+  'rolreplication', 'rolbypassrls'];
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_MIGRATION_FILE = join(HERE, '..', 'migration-owner-only-pilot-store.sql');
+export const DEFAULT_ROLLBACK_FILE = join(HERE, '..', 'rollback-owner-only-pilot-store.sql');
+
+export function transactionBody(sql) {
+  const match = /^(?:[ \t]*(?:--[^\r\n]*)?\r?\n)*BEGIN;[ \t]*\r?\n([\s\S]+)\r?\nCOMMIT;\s*$/u.exec(sql);
+  requireInput(match && !/^\s*(?:BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|END|ABORT|PREPARE\s+TRANSACTION)\s*;\s*$/imu.test(match[1]),
+    'Review the transaction boundaries of the canonical SQL file.');
+  return match[1];
+}
+
+function queryMulti(client, sql) {
+  return typeof client.exec === 'function' ? client.exec(sql) : client.query(sql);
+}
+
+function sqlList(values) {
+  return values.map(value => `'${value.replaceAll("'", "''")}'`).join(', ');
+}
+
+export async function readProvisioningSnapshot(client) {
+  const { rows: [db] } = await client.query(`SELECT current_database() AS database,
+    current_user AS current_user,
+    has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public,
+    r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls
+    FROM pg_roles r WHERE r.rolname = current_user`);
+  const { rows: [objects] } = await client.query(`SELECT
+    to_regclass('public.installations') IS NOT NULL AS installations_table,
+    to_regclass('public.owner_only_pilot_state') IS NOT NULL AS state_table,
+    to_regclass('public.owner_only_pilot_observation') IS NOT NULL AS observation_table,
+    to_regclass('public.owner_only_pilot_runtime_v1') IS NOT NULL AS runtime_view,
+    to_regprocedure('public.owner_only_pilot_runtime_read(text,bigint,text)') IS NOT NULL AS runtime_read,
+    to_regprocedure('public.owner_only_pilot_lock_installation(text)') IS NOT NULL AS lock_installation,
+    (SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('owner_only_pilot_state_no_mutate',
+       'owner_only_pilot_state_no_truncate_trg')) AS state_triggers`);
+  const { rows: roleRows } = await client.query(
+    `SELECT rolname, rolinherit, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls,
+       rolvaliduntil IS NULL AS no_validuntil
+     FROM pg_roles WHERE rolname IN (${sqlList(ALL_ROLES)}) ORDER BY rolname`);
+  const { rows: membershipRows } = await client.query(
+    `SELECT m.rolname AS member, g.rolname AS granted_role, am.inherit_option, am.set_option
+     FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member JOIN pg_roles g ON g.oid = am.roleid
+     WHERE m.rolname IN (${sqlList(ALL_ROLES)}) OR g.rolname IN (${sqlList(ALL_ROLES)})
+     ORDER BY 1, 2`);
+  const { rows: tablePrivilegeRows } = await client.query(
+    `SELECT r.rolname, c.relname, p.priv,
+       has_table_privilege(r.rolname, c.oid, p.priv) AS allowed
+     FROM pg_roles r JOIN pg_class c ON c.relkind IN ('r', 'p', 'v', 'm')
+     JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+     CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) AS p(priv)
+     WHERE r.rolname IN (${sqlList(LOGINS)}) ORDER BY 1, 2, 3`);
+  const roleSet = new Set(roleRows.map(row => row.rolname));
+  const privExpr = (role, expr, alias) => roleSet.has(role) ? `${expr} AS ${alias}` : `NULL::boolean AS ${alias}`;
+  const privilegeExpressions = [];
+  for (const [prefix, role] of [['reader', ROLE_NAMES.readerLogin], ['operator', ROLE_NAMES.operatorLogin]]) {
+    privilegeExpressions.push(
+      privExpr(role, `has_database_privilege('${role}', current_database(), 'CONNECT')`, prefix + '_connect'),
+      privExpr(role, `has_database_privilege('${role}', current_database(), 'CREATE')`, prefix + '_db_create'),
+      privExpr(role, `has_database_privilege('${role}', current_database(), 'TEMPORARY')`, prefix + '_temporary'),
+      privExpr(role, `has_schema_privilege('${role}', 'public', 'USAGE')`, prefix + '_usage'),
+      privExpr(role, `has_schema_privilege('${role}', 'public', 'CREATE')`, prefix + '_schema_create'),
+    );
+  }
+  const { rows: [privilegeRow] } = await client.query(`SELECT ${privilegeExpressions.join(', ')}`);
+  const hasReadFunction = Boolean(objects.runtime_read);
+  const hasLockFunction = Boolean(objects.lock_installation);
+  let functions = { readerRead: null, readerLock: null, operatorRead: null, operatorLock: null };
+  if (hasReadFunction || hasLockFunction) {
+    const parts = [];
+    if (hasReadFunction) parts.push(
+      privExpr(ROLE_NAMES.readerLogin, `has_function_privilege('${ROLE_NAMES.readerLogin}', 'owner_only_pilot_runtime_read(text,bigint,text)', 'EXECUTE')`, 'reader_read'),
+      privExpr(ROLE_NAMES.operatorLogin, `has_function_privilege('${ROLE_NAMES.operatorLogin}', 'owner_only_pilot_runtime_read(text,bigint,text)', 'EXECUTE')`, 'operator_read'));
+    if (hasLockFunction) parts.push(
+      privExpr(ROLE_NAMES.readerLogin, `has_function_privilege('${ROLE_NAMES.readerLogin}', 'owner_only_pilot_lock_installation(text)', 'EXECUTE')`, 'reader_lock'),
+      privExpr(ROLE_NAMES.operatorLogin, `has_function_privilege('${ROLE_NAMES.operatorLogin}', 'owner_only_pilot_lock_installation(text)', 'EXECUTE')`, 'operator_lock'));
+    if (parts.length) {
+      const { rows: [fn] } = await client.query(`SELECT ${parts.join(', ')}`);
+      functions = { readerRead: fn.reader_read ?? null, readerLock: fn.reader_lock ?? null,
+        operatorRead: fn.operator_read ?? null, operatorLock: fn.operator_lock ?? null };
+    }
+  }
+  const grants = Object.fromEntries(LOGINS.map(role => [role, []]));
+  for (const row of tablePrivilegeRows) {
+    if (row.allowed) grants[row.rolname].push(`${row.relname}.${row.priv}`);
+  }
+  for (const role of LOGINS) grants[role].sort();
+  const migrationState = !Object.values({ stateTable: objects.state_table,
+    observationTable: objects.observation_table, runtimeView: objects.runtime_view,
+    runtimeRead: objects.runtime_read, lockInstallation: objects.lock_installation}).some(Boolean)
+    ? 'absent' : (objects.state_table && objects.observation_table && objects.runtime_view &&
+      objects.runtime_read && objects.lock_installation && objects.state_triggers === 2 ? 'applied' : 'partial');
+  return {
+    database: db.database, currentUser: db.current_user,
+    admin: { superuser: Boolean(db.rolsuper), createrole: Boolean(db.rolcreaterole),
+      createPublic: Boolean(db.can_create_public) },
+    objects: { installationsTable: Boolean(objects.installations_table), stateTable: Boolean(objects.state_table),
+      observationTable: Boolean(objects.observation_table), runtimeView: Boolean(objects.runtime_view),
+      runtimeRead: Boolean(objects.runtime_read), lockInstallation: Boolean(objects.lock_installation),
+      stateTriggers: Number(objects.state_triggers) },
+    migrationState,
+    roles: Object.fromEntries(roleRows.map(row => [row.rolname, row])),
+    memberships: membershipRows,
+    grants,
+    privileges: {
+      reader: { connect: privilegeRow.reader_connect, dbCreate: privilegeRow.reader_db_create,
+        temporary: privilegeRow.reader_temporary, usage: privilegeRow.reader_usage,
+        schemaCreate: privilegeRow.reader_schema_create },
+      operator: { connect: privilegeRow.operator_connect, dbCreate: privilegeRow.operator_db_create,
+        temporary: privilegeRow.operator_temporary, usage: privilegeRow.operator_usage,
+        schemaCreate: privilegeRow.operator_schema_create },
+      functions,
+    },
+  };
+}
+
+export function evaluateProvisioningContract(snapshot) {
+  const problems = [];
+  if (snapshot.migrationState !== 'applied') {
+    return { ok: false, loginState: 'absent', problems: ['migration.' + snapshot.migrationState] };
+  }
+  const roles = snapshot.roles;
+  const loginCanLogin = LOGINS.map(role => roles[role]?.rolcanlogin === true);
+  const loginState = loginCanLogin.every(Boolean) ? 'enabled' : (loginCanLogin.some(Boolean) ? 'mixed' : 'disabled');
+  if (loginState === 'mixed') problems.push('logins.mixed_state');
+  for (const name of ALL_ROLES) {
+    const attrs = roles[name];
+    if (!attrs) { problems.push('role.missing:' + name); continue; }
+    for (const field of ['rolsuper', 'rolcreatedb', 'rolcreaterole', 'rolreplication', 'rolbypassrls']) {
+      if (attrs[field] === true) problems.push('role.privileged:' + name + ':' + field);
+    }
+    if (attrs.rolinherit !== true) problems.push('role.not_inherit:' + name);
+    if (attrs.no_validuntil !== true) problems.push('role.validuntil_set:' + name);
+    if (GROUPS.includes(name) && attrs.rolcanlogin === true) problems.push('group.can_login:' + name);
+  }
+  if (loginState === 'enabled') {
+    for (const name of LOGINS) if (roles[name]?.rolcanlogin !== true) problems.push('login.not_enabled:' + name);
+  } else if (loginState === 'disabled') {
+    for (const name of LOGINS) if (roles[name]?.rolcanlogin !== false) problems.push('login.not_disabled:' + name);
+  }
+  const expectedPairs = new Set(Array.from(LOGIN_GROUPS, ([login, group]) => login + '>' + group));
+  const actualPairs = new Set(snapshot.memberships.map(row => row.member + '>' + row.granted_role));
+  for (const pair of expectedPairs) if (!actualPairs.has(pair)) problems.push('membership.missing:' + pair);
+  for (const pair of actualPairs) if (!expectedPairs.has(pair)) problems.push('membership.unexpected:' + pair);
+  for (const row of snapshot.memberships) {
+    if (expectedPairs.has(row.member + '>' + row.granted_role) &&
+      (row.inherit_option !== true || row.set_option !== true)) problems.push('membership.options:' + row.member);
+  }
+  const dbConnect = loginState === 'enabled';
+  for (const [key, role] of [['reader', ROLE_NAMES.readerLogin], ['operator', ROLE_NAMES.operatorLogin]]) {
+    const p = snapshot.privileges[key];
+    if (p.connect !== dbConnect) problems.push('db.connect:' + key + ':expected=' + dbConnect);
+    if (p.dbCreate !== false) problems.push('db.create:' + key);
+    if (p.temporary !== false) problems.push('db.temporary:' + key);
+    if (p.usage !== true) problems.push('schema.usage:' + key);
+    if (p.schemaCreate !== false) problems.push('schema.create:' + key);
+  }
+  const fns = snapshot.privileges.functions;
+  if (fns.readerRead !== true) problems.push('fn.reader.read');
+  if (fns.readerLock !== false) problems.push('fn.reader.lock');
+  if (fns.operatorRead !== false) problems.push('fn.operator.read');
+  if (fns.operatorLock !== true) problems.push('fn.operator.lock');
+  const readerGrants = snapshot.grants[ROLE_NAMES.readerLogin];
+  if (readerGrants.length !== 0) problems.push('grants.reader.unexpected:' + readerGrants.join(','));
+  const operatorGrants = snapshot.grants[ROLE_NAMES.operatorLogin];
+  const actualGrants = new Set(operatorGrants);
+  const expectedGrants = new Set(EXPECTED_OPERATOR_GRANTS);
+  for (const grant of expectedGrants) if (!actualGrants.has(grant)) problems.push('grants.operator.missing:' + grant);
+  for (const grant of actualGrants) if (!expectedGrants.has(grant)) problems.push('grants.operator.unexpected:' + grant);
+  return { ok: problems.length === 0, loginState, problems };
+}
+
+export async function inspectOwnerOnlyStore(client) {
+  const snapshot = await readProvisioningSnapshot(client);
+  const contract = evaluateProvisioningContract(snapshot);
+  return { ok: contract.ok, ...snapshot, loginState: contract.loginState, problems: contract.problems };
+}
+
+async function setRolePassword(client, role, password) {
+  requireInput(typeof password === 'string' && password.length >= 32, 'Generate a strong per-login password.');
+  await client.query("SELECT set_config('ats.provision_secret', $1, true)", [password]);
+  await client.query(`DO $provision$ BEGIN EXECUTE format('ALTER ROLE ${role} PASSWORD %L',
+    current_setting('ats.provision_secret')); END $provision$;`);
+  await client.query("SELECT set_config('ats.provision_secret', '', true)");
+}
+
+export function generatedLoginPasswords() {
+  return { reader: randomBytes(36).toString('base64url'), operator: randomBytes(36).toString('base64url') };
+}
+
+export async function provisionOwnerOnlyStore(client, options) {
+  const { migrationSql, expectedMigrationSha256, expectedDatabase,
+    readerPassword, operatorPassword } = options;
+  requireInput(typeof migrationSql === 'string' && migrationSql.length > 0, 'The canonical migration file is required.');
+  if (expectedMigrationSha256) {
+    requireInput(sha256Hex(migrationSql) === expectedMigrationSha256.toLowerCase(),
+      'The migration file does not match the expected canonical SHA-256.');
+  }
+  requireInput(typeof readerPassword === 'string' && readerPassword.length >= 32,
+    'reader password is required before provision.');
+  requireInput(typeof operatorPassword === 'string' && operatorPassword.length >= 32,
+    'operator password is required before provision.');
+  requireInput(readerPassword !== operatorPassword, 'Use two distinct login passwords.');
+  const body = transactionBody(migrationSql);
+  await client.query('BEGIN');
+  try {
+    await client.query("SET LOCAL statement_timeout = '30s'");
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    const { rows: [{ locked }] } = await client.query('SELECT pg_try_advisory_xact_lock(87, 88) AS locked');
+    requireInput(locked, 'A Skill 87 provisioning operation already holds the target lock.');
+    const before = await readProvisioningSnapshot(client);
+    if (expectedDatabase) requireInput(before.database === expectedDatabase,
+      'Connected database does not match the required target.');
+    requireInput(before.objects.installationsTable,
+      'The existing canonical Skill 87 schema is missing (installations table not found).');
+    requireInput(before.migrationState === 'absent',
+      before.migrationState === 'applied'
+        ? 'The owner-only store migration is already applied; use check, not apply.'
+        : 'Partial owner-only store objects exist; inspect and repair before provisioning.');
+    for (const name of ALL_ROLES) {
+      const attrs = before.roles[name];
+      if (!attrs) continue;
+      for (const field of ['rolsuper', 'rolcreatedb', 'rolcreaterole', 'rolreplication', 'rolbypassrls']) {
+        requireInput(attrs[field] === false, 'Existing role has a privileged attribute: ' + name + '.' + field);
+      }
+    }
+    await queryMulti(client, body);
+    await setRolePassword(client, ROLE_NAMES.readerLogin, readerPassword);
+    await setRolePassword(client, ROLE_NAMES.operatorLogin, operatorPassword);
+    const after = await readProvisioningSnapshot(client);
+    const contract = evaluateProvisioningContract(after);
+    requireInput(contract.ok, 'Role contract check failed: ' + contract.problems.slice(0, 8).join(', '));
+    requireInput(contract.loginState === 'enabled', 'Provisioned logins are not enabled: ' + contract.loginState);
+    await client.query('COMMIT');
+    return { ok: true, action: 'apply', database: after.database, loginState: contract.loginState,
+      migrationSha256: sha256Hex(migrationSql), before, after, problems: [] };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+export async function setOwnerOnlyStoreEnabled(client, enabled, options = {}) {
+  requireInput(typeof enabled === 'boolean', 'enabled must be a boolean.');
+  const { reason = '' } = options;
+  await client.query('BEGIN');
+  try {
+    await client.query("SET LOCAL statement_timeout = '30s'");
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    const { rows: [{ locked }] } = await client.query('SELECT pg_try_advisory_xact_lock(87, 88) AS locked');
+    requireInput(locked, 'A Skill 87 provisioning operation already holds the target lock.');
+    const before = await readProvisioningSnapshot(client);
+    requireInput(before.migrationState === 'applied', 'The owner-only store migration is not applied.');
+    const beforeContract = evaluateProvisioningContract(before);
+    requireInput(beforeContract.ok, 'Refusing to change login state: ' + beforeContract.problems.slice(0, 8).join(', '));
+    if (beforeContract.loginState === (enabled ? 'enabled' : 'disabled')) {
+      await client.query('COMMIT');
+      return { ok: true, action: enabled ? 'enable' : 'disable', changed: false,
+        loginState: beforeContract.loginState, database: before.database, reason };
+    }
+    requireInput(beforeContract.loginState !== 'mixed', 'Login state is mixed; repair before changing it.');
+    if (!enabled) {
+      await client.query(`ALTER ROLE ${ROLE_NAMES.readerLogin} NOLOGIN`);
+      await client.query(`ALTER ROLE ${ROLE_NAMES.operatorLogin} NOLOGIN`);
+      await client.query(`REVOKE CONNECT ON DATABASE "${before.database.replaceAll('"', '""')}" FROM ${ROLE_NAMES.readerLogin}, ${ROLE_NAMES.operatorLogin}`);
+    } else {
+      await client.query(`GRANT CONNECT ON DATABASE "${before.database.replaceAll('"', '""')}" TO ${ROLE_NAMES.readerLogin}, ${ROLE_NAMES.operatorLogin}`);
+      await client.query(`ALTER ROLE ${ROLE_NAMES.readerLogin} LOGIN`);
+      await client.query(`ALTER ROLE ${ROLE_NAMES.operatorLogin} LOGIN`);
+    }
+    const after = await readProvisioningSnapshot(client);
+    const afterContract = evaluateProvisioningContract(after);
+    requireInput(afterContract.ok, 'Login-state contract check failed: ' + afterContract.problems.slice(0, 8).join(', '));
+    await client.query('COMMIT');
+    return { ok: true, action: enabled ? 'enable' : 'disable', changed: true,
+      loginState: afterContract.loginState, database: after.database, reason };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+export async function rollbackOwnerOnlyStore(client, options) {
+  const { rollbackSql, expectedRollbackSha256 } = options;
+  requireInput(typeof rollbackSql === 'string' && rollbackSql.length > 0, 'The canonical rollback file is required.');
+  if (expectedRollbackSha256) {
+    requireInput(sha256Hex(rollbackSql) === expectedRollbackSha256.toLowerCase(),
+      'The rollback file does not match the expected canonical SHA-256.');
+  }
+  const body = transactionBody(rollbackSql);
+  await client.query('BEGIN');
+  try {
+    await client.query("SET LOCAL statement_timeout = '30s'");
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    const { rows: [{ locked }] } = await client.query('SELECT pg_try_advisory_xact_lock(87, 88) AS locked');
+    requireInput(locked, 'A Skill 87 provisioning operation already holds the target lock.');
+    const before = await readProvisioningSnapshot(client);
+    requireInput(before.migrationState === 'applied', 'The owner-only store migration is not applied.');
+    const { rows: [{ count: installationsBefore }] } = await client.query('SELECT count(*)::int AS count FROM installations');
+    await queryMulti(client, body);
+    const after = await readProvisioningSnapshot(client);
+    const { rows: [{ count: installationsAfter }] } = await client.query('SELECT count(*)::int AS count FROM installations');
+    const problems = [];
+    if (after.migrationState !== 'absent') problems.push('migration.rollback_incomplete');
+    if (after.objects.installationsTable !== true) problems.push('base.installations_missing');
+    if (installationsBefore !== installationsAfter) problems.push('base.installations_count_changed');
+    requireInput(problems.length === 0, 'Rollback check failed: ' + problems.join(', '));
+    await client.query('COMMIT');
+    return { ok: true, action: 'rollback', database: after.database,
+      rollbackSha256: sha256Hex(rollbackSql), installationsBefore, installationsAfter,
+      migrationStateAfter: after.migrationState, problems: [] };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+async function ownerOnlyFile(file, label) {
+  requireInput(typeof file === 'string' && isAbsolute(file), `Use an absolute path for ${label}.`);
+  const directory = await stat(dirname(file));
+  requireInput(directory.isDirectory() && directory.uid === process.getuid() && !(directory.mode & 0o077),
+    `${label} must be inside an owner-only directory.`);
+  return file;
+}
+
+async function readOwnerOnlyUrl(file) {
+  const path = await ownerOnlyFile(file, 'the admin URL file');
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    requireInput(info.isFile() && info.uid === process.getuid() && !(info.mode & 0o077) && info.size > 0 && info.size <= 8192,
+      'Use an owner-only file with one direct database admin URL.');
+    return new URL((await handle.readFile('utf8')).trim());
+  } finally {
+    await handle.close();
+  }
+}
+
+export function loginUrl(host, database, role, password) {
+  const url = new URL('postgresql://x');
+  url.username = role; url.password = password; url.hostname = host;
+  url.pathname = '/' + database;
+  return url.href;
+}
+
+async function closeMaybe(client) { await client.end().catch(() => {}); }
+
+function usage() {
+  return [
+    'Usage: node central/tools/provision-owner-only-store.mjs <check|apply|disable|enable|rollback>',
+    '  --admin-url-file FILE --expect-host HOST --expect-database NAME',
+    '  [--migration-file FILE] [--expect-migration-sha256 HEX]',
+    '  [--rollback-file FILE] [--expect-rollback-sha256 HEX]',
+    '  [--reader-url-file FILE] [--operator-url-file FILE] [--pooled-host HOST]',
+    '  [--reason TEXT] [--apply]',
+    '',
+    'check is read-only. apply/disable/enable/rollback need --apply; without it they print the plan.',
+  ].join('\n');
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const command = argv[0];
+  if (!command || !['check', 'apply', 'disable', 'enable', 'rollback'].includes(command)) {
+    console.error(usage()); return 2;
+  }
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv.slice(1), strict: true, allowPositionals: false, options: {
+      'admin-url-file': { type: 'string' }, 'expect-host': { type: 'string' },
+      'expect-database': { type: 'string' }, 'migration-file': { type: 'string' },
+      'expect-migration-sha256': { type: 'string' }, 'rollback-file': { type: 'string' },
+      'expect-rollback-sha256': { type: 'string' }, 'reader-url-file': { type: 'string' },
+      'operator-url-file': { type: 'string' }, 'pooled-host': { type: 'string' },
+      reason: { type: 'string' }, apply: { type: 'boolean', default: false },
+    } });
+  } catch (error) {
+    console.error(String(error.message || error)); console.error(usage()); return 2;
+  }
+  const a = parsed.values;
+  try {
+    requireInput(a['admin-url-file'] && a['expect-host'] && a['expect-database'],
+      '--admin-url-file, --expect-host and --expect-database are required.');
+    const adminUrl = await readOwnerOnlyUrl(a['admin-url-file']);
+    requireInput(['postgresql:', 'postgres:'].includes(adminUrl.protocol) && adminUrl.username && adminUrl.password &&
+      adminUrl.hostname === a['expect-host'] && decodeURIComponent(adminUrl.pathname.slice(1)) === a['expect-database'],
+      'The admin URL must match the pinned host and database.');
+    const client = new pg.Client({ host: adminUrl.hostname, port: Number(adminUrl.port) || 5432,
+      database: a['expect-database'], user: decodeURIComponent(adminUrl.username),
+      password: decodeURIComponent(adminUrl.password),
+      ssl: { rejectUnauthorized: true, servername: adminUrl.hostname }, sslnegotiation: 'postgres',
+      enableChannelBinding: true, options: '-c search_path=pg_catalog', application_name: 'ats-owner-only-provision',
+      connectionTimeoutMillis: 20000 });
+    client.on('error', () => {});
+    await client.connect();
+    try {
+      if (command === 'check') {
+        const state = await inspectOwnerOnlyStore(client);
+        console.log(JSON.stringify(state, null, 2));
+        return state.ok ? 0 : 2;
+      }
+      if (command === 'apply') {
+        requireInput(a['reader-url-file'] && a['operator-url-file'],
+          '--reader-url-file and --operator-url-file are required for apply.');
+        await ownerOnlyFile(a['reader-url-file'], 'reader URL file');
+        await ownerOnlyFile(a['operator-url-file'], 'operator URL file');
+        requireInput(!(await lstat(a['reader-url-file']).then(() => true, () => false)) &&
+          !(await lstat(a['operator-url-file']).then(() => true, () => false)),
+          'Choose new credential file names; both must not already exist.');
+        const migrationSql = await readFile(a['migration-file'] || DEFAULT_MIGRATION_FILE, 'utf8');
+        if (!a.apply) {
+          const state = await inspectOwnerOnlyStore(client);
+          console.log(JSON.stringify({ action: 'apply', wouldApply: state.migrationState === 'absent',
+            migrationSha256: sha256Hex(migrationSql), state, applyRequired: true }, null, 2));
+          return 0;
+        }
+        const passwords = generatedLoginPasswords();
+        const readerHost = a['pooled-host'] || a['expect-host'];
+        const readerUrl = loginUrl(readerHost, a['expect-database'], ROLE_NAMES.readerLogin, passwords.reader);
+        const operatorUrl = loginUrl(a['expect-host'], a['expect-database'], ROLE_NAMES.operatorLogin, passwords.operator);
+        const pending = [{ path: a['reader-url-file'] + '.pending', url: readerUrl },
+          { path: a['operator-url-file'] + '.pending', url: operatorUrl }];
+        for (const item of pending) {
+          requireInput(!(await lstat(item.path).then(() => true, () => false)), 'A pending credential file already exists.');
+          const handle = await open(item.path, 'wx', 0o600);
+          try { await handle.writeFile(item.url + '\n', 'utf8'); await handle.sync(); } finally { await handle.close(); }
+        }
+        try {
+          const result = await provisionOwnerOnlyStore(client, { migrationSql,
+            expectedMigrationSha256: a['expect-migration-sha256'], expectedDatabase: a['expect-database'],
+            readerPassword: passwords.reader, operatorPassword: passwords.operator });
+          await link(pending[0].path, a['reader-url-file']); await unlink(pending[0].path);
+          await link(pending[1].path, a['operator-url-file']); await unlink(pending[1].path);
+          console.log(JSON.stringify({ ...result, credentialFiles: [a['reader-url-file'], a['operator-url-file']],
+            secretsPrinted: false }, null, 2));
+          return 0;
+        } catch (error) {
+          for (const item of pending) await unlink(item.path).catch(() => {});
+          throw error;
+        }
+      }
+      if (command === 'disable' || command === 'enable') {
+        if (!a.apply) {
+          const state = await inspectOwnerOnlyStore(client);
+          console.log(JSON.stringify({ action: command, applyRequired: true, state }, null, 2));
+          return 0;
+        }
+        const result = await setOwnerOnlyStoreEnabled(client, command === 'enable', { reason: a.reason || '' });
+        console.log(JSON.stringify(result, null, 2));
+        return 0;
+      }
+      if (command === 'rollback') {
+        if (!a.apply) {
+          const state = await inspectOwnerOnlyStore(client);
+          console.log(JSON.stringify({ action: 'rollback', applyRequired: true, state }, null, 2));
+          return 0;
+        }
+        const rollbackSql = await readFile(a['rollback-file'] || DEFAULT_ROLLBACK_FILE, 'utf8');
+        const result = await rollbackOwnerOnlyStore(client, { rollbackSql,
+          expectedRollbackSha256: a['expect-rollback-sha256'] });
+        console.log(JSON.stringify(result, null, 2));
+        return 0;
+      }
+      return 2;
+    } finally {
+      await closeMaybe(client);
+    }
+  } catch (error) {
+    console.error(error instanceof Refused ? error.message : 'Owner-only store provisioning stopped; no secret is shown.');
+    if (!(error instanceof Refused) && /^[0-9A-Z]{5}$/.test(error?.code || '')) console.error('SQLSTATE', error.code);
+    return 1;
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  process.umask(0o077);
+  main().then(code => { if (code) process.exitCode = code; });
+}

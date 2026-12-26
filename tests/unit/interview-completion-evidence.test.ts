@@ -58,6 +58,7 @@ let stateGET: any, gateGET: any, recoveryPOST: any, getDb: any, closeDb: any;
 let signTenantGrant: any, signCsrfToken: any, cookieNames: any;
 let evidenceMod: any, evaluatorMod: any;
 let sessionToken = '';
+let ownerSessionToken = '';
 let csrfToken = '';
 
 test.before(async () => {
@@ -76,6 +77,12 @@ test.before(async () => {
   sessionToken = await signTenantGrant({
     purpose: 'session', ...reg, host, subject: ownerSubject,
     exp: Math.floor(Date.now() / 1000) + 3600, nonce: 'returning-fixture-nonce',
+  });
+  // #1117: the interview recovery route is an owner-session path. Only a
+  // signed owner-kind session may record the legacy-unbound attestation.
+  ownerSessionToken = await signTenantGrant({
+    purpose: 'session', sessionKind: 'owner', ...reg, host, subject: ownerSubject,
+    exp: Math.floor(Date.now() / 1000) + 3600, nonce: 'returning-owner-fixture-nonce',
   });
   csrfToken = (await signCsrfToken()).value;
 });
@@ -232,12 +239,12 @@ test('explicit owner-session recovery: owner-only, precondition, digest match, o
     commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' },
   };
   const evidenceSha = sha(JSON.stringify(legacyUnbound));
-  const csrfCookie = `mc_tenant_session=${sessionToken}; mc_csrf_token=${csrfToken}`;
+  const csrfCookie = `mc_tenant_session=${ownerSessionToken}; mc_csrf_token=${csrfToken}`;
   const post = (headers: Record<string, string> = {}, body: any = { confirmed: true, evidenceSha256: evidenceSha, evidenceRef: 'legacy:blackceo:2026-06-14' }, includeCsrf = true) =>
     recoveryPOST(new NextRequest(origin + '/api/interview/completion-recovery', {
       method: 'POST',
       headers: { host, origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
-        cookie: includeCsrf ? csrfCookie : `mc_tenant_session=${sessionToken}`, ...headers },
+        cookie: includeCsrf ? csrfCookie : `mc_tenant_session=${ownerSessionToken}`, ...headers },
       body: JSON.stringify(body),
     }));
 
@@ -248,6 +255,24 @@ test('explicit owner-session recovery: owner-only, precondition, digest match, o
   assert.equal((await fresh.json()).error, 'recovery_precondition_unmet');
 
   writeState(legacyUnbound);
+  // #1117 signed session kinds: interview sessions derive the same subject as
+  // the owner, but they are NOT the owner session. Neither an interview session
+  // nor a legacy (unclassified) same-subject session may use this owner path.
+  const interviewToken = await signTenantGrant({
+    purpose: 'session', sessionKind: 'interview', ...reg, host, subject: ownerSubject,
+    exp: Math.floor(Date.now() / 1000) + 3600, nonce: 'returning-fixture-interview-nonce',
+  });
+  for (const [label, token] of [['interview', interviewToken], ['legacy', sessionToken]] as const) {
+    const denied = await recoveryPOST(new NextRequest(origin + '/api/interview/completion-recovery', {
+      method: 'POST',
+      headers: { host, origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
+        cookie: `mc_tenant_session=${token}; mc_csrf_token=${csrfToken}` },
+      body: JSON.stringify({ confirmed: true, evidenceSha256: evidenceSha, evidenceRef: 'legacy:blackceo:2026-06-14' }),
+    }));
+    assert.equal(denied.status, 403, `${label} same-subject session must not recover`);
+    assert.equal((await denied.json()).error, 'owner_only');
+  }
+  assert.equal(evidenceRows().length, 0, 'refused session kinds wrote no evidence');
   const before = fs.readFileSync(statePath, 'utf8');
   const failure = await stateGET(getReq('/api/interview/state')).then(r => r.json());
   assert.equal(failure.interviewComplete, false);
@@ -269,7 +294,7 @@ test('explicit owner-session recovery: owner-only, precondition, digest match, o
   assert.equal(wrongDigest.status, 409);
   assert.equal((await wrongDigest.json()).error, 'evidence_digest_mismatch');
   // A same-tenant non-owner session is not the owner and must be refused.
-  const otherToken = await signTenantGrant({ purpose: 'session', ...reg, host, subject: 'invited-owner:' + sha('other-chat'),
+  const otherToken = await signTenantGrant({ purpose: 'session', sessionKind: 'owner', ...reg, host, subject: 'invited-owner:' + sha('other-chat'),
     exp: Math.floor(Date.now() / 1000) + 3600, nonce: 'returning-other-nonce' });
   const nonOwner = await post({ cookie: `mc_tenant_session=${otherToken}; mc_csrf_token=${csrfToken}` });
   assert.equal(nonOwner.status, 403);
@@ -442,4 +467,27 @@ test('in-app restore action: only a completed legacy-unbound state offers the ex
   assert.match(source, /Restore my interview/);
   assert.match(source, /\/api\/interview\/completion-recovery/);
   assert.match(source, /confirmed: true/);
+});
+
+
+test('completion-recovery fails closed when the live owner preflight no longer resolves', async () => {
+  reset();
+  writeState({ ...legacyState, commandCenterTenantVerification: { tenantId: 'self', companyId: 'default', installationId: 'local', host: 'trevor.zerohumanworkforce.com' } });
+  const evidenceSha = sha(JSON.stringify(JSON.parse(fs.readFileSync(statePath, 'utf8'))));
+  const csrfToken = (await signCsrfToken()).value;
+  const saved = process.env.OPENCLAW_OWNER_CHAT_ID;
+  try {
+    delete process.env.OPENCLAW_OWNER_CHAT_ID;
+    const res = await recoveryPOST(new NextRequest(origin + '/api/interview/completion-recovery', {
+      method: 'POST',
+      headers: { host, origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
+        cookie: `mc_tenant_session=${ownerSessionToken}; mc_csrf_token=${csrfToken}` },
+      body: JSON.stringify({ confirmed: true, evidenceSha256: evidenceSha, evidenceRef: 'legacy:blackceo:2026-06-14' }),
+    }));
+    assert.equal(res.status, 403, 'revoked owner preflight must refuse the owner-kind session');
+    assert.equal((await res.json()).error, 'owner_only');
+    assert.equal(evidenceRows().length, 0, 'no evidence written without a live owner preflight');
+  } finally {
+    process.env.OPENCLAW_OWNER_CHAT_ID = saved;
+  }
 });
