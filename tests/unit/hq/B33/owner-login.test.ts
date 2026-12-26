@@ -159,6 +159,7 @@ test('KNOWN-GOOD CONTROL: a fresh ticket signs the owner in and the session veri
   const grant = await verifyTenantGrant(cookie.split(';')[0].split('=').slice(1).join('='), HOST, 'session');
   assert.ok(grant, 'the issued cookie is a real verifiable session grant');
   assert.equal(grant.subject, OWNER_SUBJECT);
+  assert.equal(grant.sessionKind, 'owner', 'owner-session POST mints the signed owner kind');
   assert.ok(grant.exp <= now() + OWNER_SESSION_TTL_SECONDS, 'a 1-year session, not an unbounded one');
 });
 
@@ -360,6 +361,7 @@ test('body shape is enforced: {ticket} only, bounded, and never a caller-chosen 
 async function sessionCookie(subject: string): Promise<string> {
   const token = await signTenantGrant({
     purpose: 'session',
+    sessionKind: 'owner',
     tenantId: REGISTRATION.tenantId,
     companyId: REGISTRATION.companyId,
     installationId: REGISTRATION.installationId,
@@ -744,7 +746,7 @@ test('M7: a valid owner session returns 200 for companyId blackceo (Access prese
   const blackRegistration = { ...REGISTRATION, companyId: 'blackceo' };
   process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({ [HOST]: blackRegistration });
   try {
-    const session = await signTenantGrant({ purpose: 'session', tenantId: REGISTRATION.tenantId, companyId: 'blackceo', installationId: REGISTRATION.installationId, host: HOST, subject: OWNER_SUBJECT, exp: now() + 3600, nonce: randomUUID() });
+    const session = await signTenantGrant({ purpose: 'session', sessionKind: 'owner', tenantId: REGISTRATION.tenantId, companyId: 'blackceo', installationId: REGISTRATION.installationId, host: HOST, subject: OWNER_SUBJECT, exp: now() + 3600, nonce: randomUUID() });
     const res = await GET(new NextRequest(`${ORIGIN}/api/auth/owner-session`, { headers: { host: HOST, cookie: `mc_tenant_session=${session}` } }));
     assert.equal(res.status, 200);
     const body = await res.json();

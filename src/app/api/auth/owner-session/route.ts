@@ -51,6 +51,7 @@ import {
   verifyFetchMetadata,
 } from '@/lib/auth/owner-login';
 import { ownerLoginPreflight } from '@/lib/auth/owner-mapping';
+import { isCurrentOwnerSession } from '@/lib/auth/owner-session-current';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -188,7 +189,7 @@ export async function GET(req: NextRequest) {
     // browser but is NOT an owner session. This GET reports only the signed
     // mc_tenant_session cookie; Access-only (or stale/tampered) requests get
     // the exact negative control, never the via:'access' fallback 200.
-    if (!identity || identity.via !== 'session') return deny('owner_session_missing', 403);
+    if (!identity || identity.via !== 'session' || !isCurrentOwnerSession(identity)) return deny('owner_session_missing', 403);
     // Reports scope only. No ticket, no token, no cookie value, no gateway key.
     return NextResponse.json(
       {
@@ -224,6 +225,8 @@ export async function PATCH(req: NextRequest) {
     // principal merge S7 forbids.
     const active = await verifyTenantGrant(tenantSessionToken(req), host, 'session');
     if (!active) return deny('owner_session_missing', 403);
+    // Renewal never upgrades an interview or legacy session into an owner session.
+    if (active.sessionKind !== 'owner') return deny('owner_session_renewal_refused', 403);
 
     // Current subject authorization is re-checked: a removed owner mapping must
     // not be able to renew. A verified identity that no longer matches the
@@ -233,8 +236,7 @@ export async function PATCH(req: NextRequest) {
     // owner record (the same source the mint script consults). The browser
     // identity helper resolves FROM the request's own cookie, so it can only
     // echo the session's subject — it can never detect a removed mapping.
-    const currentOwner = ownerLoginPreflight(host);
-    if (!currentOwner.ok || ownerSubjectForChatId(currentOwner.ownerChatId) !== active.subject) {
+    if (!isCurrentOwnerSession({ subject: active.subject, sessionKind: active.sessionKind, installationId: active.installationId, tenantId: active.tenantId, companyId: active.companyId || '', host })) {
       return deny('owner_session_renewal_refused', 403);
     }
     const current = await resolveOwnerBrowserIdentity(req);
@@ -246,6 +248,7 @@ export async function PATCH(req: NextRequest) {
     const expiresAt = Math.floor(Date.now() / 1000) + OWNER_SESSION_TTL_SECONDS;
     const token = await signTenantGrant({
       purpose: 'session',
+      sessionKind: 'owner',
       tenantId: active.tenantId,
       companyId: active.companyId || '',
       installationId: active.installationId,

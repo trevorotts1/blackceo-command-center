@@ -10,6 +10,7 @@ import { NextRequest } from 'next/server';
 import {timingSafeEqual} from 'node:crypto';
 import sharp from 'sharp';
 import {tenantRegistration,requestHost,resolveTenantContext,TenantAccessError} from '@/lib/auth/tenant-context';
+import {isAdToTextOwner,type OwnerAccessProfile} from '@/lib/ad-to-text/owner-access';
 import {verifyCsrfToken,CSRF_COOKIE_NAME} from '@/lib/csrf-protection';
 import {boundOrigin,setup,campaign,profile,requireThat,digest,run,uid,syncBoard,Issue} from '@/lib/ad-to-text/store';
 import {type Body,jobAuthorized,lease,submit,list,progress,certify,command,draft,locked} from '@/lib/ad-to-text/jobs';
@@ -60,7 +61,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   const csrf=digest([cookie,p.companyId,t.subject,'ad-to-text.v1'].join('|'));
   if(!worker&&!delegated){
    requireThat((!write&&action==='session'&&query.get('probe')==='1')||(req.method==='POST'&&action==='portal-start'),'Open the central workspace.',403);
-   requireThat(t.subject!=='operator:api'&&(t.subject===p.ownerSubject||t.email===p.ownerSubject),'Sign in with the owner account.',403);
+   requireThat(isAdToTextOwner(t,p as OwnerAccessProfile,host),'Sign in with the owner account.',403);
    requireThat(!req.headers.has('sec-fetch-site')||req.headers.get('sec-fetch-site')==='same-origin','Open this from Command Center.',403);
    if(write){
     requireThat(req.headers.get('origin')===base.origin && await verifyCsrfToken(cookie) && (action==='portal-start'||equals(req.headers.get('x-ats-csrf')||'',csrf)),'Refresh your page and try again.',403);
