@@ -25,6 +25,8 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/qrcode": "^1.5.5",
-    "tsx": "^4.20.5"
+    "tsx": "^4.20.5",
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-socket": "^0.3.5"
   }
 }

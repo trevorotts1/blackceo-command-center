@@ -1,0 +1,344 @@
+{
+  "schema": "ad-to-text.guide-library.v1",
+  "scriptRevision": "r2",
+  "version": "synthetic-pilot-v1",
+  "language": "en",
+  "presenterRevision": "synthetic-presenter-v1",
+  "model": "happywan/video",
+  "state": "approved",
+  "clips": {
+    "offer": {
+      "state": "approved",
+      "scriptSha256": "e3bfd8aa03d223a6863df8c11dea11ed03b74e92b55d29ddb8b8c0daf25e79ba",
+      "durationMs": 12000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#offer",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "223da03958f894bc176e63482e76fdcaacb9cb1c4e00e7b6569e7bbf5e50abc6",
+          "bytes": 300001
+        },
+        "jpg": {
+          "sha256": "ae9a22dad8b76c8730fa7bb6f51fa2f9efc84422c3b36dac8d9a3234982229bf",
+          "bytes": 500
+        },
+        "vtt": {
+          "sha256": "12f02c52491e712bd0a325dcf37246102829a41285b8e862cbef3fce06a4d442",
+          "bytes": 200
+        },
+        "txt": {
+          "sha256": "9c3d52c47328440428c712e97430b4577ca47c9e58ebf2d5d0ad50e6b6f41fe1",
+          "bytes": 100
+        }
+      }
+    },
+    "audience": {
+      "state": "approved",
+      "scriptSha256": "87151fc85f538d28f85ab13b883ab93ee7bae142cd3f70f0813006bd6b16bf40",
+      "durationMs": 12500,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#audience",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "5ed266897e2ec937b63d050f755fcdde2c46e5404b78898eaef1b4d83cc2d33f",
+          "bytes": 2003
+        },
+        "jpg": {
+          "sha256": "9864793f9eb3c9a5c2e05dc6e524f2a824da355d36d7785bf7712958b4a95604",
+          "bytes": 503
+        },
+        "vtt": {
+          "sha256": "3db0086e29962e34aca54abfd143e9564b7a19e09b774cb11d865ef3c6584d4b",
+          "bytes": 201
+        },
+        "txt": {
+          "sha256": "9c149e7ec32661783d23a118f3f3046c923e7d531970f67d8e5aa499fdedf636",
+          "bytes": 101
+        }
+      }
+    },
+    "goal": {
+      "state": "approved",
+      "scriptSha256": "96980ca0593e6b277aac18c725bbc4f57f84de3a5190db6e582d38fb9b815775",
+      "durationMs": 13000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#goal",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "113a99f733e1920b014f8872e0ef72aa4c8c2212ad637c512f6dc3393567aeff",
+          "bytes": 2006
+        },
+        "jpg": {
+          "sha256": "c36e9d1b69640a950150403cb2291f1f6f3dc68df5905dc3c36af4ab74354e8b",
+          "bytes": 506
+        },
+        "vtt": {
+          "sha256": "e6e7c92a6461b1ce82d89f37d6450a575072a8162c66f8579f8734b0dd1fa861",
+          "bytes": 202
+        },
+        "txt": {
+          "sha256": "2c0cf60c7de0ce0dec9285cb7c6102c59b17d7e442e4defe5b68abea2981e110",
+          "bytes": 102
+        }
+      }
+    },
+    "line": {
+      "state": "approved",
+      "scriptSha256": "09873bece3a6f5b521411696a205a3d586693fa1ac4b2eb624925557acf3a4bc",
+      "durationMs": 13500,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#line",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "12abec1f241c3d242f0bcba8260f9f9f18ec3412befd540f44b1f4e0ac115f22",
+          "bytes": 2009
+        },
+        "jpg": {
+          "sha256": "409b53f1bebfb023d7a6fc5d605ef25dcc8e599fea709933a3aa59405df902df",
+          "bytes": 509
+        },
+        "vtt": {
+          "sha256": "02a5e266e914a075c7d4421e696d46e08402d5b9f64faf77235f9ad962550006",
+          "bytes": 203
+        },
+        "txt": {
+          "sha256": "67a31638199d4301e2627d3f29ebda85b45e913938654f52313c501d81c5c26b",
+          "bytes": 103
+        }
+      }
+    },
+    "draft": {
+      "state": "approved",
+      "scriptSha256": "e4fc47b9a008933eac4a4f74e65086bfa4e6826a5ef820132199e3c03542065d",
+      "durationMs": 14000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#draft",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "42119556f7aa872d086b718898d1aa8813da84f4cd9a6d916c0976ba8c976245",
+          "bytes": 2012
+        },
+        "jpg": {
+          "sha256": "84ce1aa735537736d2716c867a0928deb6faa1dce73bc3979e0c445133250b5e",
+          "bytes": 512
+        },
+        "vtt": {
+          "sha256": "275f07396784018c438e5dd9293564ae7fe93b6bb3ffcd715580da94d5cda617",
+          "bytes": 204
+        },
+        "txt": {
+          "sha256": "ffa4b068c38d3471f41554420a818247f0d7d29b5ba2b9943d6b9c43a4d0a4fc",
+          "bytes": 104
+        }
+      }
+    },
+    "reply": {
+      "state": "approved",
+      "scriptSha256": "bffbfee0fdeb494406ad0ae41b3ce7b541916c308a5a2118ab10a9c07a725abb",
+      "durationMs": 14500,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#reply",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "c25b4a4bedf20e42f5ee7400a769f846d84e0a264bebbaafa23b47e936384aea",
+          "bytes": 2015
+        },
+        "jpg": {
+          "sha256": "7baeabc4f7aadc54f89d01329114e21f9691b7e6ed084ee25c92406e38f823a6",
+          "bytes": 515
+        },
+        "vtt": {
+          "sha256": "e250d69de2dedac764b6cab4597e57bd7295d39dd3e3ecb99910d732c3ff9231",
+          "bytes": 205
+        },
+        "txt": {
+          "sha256": "04a7822564460871f6a70115566ee5bd45310f5f8d678ab33e202b074dd62827",
+          "bytes": 105
+        }
+      }
+    },
+    "voice": {
+      "state": "approved",
+      "scriptSha256": "0d6f16c6f1d1a2c36247b8aca2f3a2e1127eff2a5dd79fb56ebc0db6ed605778",
+      "durationMs": 15000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#voice",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "82367245780b63ec01b361a97ed504b2d15605c662d68db7547189f68ee5f8dd",
+          "bytes": 2018
+        },
+        "jpg": {
+          "sha256": "91e5eaa3162d403531677c44dc43a35a3c52db7949c58121f7d3cccca2408a2e",
+          "bytes": 518
+        },
+        "vtt": {
+          "sha256": "7179ba9c34031593d42e8a4ebb7088a58d3339d4f62e56e85e60e2e1a2def823",
+          "bytes": 206
+        },
+        "txt": {
+          "sha256": "1e2c381b0209127e1d67873c164bee726d90d1c83d85e79a05b5f40215b146d1",
+          "bytes": 106
+        }
+      }
+    },
+    "objection": {
+      "state": "approved",
+      "scriptSha256": "6ded49f1c126a146b8e8951af391919c57eca693490ca1ccbe8dbe4ca3af6e3c",
+      "durationMs": 15500,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#objection",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "4f0f844f10e44ea59444f38800808a73918fb15699a79ea2517ed2f332527e74",
+          "bytes": 2021
+        },
+        "jpg": {
+          "sha256": "f8f225c861c843b2ec8e15332e5de84621c77b97089f44218b1b3d9c2c1c9fc2",
+          "bytes": 521
+        },
+        "vtt": {
+          "sha256": "e3328237eab1546b16eeb1b0b8ab4f135c5e50edad395ebb86647a52b8b95e85",
+          "bytes": 207
+        },
+        "txt": {
+          "sha256": "a0162ac2ba9666a2acac9bfb7068fd2502e445e5ee01e5fe6eafdf43f36b747a",
+          "bytes": 107
+        }
+      }
+    },
+    "destination": {
+      "state": "approved",
+      "scriptSha256": "87968e8a9031935a042413da0403d63ca4d78522fa54d46259962ca9602655ca",
+      "durationMs": 16000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#destination",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "2544f00d330d19c6435144be5fe028166477a8aa42541d5f1aefe28fc1643a1f",
+          "bytes": 2024
+        },
+        "jpg": {
+          "sha256": "5638361e7ffbabc90586dea3627dc13369ead448e3b0326e84a229e4645bb121",
+          "bytes": 524
+        },
+        "vtt": {
+          "sha256": "7553a8c805be672644cf3d6c69a1d28acc5f11b9a8bc524188bdcecf757e7365",
+          "bytes": 208
+        },
+        "txt": {
+          "sha256": "4af9e2ebf015f840f99435e570254e2f3ea5f738e413da7e183414b66179c654",
+          "bytes": 108
+        }
+      }
+    },
+    "style": {
+      "state": "approved",
+      "scriptSha256": "3aed14ac9b5e23024e2deda0b884ca3706473adae2b69822c712b18d359b4cac",
+      "durationMs": 16500,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#style",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "fedf9b0e915e52ae022bfa7169a4dfcc1906b2600239f062ea5fd23d632a0c44",
+          "bytes": 2027
+        },
+        "jpg": {
+          "sha256": "fe55308c3535b709a6a5e8f7863b96bd8e13533162cca0a0d855b7df51f66453",
+          "bytes": 527
+        },
+        "vtt": {
+          "sha256": "bed19c76fe90117e90c25c61bc823365c40139ea700fe9f280afee1ca4ab1943",
+          "bytes": 209
+        },
+        "txt": {
+          "sha256": "f0f6ef930fef286b1caf20eb78147ffbefd6f67f2df5866e7c9d37e3740e8283",
+          "bytes": 109
+        }
+      }
+    },
+    "review": {
+      "state": "approved",
+      "scriptSha256": "8304d7d71faf1d835048f5fac558adb9ae44b0a7e4a504561f084f7b34381c06",
+      "durationMs": 17000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#review",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "c5b99d05309a32045d5f54475fd21128991f48f04906b926a44838504ce9b26c",
+          "bytes": 2030
+        },
+        "jpg": {
+          "sha256": "67a8253dcd5200102d46b07be4484f17dc8795cc3f6d770e4f74afb7cc2b1788",
+          "bytes": 530
+        },
+        "vtt": {
+          "sha256": "3561da728c0bfe8b04b7c2967b673001859c893ea8204563fefe4f04d2151e9e",
+          "bytes": 210
+        },
+        "txt": {
+          "sha256": "f3e74670f81d4ca1bd7043843d4b3bfd1de845b5455b733ee18301d3991e40ce",
+          "bytes": 110
+        }
+      }
+    },
+    "qualify": {
+      "state": "approved",
+      "scriptSha256": "f72f157b66acb161d68b5b8bb733c305f30ffc278a0f874520d92dea326917d8",
+      "durationMs": 17500,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#qualify",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "a41267cda7b199634ab62a654d5391faf5deb12eca67fe1e9bcf15c4b892ef5b",
+          "bytes": 2033
+        },
+        "jpg": {
+          "sha256": "b9f9d241329fad504d142e9e8dd872453c41b49585b3f726c8bbe81c9dcdbfe4",
+          "bytes": 533
+        },
+        "vtt": {
+          "sha256": "95310aec88ed5a1d5a2d46034b022d347ffd66df5ddd8b94fbd69341a7668ab3",
+          "bytes": 211
+        },
+        "txt": {
+          "sha256": "7b26a8971b80f35c2d1a86aa2b66539046d4ff97e384ea29e20030c0adde7bdd",
+          "bytes": 111
+        }
+      }
+    },
+    "sale": {
+      "state": "approved",
+      "scriptSha256": "3b68039f38facb46c42759b8ba15ce371ee86288b946dae16eeee6960397b775",
+      "durationMs": 18000,
+      "reviewRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726#sale",
+      "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+      "files": {
+        "mp4": {
+          "sha256": "e9d13bf3c6de96adee50ae96e92821478ddc187b34bc88a469e8c372460ffd3d",
+          "bytes": 2036
+        },
+        "jpg": {
+          "sha256": "50a3054e8f4c6e2bc21c91d238c25728157e4a7012cb39f65b820905ba648551",
+          "bytes": 536
+        },
+        "vtt": {
+          "sha256": "9c66fca5d6425c09730eb3dffc8c66aeacbd2ed79380dcd22c3286841f7f57a7",
+          "bytes": 212
+        },
+        "txt": {
+          "sha256": "db01b535b9f4dbcc69be2f0ad5f67fc3d8e555503f37e8671393ecc930ef7646",
+          "bytes": 112
+        }
+      }
+    }
+  },
+  "approvalBasis": {
+    "kind": "direct-owner-review-and-authorization",
+    "scope": "Synthetic owner-approved private pilot scope",
+    "ownerApprovalSha256": "6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726"
+  },
+  "authorizationRef": "owner-review:sha256:6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+  "preReleaseSha256": "061630604af23b562935df6ec38a9e9ea78d5b44bb3c2631ba7ef94b7a67f3ae",
+  "protectedGhlReceiptSha256": "9ff7ef20161e87a47f482d34dbeb36746d4ebd9d894c6d27eee19e48f333b79a"
+}

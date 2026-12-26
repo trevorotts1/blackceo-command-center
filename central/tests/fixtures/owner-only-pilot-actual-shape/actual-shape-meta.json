@@ -1,0 +1,15 @@
+{
+  "expectedLocationId": "synthetic_location",
+  "expectedFolderId": "folder_synthetic",
+  "mediaKeyHex": "222291090df0d36287196cb14385c041566fca7c4376738ea9f02e9f58c4feba",
+  "mediaPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA//Jv3UjO3eyNqfLeo9zD2STX7mQBnxu6ohRYRyg9NaU=\n-----END PUBLIC KEY-----\n",
+  "ownerSourceSha256": "6c805e983c1951d8bf252016c8333a1ed0fce216e72b4c61e224385ff6203726",
+  "preReleaseSha256": "061630604af23b562935df6ec38a9e9ea78d5b44bb3c2631ba7ef94b7a67f3ae",
+  "protectedReceiptSha256": "9ff7ef20161e87a47f482d34dbeb36746d4ebd9d894c6d27eee19e48f333b79a",
+  "manifestSha256": "d8b2cd4213d89f7f50b8630075e1fc5cd323423ad5342dd9b3f4262ec5b036d5",
+  "indexSha256": "f56e053389da460290b38776537421c5914ba2bd41ce3e8e52cb85f44e2a00bb",
+  "aiSourceSha256": "9d49c8f7487ab75f83497371d2b6805f7f899a965ab40ffa91902251dde553c0",
+  "schema": "ats.owner-only-pilot-actual-shape-fixture-meta.v1",
+  "syntheticOnly": true,
+  "note": "SYNTHETIC fixture only; no real owner evidence, no real media, no live context."
+}
