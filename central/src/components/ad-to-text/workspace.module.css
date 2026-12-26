@@ -59,7 +59,7 @@
 .shell input[type=file]:disabled { opacity: .58; }
 .shell textarea { resize: vertical; }
 .shell fieldset { min-width: 0; }
-.shell details summary { cursor: pointer; color: var(--blue); font-weight: 600; }
+.shell details summary { cursor: pointer; color: var(--blue); font-weight: 600; min-height: 44px; padding-block: 10px; }
 .header, .row, .controls, .footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .header { padding-bottom: 18px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
 .company, .muted { color: var(--muted); font-size: .88rem; }
@@ -70,7 +70,7 @@
 .toggle { background: #929eaf; border-radius: 30px; width: 37px; height: 22px; display: flex; align-items: center; padding: 3px; }
 .toggle::before { content: ''; background: white; border-radius: 50%; width: 16px; height: 16px; }
 .switch[aria-checked=true] .toggle { justify-content: flex-end; background: var(--blue); }
-.progress { display: flex; gap: 6px; margin: 0 0 17px; }
+.progress { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 17px; }
 .progress button { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; }
 .progress button::before { content: ''; width: 100%; height: 5px; border-radius: 10px; background: #dce2eb; }
 .progress button[data-complete=true]::before { background: #9bb2ff; }
@@ -101,6 +101,7 @@
 .controls { border-top: 1px solid var(--line); padding-top: 18px; }
 .footer { font-size: .88rem; margin: 22px 0 0; align-items: start; }
 .footer details { max-width: 36rem; }
+.footer a { display: inline-flex; align-items: center; min-height: 44px; }
 .guide, .compactGuide { min-width: 0; }
 .compactGuide { max-width: 25rem; margin-bottom: 18px; }
 .guideCanvas { min-height: 20rem; border-radius: 16px; background: #172235; color: #fff; display: grid; place-items: center; position: relative; overflow: hidden; }
@@ -246,6 +247,9 @@
 
 /* Long button labels wrap and stay inside their container. */
 .shell button, .button { min-width: 0; max-width: 100%; flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
+
+/* Mobile tap targets F1-F3: at least 44px hit areas without horizontal overflow. */
+.shell .progress button { flex: 1 1 44px; min-width: 44px; }
 
 /* .dialog is outside the '.dialog *' border-box rule. Keep the original 480px content width
    (526px with 22px padding + 2px border) on desktop, include padding/border in the
