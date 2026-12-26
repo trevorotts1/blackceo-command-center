@@ -2,7 +2,7 @@
 import {createApprovalRequest, getApprovalRequest} from '@/lib/approval-requests';
 import {getLaunchApproval} from '@/lib/launch-approvals';
 import {parseSavedSmsReplyTrigger} from './sms-trigger';
-import {validateClaimedBranch,validateSavedActionOutput,type ClaimExpectation} from './workflow-runtime-output';
+import {validateClaimedBranch,validateSavedActionOutput,hasPilotContactEmailCondition,type ClaimExpectation,type Guard4PilotContext} from './workflow-runtime-output';
 import {resolveTenantContext, type TenantContext} from '@/lib/auth/tenant-context';
 import {digest, requireThat, type DB, type Profile, type Run} from './store';
 import type {Body} from './jobs';
@@ -28,12 +28,13 @@ export async function workflowOperator(p:Profile) {
 // seam. The claimed if_else branch and the saved guard webhook response must
 // both prove exactly decision==claimed, campaignId and revision. No new route,
 // approval or scoring; events.incoming remains the ownership/DND authority.
-export function validateWorkflowRuntimeDraft(intent:any):{ok:true}|{ok:false;reason:string} {
+export function validateWorkflowRuntimeDraft(intent:any, pilot?:Guard4PilotContext):{ok:true}|{ok:false;reason:string} {
   const draft=intent?.draft, scope=intent?.scope;
   const templates=Array.isArray(draft?.templates)?draft.templates:[];
   const ifElse=templates.find((t:any)=>t?.type==='if_else');
   const guard=templates.find((t:any)=>t?.type==='custom_webhook' && t?.attributes?.webhookResponse!==undefined);
-  const expected:ClaimExpectation={campaignId:scope?.campaignId,revision:scope?.revision,...GUARD_RESPONSE_FIELDS};
+  const expected:ClaimExpectation={campaignId:scope?.campaignId,revision:scope?.revision,locationId:scope?.locationId,
+    ...GUARD_RESPONSE_FIELDS,...(pilot?{pilot}:{})};
   const branchCheck=validateClaimedBranch(ifElse,expected);
   if(!branchCheck.ok)return branchCheck;
   const replyCheck=validateSavedActionOutput(guard?.attributes?.webhookResponse,expected);
@@ -41,9 +42,44 @@ export function validateWorkflowRuntimeDraft(intent:any):{ok:true}|{ok:false;rea
   return {ok:true};
 }
 
+// GUARD4 pilot mode: the real 4-condition branch's contact_detail/email equality
+// may only trust the exact email returned by an independent authenticated CRM
+// contact GET for the profile's single pilot contact at the signed location.
+// The runtime claim gate remains events.incoming's requirePilotContact(p,b),
+// which runs before any lookup and requires b.contactId to be that pilot contact.
+export async function guard4PilotAuthority(
+  p:Profile, intent:any, fetcher:(url:string, init:RequestInit)=>Promise<Response> = fetch
+):Promise<Guard4PilotContext|undefined> {
+  if(p.pilotOnly!==true||!Array.isArray(p.pilotContactIds)||p.pilotContactIds.length!==1)return undefined;
+  if(intent?.scope?.locationId!==p.locationId)return undefined;
+  const contactId=p.pilotContactIds[0];
+  if(typeof contactId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(contactId))return undefined;
+  const templates=Array.isArray(intent?.draft?.templates)?intent.draft.templates:[];
+  const ifElse=templates.find((t:any)=>t?.type==='if_else');
+  if(!hasPilotContactEmailCondition(ifElse))return undefined;
+  const token=process.env.GOHIGHLEVEL_API_KEY;
+  if(!token)return undefined;
+  try{
+    const response=await fetcher('https://services.leadconnectorhq.com/contacts/'+encodeURIComponent(contactId),{
+      method:'GET',headers:{Authorization:'Bearer '+token,Version:'v4',Accept:'application/json'},
+      signal:AbortSignal.timeout(15000),
+    });
+    if(!response.ok)return undefined;
+    const payload=await response.json() as any;
+    const contact=payload?.contact??payload;
+    if(!contact||contact.id!==contactId||contact.locationId!==p.locationId||
+      typeof contact.email!=='string'||!contact.email)return undefined;
+    const observedAtMs=Date.now();
+    return {pilotOnly:true,pilotContactIds:[contactId],emailEvidence:{
+      source:'authenticated-crm-get',authenticated:true,locationId:p.locationId,contactId,email:contact.email,observedAtMs,
+      evidenceRef:'crm-contact-v4-get:'+digest(JSON.stringify([p.locationId,contactId,observedAtMs])),
+    }};
+  }catch{return undefined;}
+}
+
 // Called inside the same immediate transaction as signed WRITER nonce
 // consumption and the live lease, controller and plan checks.
-export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantContext) {
+export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantContext,pilot?:Guard4PilotContext) {
   const denied='Review this workflow in Command Center before installing it.';
   const job=JSON.parse(r.job);
   requireThat(job.command==='install' && !job.adoptionOnly && job.approvals?.crmWrites===true &&
@@ -71,7 +107,7 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
     draft.templates[3].attributes.assignedEmployeeId,denied,403);
   // Saved workflow runtime output (item 8): the claimed branch and the saved
   // guard reply must agree exactly with the campaign/revision being approved.
-  const runtimeCheck=validateWorkflowRuntimeDraft(intent);
+  const runtimeCheck=validateWorkflowRuntimeDraft(intent,pilot);
   requireThat(runtimeCheck.ok,denied+(runtimeCheck.ok?'':' ('+runtimeCheck.reason+')'),403);
   const hash=digest(b.intent);
   const saved=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='workflow-request'")

@@ -4,10 +4,32 @@
  * for assignment; this module proves the branch is exact and extracts the
  * trigger's message and conversation identities without guessing.
  *
+ * The optional GUARD4 pilot path admits exactly one additional contact_detail
+ * email equality only for a signed location and a single pilot contact whose
+ * exact email came from the independent authenticated CRM contact GET. With no
+ * pilot context the original exact three-condition path is unchanged. The
+ * receiver's requirePilotContact(p,b) remains the mandatory contact-ID gate.
+ *
  * It never sends, writes or changes ownership/DND/suppression state. Callers
  * must keep the existing inbound permission checks and claim transaction in
  * src/lib/ad-to-text/events.ts authoritative.
  */
+
+export type AuthenticatedPilotContactEmail = Readonly<{
+  source: 'authenticated-crm-get';
+  authenticated: true;
+  locationId: string;
+  contactId: string;
+  email: string;
+  observedAtMs: number;
+  evidenceRef: string;
+}>;
+
+export type Guard4PilotContext = Readonly<{
+  pilotOnly: true;
+  pilotContactIds: readonly string[];
+  emailEvidence: AuthenticatedPilotContactEmail;
+}>;
 
 export type ClaimExpectation = Readonly<{
   campaignId: string;
@@ -16,6 +38,10 @@ export type ClaimExpectation = Readonly<{
   responseCampaignField: string;
   responseRevisionField: string;
   claimedBranch?: string;
+  /** The signed scope location, required only for the optional pilot mode. */
+  locationId?: string;
+  /** Optional GUARD4 pilot evidence; absent preserves the exact three-condition path. */
+  pilot?: Guard4PilotContext;
 }>;
 
 export type BranchCheck =
@@ -79,6 +105,11 @@ function expectationProblem(expected: ClaimExpectation): string | null {
   if (value.claimedBranch !== undefined && (typeof value.claimedBranch !== 'string' || !value.claimedBranch)) {
     return 'expected.claimedBranch is invalid';
   }
+  if (value.locationId !== undefined && (typeof value.locationId !== 'string' || !value.locationId ||
+      value.locationId !== value.locationId.trim())) {
+    return 'expected.locationId is invalid';
+  }
+  if (value.pilot !== undefined && !asRecord(value.pilot)) return 'expected.pilot is invalid';
   return null;
 }
 
@@ -100,15 +131,80 @@ function isIdentifier(value: unknown): value is string {
     value === value.trim() && !/[\x00-\x1f]/.test(value) && !hasUnresolvedExpression(value);
 }
 
+function isEmailAddress(value: unknown): value is string {
+  return typeof value === 'string' && value.length < 256 && value === value.trim() &&
+    !/[\x00-\x1f\s]/.test(value) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) &&
+    !hasUnresolvedExpression(value);
+}
+
+/** The optional GUARD4 pilot path is only trusted with these exact scoped facts. */
+function pilotProblem(expected: ClaimExpectation): string | null {
+  const value = asRecord(expected);
+  const pilot = asRecord(value?.pilot);
+  if (!pilot) return 'pilot evidence is invalid';
+  if (pilot.pilotOnly !== true) return 'pilot mode requires pilotOnly';
+  if (!Array.isArray(pilot.pilotContactIds) || pilot.pilotContactIds.length !== 1) {
+    return 'pilot mode requires one pilot contact ID';
+  }
+  const contactId = pilot.pilotContactIds[0];
+  if (!isIdentifier(contactId)) return 'pilot contact ID is invalid';
+  if (typeof value?.locationId !== 'string' || !value.locationId || value.locationId !== value.locationId.trim()) {
+    return 'pilot mode requires the signed location';
+  }
+  const evidence = asRecord(pilot.emailEvidence);
+  if (!evidence) return 'pilot email evidence is invalid';
+  if (evidence.source !== 'authenticated-crm-get' || evidence.authenticated !== true) {
+    return 'pilot email must come from the authenticated CRM read';
+  }
+  if (evidence.locationId !== value.locationId) return 'pilot email evidence is for another location';
+  if (evidence.contactId !== contactId) return 'pilot email evidence is for another contact';
+  if (!isEmailAddress(evidence.email)) return 'pilot contact email is invalid';
+  if (typeof evidence.observedAtMs !== 'number' || !Number.isSafeInteger(evidence.observedAtMs) ||
+      evidence.observedAtMs <= 0) return 'pilot email observation time is invalid';
+  if (typeof evidence.evidenceRef !== 'string' || !evidence.evidenceRef || evidence.evidenceRef.length > 512 ||
+      evidence.evidenceRef !== evidence.evidenceRef.trim()) return 'pilot email evidence reference is invalid';
+  return null;
+}
+
+/** True when a saved branch contains the optional contact_detail/email comparison. */
+export function hasPilotContactEmailCondition(ifElse: unknown): boolean {
+  const action = asRecord(ifElse);
+  if (!action) return false;
+  const attributes = asRecord(action.attributes) ?? action;
+  const branches = Array.isArray(attributes.branches) ? attributes.branches : [attributes];
+  for (const branchValue of branches) {
+    const branch = asRecord(branchValue);
+    if (!branch || !Array.isArray(branch.segments)) continue;
+    for (const segmentValue of branch.segments) {
+      const segment = asRecord(segmentValue);
+      if (!segment || !Array.isArray(segment.conditions)) continue;
+      for (const conditionValue of segment.conditions) {
+        const condition = asRecord(conditionValue);
+        if (condition?.conditionType === 'contact_detail' && condition.conditionSubType === 'email' &&
+            condition.conditionOperator === '==') return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Prove the claimed branch compares exactly: decision == claimed,
  * campaignId == expected.campaignId, revision == expected.revision.
- * Any missing, duplicated, order-breaking, OR-joined or extra condition fails
- * closed. The if_else action, its attributes, or a direct branch are accepted.
+ * With the optional GUARD4 pilot context it also requires exactly one extra
+ * contact_detail/email/exact-equality condition whose value is the trusted CRM
+ * contact email for the singleton pilot contact. Any missing, duplicated,
+ * order-breaking, OR-joined or extra condition fails closed. The if_else
+ * action, its attributes, or a direct branch are accepted.
  */
 export function validateClaimedBranch(ifElse: unknown, expected: ClaimExpectation): BranchCheck {
   const problem = expectationProblem(expected);
   if (problem) return {ok: false, reason: problem};
+  const pilot = expected.pilot;
+  if (pilot) {
+    const pilotIssue = pilotProblem(expected);
+    if (pilotIssue) return {ok: false, reason: pilotIssue};
+  }
   const action = asRecord(ifElse);
   if (!action) return {ok: false, reason: 'claimed branch is invalid'};
   const attributes = asRecord(action.attributes) ?? action;
@@ -140,14 +236,31 @@ export function validateClaimedBranch(ifElse: unknown, expected: ClaimExpectatio
       conditions.push(condition);
     }
   }
-  if (conditions.length !== 3) {
-    return {ok: false, reason: 'claimed branch must contain exactly the decision, campaign and revision comparisons'};
+  if (conditions.length !== (pilot ? 4 : 3)) {
+    return {ok: false, reason: pilot
+      ? 'pilot claimed branch must contain exactly the decision, campaign, revision and pilot email comparisons'
+      : 'claimed branch must contain exactly the decision, campaign and revision comparisons'};
   }
   const allowed = new Set([expected.decisionField, expected.responseCampaignField, expected.responseRevisionField]);
   const byField = new Map<string, Record<string, unknown>>();
+  let pilotEmail: Record<string, unknown> | undefined;
   for (const condition of conditions) {
     if (hasUnresolvedExpression(condition.conditionValue)) {
       return {ok: false, reason: 'claimed branch contains an unresolved expression'};
+    }
+    if (condition.conditionType === 'contact_detail' && pilot) {
+      if (pilotEmail) return {ok: false, reason: 'claimed branch contains a duplicate pilot email comparison'};
+      if (condition.conditionSubType !== 'email') {
+        return {ok: false, reason: 'pilot contact_detail condition must be the exact email equality'};
+      }
+      if (condition.conditionOperator !== '==') {
+        return {ok: false, reason: 'pilot email comparison must be exact equality'};
+      }
+      if (condition.conditionValue !== pilot.emailEvidence.email) {
+        return {ok: false, reason: 'pilot email does not match the authenticated CRM contact email'};
+      }
+      pilotEmail = condition;
+      continue;
     }
     if (condition.conditionType !== 'custom_webhook') {
       return {ok: false, reason: 'claimed branch contains a non-guard condition'};
@@ -161,6 +274,9 @@ export function validateClaimedBranch(ifElse: unknown, expected: ClaimExpectatio
     }
     if (byField.has(field)) return {ok: false, reason: 'claimed branch contains a duplicate comparison'};
     byField.set(field, condition);
+  }
+  if (pilot && !pilotEmail) {
+    return {ok: false, reason: 'pilot claimed branch lacks the exact pilot contact email comparison'};
   }
   const decision = byField.get(expected.decisionField);
   const campaign = byField.get(expected.responseCampaignField);
