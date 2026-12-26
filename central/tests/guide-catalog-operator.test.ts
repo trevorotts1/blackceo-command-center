@@ -27,12 +27,15 @@ type Fixture = {
   dir: string;
 };
 
-function makeFixture(): Fixture {
+function makeFixture(pending?: boolean): Fixture {
   const base = buildSyntheticGuide({ protected: true });
   const manifestObj = JSON.parse(base.manifest);
   const keyId = sha(Buffer.from(GHL_MEDIA_KEY, 'hex'));
+  // GUARD4: the real finalized protected.json has NO `pending` field. The main
+  // fixture mirrors that; pending=false / pending=true variants exercise the guard.
   const staged: any = { locationId: LOCATION, folderId: 'folder_synthetic', mode: 'protected',
-    keyId, pending: false, inventoryMatched: 13, files: {} };
+    keyId, inventoryMatched: 13, files: {} };
+  if (pending !== undefined) staged.pending = pending;
   for (const clip of base.clips) {
     const bytes = base.assetBytes.get(clip.id + '.mp4')!;
     staged.files[clip.id + '.mp4'] = { fileId: 'file_' + clip.id,
@@ -61,10 +64,10 @@ function makeFixture(): Fixture {
     ATS_MEDIA_PUBLIC_KEY: base.publicKeyPem, ATS_MEDIA_MANIFEST_SHA256: sha(manifest),
   });
   const input = { libraryRoot: dir, signingReceiptPath, ghlReceiptPath };
-  const expected = buildExpectedCatalog(input);
+  const expected: any = pending === true ? null : buildExpectedCatalog(input);
   const sidecarBytes = new Map<string, Buffer>();
-  for (const s of expected.sidecars) sidecarBytes.set(s.name, base.assetBytes.get(s.name)!);
-  return { input, expected, sidecarBytes, dir };
+  if (expected) for (const s of expected.sidecars) sidecarBytes.set(s.name, base.assetBytes.get(s.name)!);
+  return { input, expected: expected as ExpectedCatalog, sidecarBytes, dir };
 }
 
 const fixture = makeFixture();
@@ -250,6 +253,19 @@ test('signed inputs are validated before any catalog access (tampered inputs rej
     ATS_MEDIA_SIGNATURE: fixture.expected.indexHash }));
   assert.throws(() => buildExpectedCatalog({ ...fixture.input, signingReceiptPath: badSigning }),
     /signing receipt/);
+});
+
+test('GUARD4: finalized receipt accepts pending ABSENT (real shape) or false; pending true is refused', () => {
+  // The main fixture is the real finalized receipt shape: no `pending` field.
+  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(readFileSync(fixture.input.ghlReceiptPath, 'utf8')), 'pending'), false);
+  assert.doesNotThrow(() => buildExpectedCatalog(fixture.input));
+
+  const withFalse = makeFixture(false);
+  assert.doesNotThrow(() => buildExpectedCatalog(withFalse.input));
+  const withTrue = makeFixture(true);
+  assert.throws(() => buildExpectedCatalog(withTrue.input), /pending/);
+  rmSync(withFalse.dir, { recursive: true, force: true });
+  rmSync(withTrue.dir, { recursive: true, force: true });
 });
 
 test('cleanup fixture directory', () => {
