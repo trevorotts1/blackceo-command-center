@@ -12,7 +12,7 @@ import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {register} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
-import {acceptSignedInbound, mergeInboundAuthority, resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound';
+import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
 import {validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
 
 // Same in-memory profile/campaign fixture shape as tests/unit/ad-to-text-control.test.ts.
@@ -196,4 +196,16 @@ test('shared receiving number: signed body Priority Code prefix disambiguates ex
   const chosen = resolveSignedInboundRoute(db, p, {to:p.lines[0], locationId:p.locationId, body:'hello ' + code}, null, Date.now());
   assert.equal(chosen?.campaignId, c.id);
   assert.equal(resolveSignedInboundRoute(db, p, {to:p.lines[0], locationId:p.locationId, body:'hello there'}, null, Date.now()), null);
+});
+
+test('events/inbound classifier: exact marked envelope only, legacy stays legacy, malformed envelope fails closed', () => {
+  const signedInbound = {rawBody:'{}', signature:'sig', kid:'kid', message:{}, conversation:{}, permission:{}, ownership:{}};
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound,
+    serviceScope:{}, requestNonce:'0123456789abcdef0123456789abcdef'}), 'signed');
+  assert.equal(classifySignedInboundBody({campaignId:'c', messageId:'m', body:'hi'}), 'legacy');
+  assert.equal(classifySignedInboundBody({schema:'other', signedInbound}), 'invalid');
+  assert.equal(classifySignedInboundBody({signedInbound}), 'invalid');
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound, campaignId:'c'}), 'invalid');
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound:{...signedInbound, route:'x'}}), 'invalid');
+  assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound:null}), 'invalid');
 });
