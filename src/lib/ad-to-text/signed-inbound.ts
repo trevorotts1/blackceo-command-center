@@ -24,6 +24,7 @@ import {
   type JoinedInbound,
 } from './inbound-join';
 import {smsMessageTypeId} from './sms-trigger';
+import {parseCode} from './sms.mjs';
 import {incoming} from './events';
 import {type DB, type Profile, Issue, requireThat, digest} from './store';
 import {scope} from './service-auth';
@@ -90,7 +91,7 @@ export function loadGhlVerificationKey(kid: string, nowMs = Date.now()): Inbound
 }
 
 /** Current route report (receiver-status) lookup. A callback never supplies the route. */
-export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: string; locationId: string},
+export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: string; locationId: string; body?: string},
                                            delivery: InboundDeliveryReceipt | null | undefined, nowMs = Date.now()): InboundRoute | null {
   const key = digest(JSON.stringify([scope(p), p.pilotOnly, [...(p.pilotContactIds || [])].sort()]));
   const row = db.prepare('SELECT observed,data FROM ats_routes WHERE subject=?').get(key) as
@@ -104,7 +105,15 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
     typeof entry[1][0] === 'number' && typeof entry[1][1] === 'string' && typeof entry[1][3] === 'number' &&
     entry[1][3] > nowMs);
   const numeric = E164.test(message.to);
-  const candidates = numeric ? live.filter(entry => entry[1][1] === message.to) : (delivery ? live : []);
+  let candidates = numeric ? live.filter(entry => entry[1][1] === message.to) : (delivery ? live : []);
+  // Several active campaigns can share one receiving line. The signed body's
+  // Priority Code prefix is the only discriminator that is not caller-defined
+  // (the route report carries each campaign's frozen prefix): exactly one
+  // matching prefix wins, otherwise fail closed. A code-free message stays 409.
+  if (candidates.length > 1 && typeof message.body === 'string') {
+    const byPrefix = candidates.filter(entry => parseCode(message.body!, entry[1][2]) !== null);
+    if (byPrefix.length === 1) candidates = byPrefix;
+  }
   if (candidates.length !== 1) return null;
   const [campaignId, [revision, number]] = candidates[0];
   if (message.locationId !== p.locationId) return null;
