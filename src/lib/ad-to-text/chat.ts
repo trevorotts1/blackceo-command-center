@@ -1,6 +1,6 @@
 import type {NextRequest} from 'next/server';
 import {resolveTenantContext} from '@/lib/auth/tenant-context';
-import {ownerSubjectForChatId} from '@/lib/auth/owner-login';
+import {isAdToTextOwner,type OwnerAccessProfile} from '@/lib/ad-to-text/owner-access';
 import {verifyCsrfToken,CSRF_COOKIE_NAME} from '@/lib/csrf-protection';
 import {boundOrigin,digest,profile,setup,requireThat,campaign} from './store';
 import {launch} from './launch';
@@ -18,7 +18,7 @@ export async function campaignCommand(req:NextRequest,input:Intent|string,sessio
  requireThat(process.env.AD_TO_TEXT_ENABLED==='1','This tool is turned off.',404);
  const t=await resolveTenantContext(req),p=profile(t.companyId),base=boundOrigin(p,t);
  requireThat(base?.protocol==='https:'&&base.hostname===t.host&&base.origin===req.headers.get('origin')
-   &&t.installationId===p.installationId&&t.subject!=='operator:api'&&(t.subject===p.ownerSubject||t.email===p.ownerSubject||t.subject===ownerSubjectForChatId(p.ownerChatId))
+   &&isAdToTextOwner(t,p as OwnerAccessProfile,t.host)
    &&await verifyCsrfToken(req.cookies.get(CSRF_COOKIE_NAME)?.value),'Open your own Command Center.',403);
  const db=setup(),origin=base.origin;
  return db.transaction(()=>{
