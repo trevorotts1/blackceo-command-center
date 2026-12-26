@@ -116,7 +116,9 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
    const file=data.get('file'),id=field(data.get('campaignId'));
    campaign(db,p,id);
    requireThat(file && typeof file!=='string'&&file.size<=10*1024*1024,'Choose a photo under 10 MB.');
-   const photo=sharp(Buffer.from(await file.arrayBuffer()),{limitInputPixels:24000000,failOn:'error'});
+   const uploadBytes=Buffer.from(await file.arrayBuffer());
+   requireThat(uploadBytes.length>0,'Use a single JPG, PNG or WebP image.');
+   const photo=sharp(uploadBytes,{limitInputPixels:24000000,failOn:'error'});
    const info=await photo.metadata().catch(()=>null);
    requireThat(info && ['jpeg','png','webp'].includes(info.format||'') && (info.pages||1)===1,'Use a single JPG, PNG or WebP image.');
    const variant=data.has('variant')?field(data.get('variant')):'';
