@@ -1,7 +1,7 @@
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { resolveTenantContext } from '@/lib/auth/tenant-context';
-import { ownerSubjectForChatId } from '@/lib/auth/owner-login';
+import { isAdToTextOwner, type OwnerAccessProfile } from '@/lib/ad-to-text/owner-access';
 import { boundOrigin, profile, setup, type Campaign } from '@/lib/ad-to-text/store';
 import { adToTextBoardIds } from '@/lib/ad-to-text/board';
 import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
@@ -15,9 +15,7 @@ async function privateProfile() {
     const who = await resolveTenantContext({headers: new Headers(await headers())});
     const p = profile(who.companyId);
     boundOrigin(p, who);
-    const ownerSession = who.subject === ownerSubjectForChatId(p.ownerChatId);
-    if (p.pilotOnly && who.subject !== 'operator:api' &&
-        (ownerSession || (who.email && (p.ownerSubject === who.email || p.ownerSubject === who.subject)))) return p;
+    if (p.pilotOnly && isAdToTextOwner(who, p as OwnerAccessProfile, who.host)) return p;
   } catch { /* hide unavailable or unverified installations */ }
   notFound();
 }
