@@ -32,6 +32,9 @@ h.addInstallation({ id: 'inst-inactive', active: false });
 h.addSession(T_INACTIVE, 'inst-inactive');
 h.addSession(T_EPOCH, 'inst-synthetic', { epoch: '2' });
 h.addSession(T_EXPIRED, 'inst-synthetic', { expired: true });
+const T_BAD_MEDIA = sha('token-bad-media');
+h.addInstallation({ id: 'inst-bad-media', media_hash: 'c'.repeat(64) });
+h.addSession(T_BAD_MEDIA, 'inst-bad-media');
 
 async function body(res: Response): Promise<Buffer> {
   return Buffer.from(await res.arrayBuffer());
@@ -172,6 +175,16 @@ test('media_hash gate: a session whose installation media hash is empty gets 404
   assert.notEqual((res.headers.get('content-type') || '').slice(0, 6), 'video/');
   assert.equal((await body(res)).length < 200, true);
   assert.notEqual(res.headers.get('content-range'), 'bytes 0-1023/' + SIZE);
+});
+
+test('media_hash gate: a non-empty mismatched installation media hash gets 404, never video', async () => {
+  h.fetchCalls.length = 0;
+  const res = await h.call('guides/offer.mp4', { token: T_BAD_MEDIA, range: 'bytes=0-1023' });
+  assert.equal(res.status, 404);
+  assert.notEqual((res.headers.get('content-type') || '').slice(0, 6), 'video/');
+  assert.equal((await body(res)).length < 200, true);
+  assert.notEqual(res.headers.get('content-range'), 'bytes 0-1023/' + SIZE);
+  assert.equal(h.fetchCalls.length, 0);
 });
 
 test('auth refusals: no/malformed/unknown cookie, wrong origin, cross-site, inactive, epoch-mismatch, expired', async () => {
