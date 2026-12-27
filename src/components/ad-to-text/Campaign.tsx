@@ -19,7 +19,7 @@ export const commandDetails = {
 export type Command = keyof typeof commandDetails;
 
 const stages: [string, string][] = [
-  ['page', 'Mobile page'], ['agent', 'Conversation AI'], ['workflow', 'Campaign workflow'],
+  ['page', 'Mobile page'], ['agent', 'Conversation responder'], ['workflow', 'Campaign workflow'],
   ['tracking', 'Tracking'], ['creative', 'Four-ad kit'], ['review', 'Campaign review'], ['delivery', 'Delivery'],
 ];
 const stageNames: Record<string, string> = { waiting: 'Waiting', running: 'In progress', blocked: 'Blocked', review: 'In review', done: 'Complete' };
@@ -272,8 +272,10 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
         {board && <a className={s.button} href={board}>Open Kanban</a>}
         <a className={s.button} href={API + campaignEndpoint(draft.id) + '/export'}>Download instructions</a>
         {commands.map(value => <button key={value} type="button" disabled={busy} onClick={() => setConfirm(value)}>{commandDetails[value][0]}</button>)}
-        <button type="button" disabled={busy || active || Boolean(session.transfer)} onClick={() => setConfirm('transfer')}>Transfer installation</button>
-        <button type="button" disabled={busy} onClick={() => { setRecord(undefined); setConfirm('import'); }}>Import installation record</button>
+        {session.requiresNativeTranslation!==false && <>
+          <button type="button" disabled={busy || active || Boolean(session.transfer)} onClick={() => setConfirm('transfer')}>Transfer installation</button>
+          <button type="button" disabled={busy} onClick={() => { setRecord(undefined); setConfirm('import'); }}>Import installation record</button>
+        </>}
       </div>
     </section>
     {!!session.handoffs?.length && <section className={s.panel}>

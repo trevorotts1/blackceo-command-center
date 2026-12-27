@@ -61,3 +61,16 @@ test('draft ZIP includes the filled playbook and four briefs without distributio
 test('a foreign profile cannot open a ZIP for the campaign', async () => {
   await assert.rejects(() => exportCampaign(db, { ...profile, workspaceId: 'fixture-b' }, campaign), /unavailable/);
 });
+
+test('unverified and external responder exports stay read-only without native bot instructions',async()=>{
+ for (const conversationResponder of ['crm_sender_pro','openclaw',undefined] as const){
+  const entries=files(await exportCampaign(db,{...profile,conversationResponder},campaign));
+  for (const name of ['Other-AI-Playbook.md','automation/workflow.md','agent/conversation.md']){
+   assert.match(entries.get(name)!,/Keep the existing conversation responder/);
+   assert.doesNotMatch(entries.get(name)!,/Conversation AI/);
+  }
+  assert.equal(JSON.parse(entries.get('return.json')!).mode,'instructions-only');
+ }
+ const native=files(await exportCampaign(db,{...profile,conversationResponder:'native_ghl'},campaign));
+ assert.match(native.get('automation/workflow.md')!,/Conversation AI/);
+});

@@ -39,11 +39,11 @@ test('staging freezes rev3 and leaves no run/visit/lease; submit consumes same i
  const again=await stageSubmission(db,p,campaign(db,p,CAMPAIGN),BODY,owner,FRAGMENT,now); assert.equal(again.created,false); assert.equal(again.stage.stagingId,out.stage.stagingId);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_stage').get() as any).c,1);
  // simulate the real post-activation submit path (route gates are tested by route review): same stage consumed once
- const res:any=submit(db,campaign(db,p,CAMPAIGN),p,BODY); assert.equal(res.runId,row.reservedRunId);
+ const res:any=submit(db,campaign(db,p,CAMPAIGN),{...p,conversationResponder:'native_ghl'},BODY); assert.equal(res.runId,row.reservedRunId);
  const c2=campaign(db,p,CAMPAIGN), r2=run(db,res.runId)!; assert.equal(c2.status,'Building'); assert.equal(c2.revision,3); assert.equal(c2.runId,row.reservedRunId);
  assert.equal(jobAuthorized(p,c2,r2),true); assert.equal(JSON.parse(r2.job).visitScope,row.visitScope); assert.equal(JSON.parse(r2.job).planDigest,row.planDigest);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,1);
- const res2:any=submit(db,campaign(db,p,CAMPAIGN),p,BODY); assert.equal(res2.runId,res.runId); assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,1);
+ const res2:any=submit(db,campaign(db,p,CAMPAIGN),{...p,conversationResponder:'native_ghl'},BODY); assert.equal(res2.runId,res.runId); assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,1);
  assert.equal((db.prepare('SELECT state,consumedRun FROM ats_stage WHERE campaign=? AND revision=?').get(CAMPAIGN,3) as any).state,'consumed');
 });
 test('staging is revision-bound, candidate-bound and fail-closed without silent fallback',async()=>{
@@ -52,7 +52,7 @@ test('staging is revision-bound, candidate-bound and fail-closed without silent 
  const out=await stageSubmission(db,p,c,BODY,owner,FRAGMENT,now);
  assert.equal(out.stage.candidatePointerRef,CAND_REF); assert.equal(out.stage.candidateGrantSha256,CAND_SHA);
  Object.assign(process.env,{AD_TO_TEXT_STAGING_CANDIDATE_REF:'review-20261225T1200'});
- await assert.rejects(async()=>submit(db,campaign(db,p,CAMPAIGN),p,BODY),(e:any)=>e.status===409);
+ await assert.rejects(async()=>submit(db,campaign(db,p,CAMPAIGN),{...p,conversationResponder:'native_ghl'},BODY),(e:any)=>e.status===409);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,0);
  assert.equal((db.prepare('SELECT status FROM ats_campaign WHERE id=?').get(CAMPAIGN) as any).status,'Draft');
 });
@@ -60,7 +60,7 @@ test('tampered staged authorization fails closed and never creates a run; abando
  const now=Date.now(); const {db}=fresh(now); const c=campaign(db,p,CAMPAIGN);
  const out=await stageSubmission(db,p,c,BODY,owner,FRAGMENT,now);
  const oldSig:any=db.prepare('SELECT stagingAuthorizationSignature FROM ats_stage WHERE campaign=? AND revision=3').get(CAMPAIGN); const tamperedSig=oldSig.stagingAuthorizationSignature.slice(0,-1)+(oldSig.stagingAuthorizationSignature.endsWith('0')?'1':'0'); db.prepare('UPDATE ats_stage SET stagingAuthorizationSignature=? WHERE campaign=? AND revision=3').run(tamperedSig,CAMPAIGN);
- await assert.rejects(async()=>submit(db,campaign(db,p,CAMPAIGN),p,BODY),(e:any)=>e.status===409);
+ await assert.rejects(async()=>submit(db,campaign(db,p,CAMPAIGN),{...p,conversationResponder:'native_ghl'},BODY),(e:any)=>e.status===409);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,0);
  // abandon removes the stage (reversible); a fresh stage is allowed
  const ab=abandonStaging(db,p,campaign(db,p,CAMPAIGN),{revision:3},owner); assert.equal(ab.abandoned,true); assert.equal(ab.state,'abandoned');

@@ -7,6 +7,10 @@ import { projectAdToText } from './board';
 export type DB = Database.Database;
 export type Answers = Record<string,string>;
 export type Profile = {
+  // Server-only, covered by the release profile hash. SMS routing and thread
+  // occupancy cannot select a business's conversation responder.
+  conversationResponder?:'native_ghl'|'openclaw'|'crm_sender_pro';
+  openclawAgentId?:string;
   enabled?:boolean; pilotEveryMessage?:boolean; pilotContactIds?:string[]; tenantId?:string; commandOrigin?:string; permissionRevision?:string;
   companyId:string; workspaceId:string; locationId:string; companyName:string; locationName:string;
   ownerSubject:string; ownerChatId:string; installationId:string; domain:string; lines:string[];
@@ -17,6 +21,12 @@ export class Issue extends Error {
 }
 export function requireThat(value:unknown, reason:string, status=400): asserts value {
   if (!value) throw new Issue(reason,status);
+}
+export function permitsNativeResponder(p:Profile){
+  return Object.hasOwn(p,'conversationResponder') && p.conversationResponder==='native_ghl';
+}
+export function requireNativeResponder(p:Profile){
+  requireThat(permitsNativeResponder(p),'Keep the existing conversation responder. Native automation is unavailable for this connection.',409);
 }
 export const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 export const uid=()=>randomUUID();
@@ -116,6 +126,12 @@ export function setup(db:DB=getDb()){
     observedAtMs INTEGER,provider TEXT NOT NULL DEFAULT 'ghl',attribution TEXT, PRIMARY KEY(location,provider,message)
   );
   CREATE INDEX IF NOT EXISTS ats_touch ON ats_message(campaign,contact,atMs);
+  CREATE TABLE IF NOT EXISTS ats_responder_claim (
+    id TEXT PRIMARY KEY, binding TEXT NOT NULL, subject TEXT NOT NULL, runId TEXT NOT NULL, expires INTEGER NOT NULL, consumed INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS ats_responder_thread (
+    subject TEXT PRIMARY KEY, binding TEXT NOT NULL, lastAt INTEGER NOT NULL, accepted INTEGER
+  );
   CREATE TABLE IF NOT EXISTS ats_owner (
     location TEXT, contact TEXT, campaign TEXT, thread TEXT, owner TEXT, acquired INTEGER,
     PRIMARY KEY(location,contact)

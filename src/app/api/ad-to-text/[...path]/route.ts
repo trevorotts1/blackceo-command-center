@@ -1,3 +1,5 @@
+import {requireResponder} from '@/lib/ad-to-text/responder-binding';
+import {HANDOFF_REQUEST,consumeHandoff} from '@/lib/ad-to-text/responder-handoff';
 import {workflowApproval,workflowOperator,workflowReviewHint,guard4PilotAuthority} from '@/lib/ad-to-text/workflow-approval';
 import {reportRoutes} from '@/lib/ad-to-text/receiver';
 import {artHash,leasedArt,variants} from '@/lib/ad-to-text/art';
@@ -146,7 +148,9 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   const raw=worker?signedBody:(await body(req,262144)).toString('utf8');
   const b=JSON.parse(raw) as Body;
   requireThat(b && typeof b==='object'&&!Array.isArray(b),'Please send your information again.');
-  const inboundEnvelope=action==='events/inbound'?classifySignedInboundBody(b):'legacy';
+  const responderRequest=action==='events/inbound'&&b.schema===HANDOFF_REQUEST;
+  if(responderRequest)requireThat(worker==='EVENT'&&!delegated,'Use the signed EVENT service.',403);
+  const inboundEnvelope=action==='events/inbound'&&!responderRequest?classifySignedInboundBody(b):'legacy';
   requireThat(inboundEnvelope!=='invalid','Invalid signed inbound envelope.',400);
   const signedInboundEnvelope=inboundEnvelope==='signed';
   if(signedInboundEnvelope)requireThat(worker==='EVENT'&&!delegated,'Use the signed EVENT service.',403);
@@ -158,7 +162,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
    requireThat(b.historical===true&&b.recordOnly===true&&(action!=='history/inbound'||b.replyPermitted===false),'History is read only.',403);
   }
   if(worker==='EVENT')requireThat(!b.historical,'Use the history service.',403);
-  if(['events/inbound','events/outcomes','history/inbound','history/outcomes'].includes(action)&&!signedInboundEnvelope)requirePilotContact(p,b);
+  if(['events/inbound','events/outcomes','history/inbound','history/outcomes'].includes(action)&&!signedInboundEnvelope&&!responderRequest)requirePilotContact(p,b);
   const operator=worker==='WRITER' && action==='workflow-approval' ? await workflowOperator(p) : null;
   const response=db.transaction(()=>{
    if(worker)consume(db,p,worker,b);
@@ -170,6 +174,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
      requireThat(jobAuthorized(p,c,r)&&c.status==='Building'&&c.revision===r.revision&&c.runId===r.id&&!locked(db,c.id)&&job.controller===digest(p.ownerSubject)&&
        (job.command!=='install'||(job.expires>Date.now()&&job.number&&p.lines.includes(job.number)&&job.answers.domain===p.domain)),
        'Review the current plan.',409);
+     if(action==='fence'&&(job.command==='install'||job.command==='resume'))requireResponder(p,job);
      if(job.command==='install'&&job.adoptionOnly&&action!=='page-task')
        throw new Issue('Adoption permits readback only.',403);
      if(action==='workflow-approval'){
@@ -191,6 +196,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     case 'certify':return certify(db,p,b);
     case 'history/inbound':return incoming(db,p,b);
     case 'events/inbound':{
+     if(responderRequest)return consumeHandoff(db,p,b);
      if(!signedInboundEnvelope)return incoming(db,p,b);
      // Server time is authoritative for freshness: a caller-supplied nowMs is ignored
      // so queued delivery cannot freeze the signed-inbound freshness window.

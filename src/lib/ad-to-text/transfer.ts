@@ -1,4 +1,5 @@
-import { type Campaign,type Profile,type DB,campaign,run,digest,uid,requireThat,safeHttps } from './store';
+import {requireResponder} from './responder-binding';
+import { type Campaign,type Profile,type DB,campaign,run,digest,uid,requireThat,requireNativeResponder,safeHttps } from './store';
 import { type Body,locked,jobAuthorized,requireOwnedResources } from './jobs';
 import { field } from './events';
 
@@ -17,7 +18,9 @@ export function transfer(db:DB,p:Profile,c:Campaign,action:string,b:Body){
  requireThat(c.revision===b.revision && r && r.revision===c.revision && jobAuthorized(p,c,r) && r.status===c.status,'Use the current approved plan.',409);
  const job=JSON.parse(r.job);
  requireThat(job.controller===owner && job.command==='install','Choose a plan you approved.',403);
+ if(action==='transfer'||action==='accept')requireResponder(p,job);
  if(action==='transfer'){
+  requireNativeResponder(p);
   requireThat(JSON.parse(r.bindings).fragment,'Save the original approved page before transferring installation.',409);
   requireThat(JSON.parse(r.kit).length===4,'Finish the four approved ads before handing off installation. You can still download instructions.',409);
   requireThat(!locked(db,c.id)&&!r.fence&&r.untilMs<now&&c.status!=='Building','Wait for the installer to finish its current work.',409);
@@ -64,10 +67,11 @@ export function transfer(db:DB,p:Profile,c:Campaign,action:string,b:Body){
  }else{
   requireThat(action==='accept'&&t.state==='reviewed'&&now-data.reviewed<3600000,'Ask for a fresh account review.',409);
   if(!data.canceled){
+   requireNativeResponder(p);
    requireOwnedResources(db,c,data.bindings);
    requireThat(JSON.parse(r.bindings).fragment,'The original approved page is missing. Reconcile it before adoption.',409);
    db.prepare("UPDATE ats_campaign SET live=NULL WHERE id=?").run(c.id);
-   db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner='native_ghl'").run(now,c.id);
+   db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(now,c.id);
    const previous=JSON.parse(r.bindings);
    // A replacement installation needs fresh page provenance and workflow proof.
    for(const key of ['pageTaskId','skill44Receipt','workflowDigest','pageContentDigest','agentName','responderDigest','workflowApi','workflowDriver'])delete previous[key];

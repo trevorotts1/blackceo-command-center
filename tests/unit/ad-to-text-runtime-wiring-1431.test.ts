@@ -1,23 +1,25 @@
 import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync, sign as cryptoSign} from 'node:crypto';
+import {createHmac, randomBytes, generateKeyPairSync, sign as cryptoSign} from 'node:crypto';
 import {writeFileSync, rmSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import {create, setup, digest, type Profile, Issue} from '../../src/lib/ad-to-text/store';
+import {create, setup, digest, profile, type Profile, Issue} from '../../src/lib/ad-to-text/store';
 import {lease, submit, progress} from '../../src/lib/ad-to-text/jobs';
 import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
-import {register} from '../../src/lib/ad-to-text/events';
+import {register,incoming} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
 import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, signedInboundServerTimePayload, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
-import {validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
+import {validateExternalWorkflow,validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
+import {scope, authenticate, consume} from '../../src/lib/ad-to-text/service-auth';
+import {HANDOFF_REQUEST, consumeHandoff} from '../../src/lib/ad-to-text/responder-handoff';
 import {actions} from '../../src/lib/ad-to-text/service-actions';
 
 // Same in-memory profile/campaign fixture shape as tests/unit/ad-to-text-control.test.ts.
-const p: Profile = {enabled:true, permissionRevision:'first', pilotOnly:false, tenantId:'sample-tenant',
+const p: Profile = {conversationResponder:'native_ghl',enabled:true, permissionRevision:'first', pilotOnly:false, tenantId:'sample-tenant',
   commandOrigin:'https://private.example', companyId:'example', ownerSubject:'owner', ownerChatId:'private',
   workspaceId:'sales', locationId:'demo', installationId:'local', domain:'page.example',
   lines:['+12025550123'], calendars:[], companyName:'Example', locationName:'Demo', guideBase:'',
@@ -33,23 +35,35 @@ function fixture() {
   return {db, c, request:{revision:c.revision, approvals, capCents:0}};
 }
 
-function publish(db: ReturnType<typeof setup>) {
-  const {job, fence} = lease(db, p);
+function publish(db: ReturnType<typeof setup>, target=p) {
+  const {job, fence} = lease(db, target);
   const refs = {runId:job.runId, fence};
   db.prepare('DELETE FROM ats_routes').run();
-  assert.throws(() => requireRoute(db, p, job));
-  reportRoutes(db, p, {pilot:p.pilotOnly, contactDigest:digest(JSON.stringify([...(p.pilotContactIds || [])].sort())),
+  assert.throws(() => requireRoute(db, target, job));
+  reportRoutes(db, target, {pilot:target.pilotOnly, contactDigest:digest(JSON.stringify([...(target.pilotContactIds || [])].sort())),
     observed:Date.now(), routes:[{campaignId:job.campaignId, prefix:job.prefix, number:job.number,
       revision:job.revision, expires:Date.now() + 90000}]});
-  assert.throws(() => requireRoute(db, p, {...job, revision:job.revision + 1}));
+  assert.throws(() => requireRoute(db, target, {...job, revision:job.revision + 1}));
   const bindings = {funnelId:'funnel', funnelFolderId:'folder', stepId:'step', pageId:'page', workflowId:'workflow',
-    agentId:'agent', workflowDigest:'workflow-digest', pageContentDigest:'page-digest', skill44Receipt:'receipt',
+    ...(job.conversationResponder ? {conversationResponder:job.conversationResponder, responderDigest:job.responderDigest,
+      workflowApi:'managed',workflowDriver:'skill44-draft'} : {agentId:'agent'}), workflowDigest:'workflow-digest', pageContentDigest:'page-digest', skill44Receipt:'receipt',
     url:'https://' + p.domain + job.answers.path};
   const prepare = job.command === 'install' ? 'deployment-prepare' : 'deployment-resume-ready';
-  for (const operation of [prepare, 'deployment-open']) {
-    deployment(db, p, {...refs, operation, mode:'mutate', key:operation, bindings});
+  if(job.conversationResponder){
+    const gate = {...refs,operation:prepare,mode:'mutate',key:prepare,bindings};
+    assert.throws(() => deployment(db,target,gate),/Review the managed workflow/);
+    // Represent the already-approved operator record in the isolated database.
+    const hash=digest('fictional intent');
+    const receipt=db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)');
+    receipt.run(job.runId,'workflow-request',JSON.stringify({hash}),Date.now());
+    receipt.run(job.runId,'external-approved',JSON.stringify({hash,responderDigest:job.responderDigest,approvalId:'fixture'}),Date.now());
+    for(const change of [{agentId:'other'},{translationReceipt:'other'},{responderDigest:digest('wrong')}])
+      assert.throws(() => deployment(db,target,{...gate,bindings:{...bindings,...change}}));
   }
-  progress(db, p, {...refs, eventId:'publish', bindings:{...bindings, published:true}, final:'Published'});
+  for (const operation of [prepare, 'deployment-open']) {
+    deployment(db, target, {...refs, operation, mode:'mutate', key:operation, bindings});
+  }
+  progress(db, target, {...refs, eventId:'publish', bindings:{...bindings, published:true}, final:'Published'});
   return job;
 }
 
@@ -144,6 +158,8 @@ test('mergeInboundAuthority derives the canonical permission flags from exact sc
   assert.throws(() => mergeInboundAuthority(joined, {...permission, observedAtMs:1}, ownership, 5000));
   assert.throws(() => mergeInboundAuthority(joined, {...permission, locationId:'other'}, ownership, 5000));
   assert.throws(() => mergeInboundAuthority(joined, permission, {...ownership, owner:'unknown'}, 5000));
+  assert.throws(() => mergeInboundAuthority(joined, permission, {...ownership,activeAgentId:'existing'}, 5000), /conflicts/);
+  assert.equal(mergeInboundAuthority(joined, {...permission,smsOptOut:true}, {...ownership,activeAgentId:'existing'}, 5000).optOut,true);
 });
 
 test('sms type gate accepts both reviewed SMS spellings and rejects conflict/unknown', () => {
@@ -224,4 +240,182 @@ test('production envelope ignores caller nowMs (server time authoritative); acce
   const payload = signedInboundServerTimePayload(signedInbound);
   assert.equal(Object.hasOwn(payload, 'nowMs'), false);
   assert.equal(payload.rawBody, '{}');
+});
+
+test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeover or STOP', () => {
+  const {db, c, request:plan} = fixture();
+  const keys = Object.fromEntries(Object.keys(actions).map(k => [k, randomBytes(32).toString('hex')]));
+  const locations = JSON.stringify([{...p, guideBase:'/api/ad-to-text/guides', conversationResponder:'openclaw',openclawAgentId:'signed-worker'}]);
+  const services = JSON.stringify([{scope:scope(p), keys}]);
+  const {privateKey,publicKey} = generateKeyPairSync('ed25519');
+  const grant = {centralOrigin:'https://central.example', schema:'ats.release.v1', channel:'production',
+    profileHash:digest(locations), serviceHash:digest(services), ccRevision:'b'.repeat(40), onboardingRevision:'a'.repeat(40),
+    recordHash:digest('record'), guideHash:digest('guides')};
+  const rawGrant = JSON.stringify(grant);
+  const overrides = {AD_TO_TEXT_LOCATIONS:locations, AD_TO_TEXT_SERVICE_KEYS:services, MC_INSTALLATION_ID:p.installationId,
+    AD_TO_TEXT_RELEASE:rawGrant, AD_TO_TEXT_RELEASE_PUBLIC_KEY:publicKey.export({format:'pem',type:'spki'}).toString(),
+    AD_TO_TEXT_RELEASE_SIGNATURE:cryptoSign(null, Buffer.from(rawGrant), privateKey).toString('base64'),
+    AD_TO_TEXT_CENTRAL_ORIGIN:grant.centralOrigin, AD_TO_TEXT_CC_REVISION:grant.ccRevision,
+    AD_TO_TEXT_ONBOARDING_REVISION:grant.onboardingRevision};
+  const previous = Object.keys(overrides).map(k => [k,process.env[k]] as const);
+  try {
+    Object.assign(process.env,overrides);
+    const current = profile(p.companyId);
+    submit(db,c,current,{...plan,approvals:{...approvals,nativeTranslation:false}});
+    assert.equal(lease(db,p).job,null);
+    const job = publish(db,current);
+    const code = c.prefix + '-A-6QX9T4K2MP';
+    register(db,current,{visitScope:job.visitScope,origin:'https://page.example',code});
+    const f = signedInboundFixture({code});
+    const event = JSON.parse(f.payload.rawBody);
+    const early = incoming(db,current,{...event,provider:'ghl',pilot:false,atMs:f.nowMs,channel:'SMS',
+      replyPermitted:true,suppressed:false,optOut:false,owner:'none',campaignId:c.id,revision:c.revision});
+    assert.equal(early.decision,'record-only');
+    assert.equal(db.prepare('SELECT 1 FROM ats_message').get(),undefined);
+    const issued = withKeyring(f.keyring, () => {
+      const accept = db.transaction(() => acceptSignedInbound(db, current, f.payload as never));
+      const result = accept.immediate();
+      assert.equal(result.decision,'handoff');
+      assert.equal(accept.immediate().decision,'ignore');
+      return result;
+    });
+    const request = {claimId:issued.claimId, conversationResponder:'openclaw', locationId:current.locationId,
+      campaignId:c.id, revision:c.revision, contactId:event.contactId, conversationId:event.conversationId,
+      messageId:event.messageId, receivingNumber:event.to, phone:event.from, messageBody:event.body};
+    const send = (operation:string, extra:Record<string,unknown>={}, selected=current) => {
+      const raw = JSON.stringify({schema:HANDOFF_REQUEST, operation, ...request, serviceScope:scope(current),
+        requestNonce:randomBytes(16).toString('hex'), ...extra});
+      const stamp = String(Math.floor(Date.now()/1000));
+      const sig = createHmac('sha256',keys.EVENT).update(['ats.v2','events/inbound',stamp,raw].join('\n')).digest('hex');
+      const headers = new Headers({'x-ats-time':stamp,'x-ats-signature':sig});
+      authenticate(headers,selected,'EVENT','events/inbound',raw);
+      const body = JSON.parse(raw);
+      return db.transaction(() => {
+        consume(db,selected,'EVENT',body);
+        return consumeHandoff(db,selected,body);
+      }).immediate();
+    };
+    assert.throws(() => send('handoff-check'));
+    for(const key of Object.keys(request))assert.throws(() => send('handoff',{[key]:'changed'}));
+    assert.throws(() => send('handoff',{serviceScope:{...scope(current),tenantId:'other'}}));
+    assert.throws(() => send('handoff',{},p));
+    assert.throws(() => send('handoff',{},{...current,conversationResponder:'crm_sender_pro'}));
+    function follow(id:string,body:string,ownership={},eventChange={}){
+      const next=signedInboundFixture({event:{messageId:id,body,...eventChange},ownership});
+      const result=withKeyring(next.keyring,()=>db.transaction(() => acceptSignedInbound(db,current,next.payload as never)).immediate());
+      return {result,event:JSON.parse(next.payload.rawBody)};
+    }
+    assert.equal(follow('before','Are you there?').result.decision,'ignore');
+    const proof = send('handoff');
+    assert.equal(proof.schema,'ats.responder-handoff.v1');
+    assert.equal(proof.releaseDigest,digest(rawGrant));
+    assert.deepEqual(send('handoff-check'),proof);
+    assert.throws(() => send('handoff'));
+    db.prepare("UPDATE ats_owner SET owner='human'").run();
+    assert.throws(() => send('handoff-check'));
+    db.prepare("UPDATE ats_owner SET owner='openclaw_inbound'").run();
+    db.prepare('UPDATE ats_responder_claim SET expires=0').run();
+    assert.throws(() => send('handoff-check'));
+    db.prepare('UPDATE ats_responder_claim SET expires=?').run(proof.expiresAtUnix);
+    const withdrawn = signedInboundFixture({event:{body:'thanks',messageId:'no-2'},permission:{replyPermitted:false}});
+    withKeyring(withdrawn.keyring, () => {
+      const check = db.transaction(() => {
+        acceptSignedInbound(db,current,withdrawn.payload as never);
+        assert.throws(() => send('handoff-check'));
+        throw new Error('rollback fixture');
+      });
+      assert.throws(() => check.immediate(),/rollback fixture/);
+    });
+    assert.deepEqual(send('handoff-check'),proof);
+    assert.equal(proof.priorityCodeMatched,true);
+    assert.equal(follow('unknown','Priority Code: ???').result.decision,'ignore');
+    assert.equal(follow('different','Can you help?',{},{from:'+12025550102'}).result.decision,'ignore');
+    assert.equal(follow('other-prefix','AB12-A-4VGTGX6MA3').result.decision,'ignore');
+    const next=follow('question','When is it?');
+    assert.equal(next.result.decision,'handoff');
+    const followRequest={...request,messageId:next.event.messageId,messageBody:next.event.body,claimId:next.result.claimId};
+    assert.throws(()=>send('handoff',{...followRequest,messageBody:event.body}));
+    const followProof=send('handoff',followRequest);
+    assert.equal(followProof.priorityCodeMatched,false);
+    assert.equal(followProof.continuationVerified,true);
+    assert.deepEqual(send('handoff-check',followRequest),followProof);
+    assert.throws(()=>send('handoff',followRequest));
+    assert.equal(follow('question',next.event.body,{},{dateAdded:next.event.dateAdded}).result.decision,'ignore');
+    const repeat=follow('repeat',event.body,{owner:'openclaw',activeAgentId:'signed-worker'});
+    assert.equal(repeat.result.decision,'handoff');
+    const repeatRequest={...request,claimId:repeat.result.claimId,messageId:repeat.event.messageId};
+    const repeatProof=send('handoff',repeatRequest);
+    assert.equal(repeatProof.priorityCodeMatched,true);
+    assert.equal(repeatProof.continuationVerified,undefined);
+    assert.throws(()=>send('handoff',repeatRequest));
+    for(const owner of [{owner:'openclaw'},{owner:'openclaw',activeAgentId:'someone-else'},{owner:'human'}]){
+      assert.throws(()=>db.transaction(()=>{
+        assert.equal(follow('conflict','Any update?',owner).result.decision,'ignore');
+        assert.throws(()=>send('handoff-check',repeatRequest));
+        assert.equal(follow('after-conflict','Any update?').result.decision,'ignore');
+        throw new Error('rollback-owned');
+      }).immediate(),/rollback-owned/);
+    }
+    const stop = signedInboundFixture({event:{body:'STOP',messageId:'stop-2'}});
+    withKeyring(stop.keyring, () => acceptSignedInbound(db,current,stop.payload as never));
+    assert.throws(() => send('handoff-check'));
+  } finally {
+    for(const [k,v] of previous)if(v===undefined)delete process.env[k];else process.env[k]=v;
+    db.close();
+  }
+});
+
+test('managed CRM Sender Pro can publish a guard-only campaign without a bot or second dispatcher', () => {
+  const {db,c,request} = fixture();
+  const target:Profile = {...p,conversationResponder:'crm_sender_pro'};
+  assert.throws(() => submit(db,c,target,request));
+  submit(db,c,target,{...request,approvals:{...approvals,nativeTranslation:false}});
+  assert.equal(lease(db,{...p,conversationResponder:'openclaw'}).job,null);
+  const job = publish(db,target);
+  const code = c.prefix + '-A-6QX9T4K2MP';
+  register(db,target,{visitScope:job.visitScope,origin:'https://page.example',code});
+  const f=signedInboundFixture({code,ownership:{owner:'crm_sender_pro'}});
+  const result=withKeyring(f.keyring, () => acceptSignedInbound(db,target,f.payload as never));
+  assert.equal(result.decision,'record-only');
+  assert.equal(db.prepare('SELECT 1 FROM ats_responder_claim').get(),undefined);
+  assert.equal(db.prepare('SELECT 1 FROM ats_owner').get(),undefined);
+  const body={to:job.number,locationId:job.locationId,campaignId:job.campaignId,revision:job.revision,
+    pilot:job.pilotOnly,messageId:'{{message.id}}',contactId:'{{contact.id}}',conversationId:'{{conversation.id}}'};
+  const guard={id:'guard',type:'custom_webhook',order:0,parentKey:null,next:'end',
+    attributes:{method:'POST',url:'https://fixture.example/v1/guard',body}};
+  const end={id:'end',order:1,parentKey:'guard',type:'end',attributes:{}};
+  const intent={conversationResponder:job.conversationResponder,responderDigest:job.responderDigest,
+    draft:{templates:[guard,end]}};
+  const savedUrl=process.env.AD_TO_TEXT_GUARD_URL, savedFields=process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;
+  try {
+    const fields={messageId:body.messageId,contactId:body.contactId,conversationId:body.conversationId};
+    process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=JSON.stringify(fields);
+    delete process.env.AD_TO_TEXT_GUARD_URL;
+    assert.equal(validateExternalWorkflow(intent,job),false);
+    process.env.AD_TO_TEXT_GUARD_URL=guard.attributes.url;
+    delete process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;
+    assert.equal(validateExternalWorkflow(intent,job),false);
+    for(const invalid of ['not-json','{}',JSON.stringify({...fields,contactId:fields.messageId})]){
+      process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=invalid;
+      assert.equal(validateExternalWorkflow(intent,job),false);
+    }
+    process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=JSON.stringify(fields);
+    assert.equal(validateExternalWorkflow(intent,job),true);
+    const check=(changes:object)=>validateExternalWorkflow({...intent,
+      draft:{templates:[{...guard,attributes:{...guard.attributes,...changes}},end]}},job);
+    assert.equal(check({url:'https://other.example/v1/guard'}),false);
+    for(const key of Object.keys(fields))assert.equal(check({body:{...body,[key]:'other'}}),false);
+    assert.equal(check({body:{...body,messageId:body.contactId,contactId:body.messageId}}),false);
+    assert.equal(check({GUARD_BODY:{}}),false);
+    assert.equal(check({body:{rawData:JSON.stringify(body),keyValueData:[],contentType:'application/json'}}),true);
+    assert.equal(check({body:{rawData:body,messageId:'other'}}),false);
+    for(const change of [{conversationResponder:'openclaw'},{responderDigest:digest('wrong')},{translationReceipt:'fake'},
+      {draft:{templates:[guard,{...end,type:'update_conversation_ai_status'}]}},
+      {draft:{templates:[guard,end,end]}},{draft:{templates:[{...guard,next:'other'},end]}}])
+      assert.equal(validateExternalWorkflow({...intent,...change},job),false);
+  } finally {
+    if(savedUrl===undefined)delete process.env.AD_TO_TEXT_GUARD_URL;else process.env.AD_TO_TEXT_GUARD_URL=savedUrl;
+    if(savedFields===undefined)delete process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;else process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=savedFields;
+    db.close();
+  }
 });

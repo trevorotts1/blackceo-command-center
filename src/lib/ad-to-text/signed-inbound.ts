@@ -32,7 +32,7 @@ import {type DB, type Profile, Issue, requireThat, digest} from './store';
 import {scope} from './service-auth';
 
 const E164 = /^\+[1-9]\d{7,14}$/;
-const OWNERS = new Set(['none', 'human', 'native_ghl', 'openclaw', 'other-bot', 'suppressed']);
+const OWNERS = new Set(['none', 'human', 'native_ghl', 'openclaw', 'other-bot', 'suppressed', 'crm_sender_pro']);
 const STOP = /^\s*(stopall|stop|unsubscribe|cancel|end|quit)\b/i;
 const FRESH_MS = 120_000;
 
@@ -113,7 +113,7 @@ export type SignedInboundPayload = {
 };
 
 export type SignedInboundOutcome = {decision: string; reason?: string; code?: string | null; variant?: string | null;
-  campaignId?: string; revision?: number; pilotRestart?: boolean; restartAgentId?: string};
+  claimId?: string; conversationResponder?: string; expiresAtUnix?: number; campaignId?: string; revision?: number; pilotRestart?: boolean; restartAgentId?: string};
 
 export function loadGhlVerificationKey(kid: string, nowMs = Date.now()): InboundVerificationKey | null {
   if (typeof kid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(kid)) return null;
@@ -132,7 +132,7 @@ export function loadGhlVerificationKey(kid: string, nowMs = Date.now()): Inbound
 }
 
 /** Current route report (receiver-status) lookup. A callback never supplies the route. */
-export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: string; locationId: string; body?: string},
+export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: string; locationId: string; body?: string; contactId?:string; conversationId?:string},
                                            delivery: InboundDeliveryReceipt | null | undefined, nowMs = Date.now()): InboundRoute | null {
   const key = digest(JSON.stringify([scope(p), p.pilotOnly, [...(p.pilotContactIds || [])].sort()]));
   const row = db.prepare('SELECT observed,data FROM ats_routes WHERE subject=?').get(key) as
@@ -150,10 +150,17 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
   // Several active campaigns can share one receiving line. The signed body's
   // Priority Code prefix is the only discriminator that is not caller-defined
   // (the route report carries each campaign's frozen prefix): exactly one
-  // matching prefix wins, otherwise fail closed. A code-free message stays 409.
+  // matching prefix wins. A code-free continuation needs a unique active thread.
   if (candidates.length > 1 && typeof message.body === 'string') {
     const byPrefix = candidates.filter(entry => parseCode(message.body!, entry[1][2]) !== null);
     if (byPrefix.length === 1) candidates = byPrefix;
+    else if (!byPrefix.length && p.conversationResponder==='openclaw' && message.contactId && message.conversationId &&
+        !/\b(?:[a-z0-9]{4}-|priority\s+code\b)/i.test(message.body)) {
+      const owned=db.prepare("SELECT campaign FROM ats_owner WHERE location=? AND contact=? AND thread=? AND owner='openclaw_inbound'")
+        .get(p.locationId,message.contactId,message.conversationId) as {campaign:string}|undefined;
+      // This only chooses a route. The subsequent exact CRM join, pin and permission checks remain mandatory.
+      candidates=candidates.filter(([id])=>id===owned?.campaign);
+    }
   }
   if (candidates.length !== 1) return null;
   const [campaignId, [revision, number]] = candidates[0];
@@ -194,8 +201,12 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
   const optOut = permission.smsOptOut || joined.messageRecord.status === 'opt_out' || STOP.test(event.body);
   const suppressed = permission.globalDnd || permission.smsDnd || permission.locationSuppressed ||
     ownership.owner === 'suppressed' || optOut;
+  if (!suppressed && ownership.owner === 'none' && ownership.activeAgentId != null) {
+    throw new Issue('Inbound conversation ownership conflicts with an active agent.', 403);
+  }
   const replyPermitted = permission.replyPermitted && !suppressed;
-  const activeAgentId = ownership.owner === 'native_ghl' && typeof ownership.activeAgentId === 'string' &&
+  const activeAgentId = ownership.owner === 'openclaw' ? ownership.activeAgentId :
+    ownership.owner === 'native_ghl' && typeof ownership.activeAgentId === 'string' &&
     ownership.activeAgentId.trim() ? ownership.activeAgentId.trim() : undefined;
   return {
     replyPermitted, suppressed, optOut, owner: ownership.owner,
@@ -244,5 +255,7 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
   const smsKind = smsMessageTypeId(joined.messageRecord);
   if (smsKind !== 2 && smsKind !== 20) throw new Issue('Signed inbound SMS subtype is unsupported.', 403);
   const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs);
-  return incoming(db, p, {...joined.event, ...authority}) as SignedInboundOutcome;
+  // This fourth argument is server-derived and cannot be supplied by a legacy event body.
+  const expires=Math.min(joined.event.atMs,payload.permission.observedAtMs,payload.ownership.observedAtMs)+FRESH_MS;
+  return incoming(db, p, {...joined.event, ...authority},expires) as SignedInboundOutcome;
 }
