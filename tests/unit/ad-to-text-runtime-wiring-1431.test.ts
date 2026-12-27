@@ -41,7 +41,7 @@ function fixture(qualify=false) {
 }
 
 function publish(db: ReturnType<typeof setup>, target=p, stopAt?:'expired'|'deployment-prepare'|'deployment-open'|'replay'|'publish') {
-  const {job, fence} = lease(db, target);
+  const {job, fence} = lease(db, target,{namePolicyVersion:'2'});
   const refs = {runId:job.runId, fence};
   db.prepare('DELETE FROM ats_routes').run();
   assert.throws(() => requireRoute(db, target, job));
@@ -286,7 +286,7 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     Object.assign(process.env,overrides);
     const current = profile(p.companyId);
     submit(db,c,current,{...plan,approvals:{...approvals,nativeTranslation:false}});
-    assert.equal(lease(db,p).job,null);
+    assert.equal(lease(db,p,{namePolicyVersion:'2'}).job,null);
     const job = publish(db,current);
     const code = c.prefix + '-A-6QX9T4K2MP';
     register(db,current,{visitScope:job.visitScope,origin:'https://page.example',code});
@@ -438,7 +438,7 @@ test('managed CRM Sender Pro can publish a guard-only campaign without a bot or 
   const target:Profile = {...p,conversationResponder:'crm_sender_pro'};
   assert.throws(() => submit(db,c,target,request));
   submit(db,c,target,{...request,approvals:{...approvals,nativeTranslation:false}});
-  assert.equal(lease(db,{...p,conversationResponder:'openclaw'}).job,null);
+  assert.equal(lease(db,{...p,conversationResponder:'openclaw'},{namePolicyVersion:'2'}).job,null);
   const job = publish(db,target);
   const code = c.prefix + '-A-6QX9T4K2MP';
   register(db,target,{visitScope:job.visitScope,origin:'https://page.example',code});

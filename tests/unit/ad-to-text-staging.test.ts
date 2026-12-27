@@ -33,7 +33,7 @@ test('staging freezes rev3 and leaves no run/visit/lease; submit consumes same i
  assert.equal(row.planDigest,JSON.parse(row.job).planDigest); assert.equal(row.reservedRunId.length,36); assert.equal(row.visitScope.length,48);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,0); assert.equal((db.prepare('SELECT count(*) c FROM ats_visit').get() as any).c,0);
  assert.equal((db.prepare('SELECT status,revision,runId,live FROM ats_campaign WHERE id=?').get(CAMPAIGN) as any).status,'Draft');
- assert.equal(lease(db,p).job,null);
+ assert.equal(lease(db,p,{namePolicyVersion:'2'}).job,null);
  const fields=stagingAuthFields(row); assert.equal(verifyStagingAuthorization(fields,row.stagingAuthorizationRef,row.stagingAuthorizationSignature),true);
  const tampered={...fields,planDigest:'0'.repeat(64)}; assert.equal(verifyStagingAuthorization(tampered,row.stagingAuthorizationRef,row.stagingAuthorizationSignature),false);
  const again=await stageSubmission(db,p,campaign(db,p,CAMPAIGN),BODY,owner,FRAGMENT,now); assert.equal(again.created,false); assert.equal(again.stage.stagingId,out.stage.stagingId);

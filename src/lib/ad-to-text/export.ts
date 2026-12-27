@@ -101,7 +101,7 @@ const DRAFT_FIELDS = [
   'offer', 'audience', 'goal', 'line', 'draft', 'reply', 'voice', 'custom', 'objection', 'style', 'assetId',
   'calendarId', 'bookingLink', 'timeZone', 'question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage',
   'owner', 'backupOwner', 'price', 'terms', 'nextStep', 'destination', 'paymentSource', 'successEvent',
-  'domain', 'path', 'founder', 'facts', 'quote', 'attribution', 'reentry',
+  'domain', 'path', 'founder', 'facts', 'quote', 'attribution', 'reentry', 'namePolicyVersion',
 ];
 const GOAL_FIELDS: Record<string, string[]> = {
   book: ['calendarId', 'bookingLink'],

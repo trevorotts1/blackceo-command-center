@@ -5,7 +5,7 @@ import {transfer} from '../../src/lib/ad-to-text/transfer';
 import Database from 'better-sqlite3';
 import {reportRoutes,requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {campaign,create,setup,digest,validCalendars,validPlan,type Profile} from '../../src/lib/ad-to-text/store';
-import {bindingDigest,certify,command,draft,lease,list,progress,submit,requireOwnedResources} from '../../src/lib/ad-to-text/jobs';
+import {bindingDigest,certify,command,draft,lease as claim,list,progress,submit,requireOwnedResources} from '../../src/lib/ad-to-text/jobs';
 import {incoming,register,results,outcome,readOutcomeMapping} from '../../src/lib/ad-to-text/events';
 import {recordHandoff} from '../../src/lib/ad-to-text/handoff';
 import {resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound';
@@ -18,6 +18,7 @@ const p:Profile={conversationResponder:'native_ghl',enabled:true,permissionRevis
  locationId:'demo',installationId:'local',domain:'page.example',lines:['+12025550123'],calendars:[],
  companyName:'Example',locationName:'Demo',guideBase:'',publicBase:'https://visits.example/api/ad-to-text'};
 const approvals={plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false};
+const lease=(db:ReturnType<typeof setup>,profile:Profile)=>claim(db,profile,{namePolicyVersion:'2'});
 function fixture(){
  const db=setup(new Database(':memory:'));
  const c=create(db,p,{offer:'Consultation',audience:'Local owners',goal:'guide',price:'100',facts:'One session',
@@ -50,6 +51,72 @@ function publish(db:ReturnType<typeof setup>,route:{workflowApi?:string;workflow
  return job;
 }
 describe('Ad to Text control plane',()=>{
+ it('retains the server name policy across edits and cannot upgrade an existing draft by injection',()=>{
+  const {db,c}=fixture();
+  try{
+   const answers=JSON.parse(c.answers);
+   assert.equal(answers.namePolicyVersion,'2');
+   const update={revision:c.revision,step:1,answers:{...answers,namePolicyVersion:'99'}};
+   Object.freeze(update.answers);
+   draft(db,c,update);
+   assert.equal(JSON.parse(campaign(db,p,c.id).answers).namePolicyVersion,'2');
+   const legacy=create(db,p,{...answers,path:'/old-draft'});
+   db.prepare("UPDATE ats_campaign SET answers=json_remove(answers,'$.namePolicyVersion') WHERE id=?").run(legacy.id);
+   draft(db,campaign(db,p,legacy.id),{...update,answers:{...answers,namePolicyVersion:'2'}});
+   assert.equal(Object.hasOwn(JSON.parse(campaign(db,p,legacy.id).answers),'namePolicyVersion'),false);
+  }finally{db.close();}
+ });
+ it('leases legacy work past an older v2 job without changing its approval or fence',()=>{
+  const {db,c,request}=fixture();
+  try{
+   const approved=submit(db,c,p,request);
+   const legacy=create(db,p,{...JSON.parse(c.answers),path:'/legacy'});
+   db.prepare("UPDATE ats_campaign SET answers=json_remove(answers,'$.namePolicyVersion') WHERE id=?").run(legacy.id);
+   const old=submit(db,campaign(db,p,legacy.id),p,request);
+   db.prepare('UPDATE ats_run SET updated=1 WHERE id=?').run(approved.runId);
+   const frozen=()=>db.prepare('SELECT job,status,fence,untilMs FROM ats_run WHERE id=?').get(approved.runId);
+   const before=frozen();
+   for(const value of [null,2,'3','',true])assert.throws(()=>claim(db,p,{namePolicyVersion:value}),/Update your installer/);
+   assert.equal(claim(db,p).job.runId,old.runId);
+   assert.deepEqual(frozen(),before);
+   db.prepare("UPDATE ats_run SET status='Built',untilMs=0 WHERE id=?").run(old.runId);
+   assert.equal(claim(db,p).job,null);
+   assert.deepEqual(frozen(),before);
+   assert.equal(claim(db,p,{namePolicyVersion:'2'}).job.runId,approved.runId);
+  }finally{db.close();}
+ });
+ it('refuses malformed saved versions before fencing and keeps a capable writer moving',()=>{
+  const {db,c,request}=fixture();
+  try{
+   for(const [index,value] of [null,2,'3'].entries()){
+    const extra=create(db,p,{...JSON.parse(c.answers),path:'/invalid-'+index});
+    const id=submit(db,extra,p,request).runId;
+    db.prepare("UPDATE ats_run SET updated=1,job=json_set(job,'$.answers.namePolicyVersion',json(?)) WHERE id=?").run(JSON.stringify(value),id);
+   }
+   const approved=submit(db,c,p,request);
+   assert.equal(claim(db,p).job,null);
+   assert.equal(claim(db,p,{namePolicyVersion:'2'}).job.runId,approved.runId);
+   assert.equal((db.prepare("SELECT count(*) n FROM ats_run WHERE updated=1 AND status='Building' AND fence IS NULL").get() as {n:number}).n,3);
+  }finally{db.close();}
+ });
+ it('preserves a v2 pause for old writers but requires v2 when rendering the saved plan again',()=>{
+  const {db,c,request}=fixture();
+  try{
+   submit(db,c,p,request);
+   publish(db);
+   command(db,p,{command:'pause',campaignId:c.id,revision:c.revision});
+   const pause=claim(db,p);
+   assert.equal(pause.job.command,'pause');
+   const held={runId:pause.job.runId,fence:pause.fence,bindings:{...pause.job.bindings,published:false}};
+   deployment(db,p,{...held,operation:'deployment-hold',mode:'mutate',key:'hold'});
+   progress(db,p,{...held,final:'Paused',eventId:'pause'});
+   command(db,p,{command:'resume',campaignId:c.id,revision:campaign(db,p,c.id).revision});
+   assert.equal(claim(db,p).job,null);
+   const resumed=claim(db,p,{namePolicyVersion:'2'}).job;
+   assert.equal(resumed.command,'resume');
+   assert.equal(resumed.answers.namePolicyVersion,'2');
+  }finally{db.close();}
+ });
  it('keeps a human takeover on the claimed thread after a newer record-only text',()=>{
   const {db,c,request}=fixture();
   submit(db,c,p,request);
@@ -314,6 +381,66 @@ describe('Ad to Text control plane',()=>{
   assert.throws(()=>deployment(db,p,{runId:job.runId,fence,bindings:legacy,operation:'deployment-hold',mode:'mutate',key:'hold'}));
   assert.throws(()=>progress(db,p,{runId:job.runId,fence,eventId:'change',bindings:{workflowDriver:null}}));
  });
+ for(const action of ['resume','install','superseded','unprepared'] as const){
+  it('holds only authorized resources after an interrupted activation ('+action+')',()=>{
+   const {db,c,request}=fixture();
+   submit(db,c,p,request);
+   const act=(commandName:string,profile=p)=>command(db,profile,{campaignId:c.id,command:commandName,revision:campaign(db,p,c.id).revision});
+   if(action!=='install'){
+    publish(db);
+    act('pause');
+    const first=lease(db,p);
+    const held={runId:first.job.runId,fence:first.fence,bindings:{...first.job.bindings,published:false}};
+    deployment(db,p,{...held,operation:'deployment-hold',mode:'mutate',key:'hold'});
+    progress(db,p,{...held,eventId:'held',final:'Paused'});
+    act('resume');
+   }
+   const {job,fence}=lease(db,p);
+   const refs={runId:job.runId,fence};
+   const bindings=action==='install'?{funnelId:'f',funnelFolderId:'folder',pageId:'page',stepId:'step',agentId:'agent',
+    workflowId:'workflow',pageContentDigest:'page-digest',workflowDigest:'workflow-digest',skill44Receipt:'receipt',
+    url:'https://'+p.domain+job.answers.path,workflowApi:'managed',workflowDriver:'skill44-draft',unexpected:'omit'}:job.bindings;
+   if(action==='install')reportRoutes(db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+    {campaignId:c.id,prefix:c.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+   if(action!=='unprepared')deployment(db,p,{...refs,bindings,operation:action==='install'?'deployment-prepare':'deployment-resume-ready',key:'ready',mode:'mutate'});
+   act('pause',action==='superseded'?{...p,permissionRevision:'other'}:p);
+   assert.equal(campaign(db,p,c.id).live,null);
+   assert.throws(()=>deployment(db,p,{...refs,bindings,operation:'deployment-open',mode:'mutate',key:'late'}));
+   assert.throws(()=>progress(db,p,{...refs,eventId:'late',final:'Published',bindings:{...bindings,published:true}}));
+   assert.equal(lease(db,p).job,null);
+   db.prepare('UPDATE ats_run SET untilMs=0 WHERE id=?').run(job.runId);
+   const replacement=lease(db,p);
+   if(action==='superseded'||action==='unprepared'){
+    assert.equal(replacement.job,null);
+    assert.equal(campaign(db,p,c.id).status,'Needs attention');
+    // After lease expiry the interrupted run must not become a fallback target.
+    assert.throws(()=>act('archive'),{status:409});
+    if(action==='unprepared'){
+     assert.throws(()=>act('pause'),{status:409});
+     assert.equal(campaign(db,p,c.id).runId,job.runId);
+     assert.equal(lease(db,p).job,null);
+    }else{
+     assert.throws(()=>act('pause',{...p,permissionRevision:'other'}),{status:409});
+     act('pause');
+     const recovered=lease(db,p);
+     assert.equal(recovered.job?.command,'pause');
+     assert.equal(recovered.job.sourceRunId,job.runId);
+     assert.equal(bindingDigest(recovered.job.bindings),bindingDigest(bindings));
+    }
+    return;
+   }
+   assert.equal(replacement.job?.command,'pause');
+   assert.equal(replacement.job.sourceRunId,job.runId);
+   assert.equal(act('pause').runId,replacement.job.runId);
+   assert.equal(bindingDigest(replacement.job.bindings),bindingDigest(bindings));
+   assert.equal(replacement.job.bindings.unexpected,undefined);
+   const hold={runId:replacement.job.runId,fence:replacement.fence,bindings:{...replacement.job.bindings,published:false}};
+   deployment(db,p,{...hold,operation:'deployment-hold',mode:'mutate',key:'stop'});
+   progress(db,p,{...hold,eventId:'stopped',final:'Paused'});
+   assert.equal(campaign(db,p,c.id).status,'Paused');
+   assert.equal(campaign(db,p,c.id).live,null);
+  });
+ }
  it('does not retrofit a managed driver on an older pause operation',()=>{
   const {db,c,request}=fixture();
   submit(db,c,p,request);
@@ -538,6 +665,78 @@ describe('Ad to Text control plane',()=>{
   assert.deepEqual(unchanged(accept),accepted);
   assert.deepEqual(unchanged(()=>send(reordered)),first);
   db.close();
+ });
+ it('requires fresh owner acceptance and a separate retry after a paused adoption expires',t=>{
+  const {db,c,request}=fixture();
+  t.after(()=>db.close());
+  const {runId}=submit(db,c,p,request);
+  const {job,fence}=lease(db,p);
+  progress(db,p,{runId,fence,eventId:'saved',bindings:{fragment:'<section>Demo</section>'},
+   kit:['A','B','C','D'].map(variant=>({variant})),final:'Built'});
+  const {transferId}=transfer(db,p,c,'transfer',request);
+  const resources={funnelFolderId:'folder',mediaFolderId:'media',workflowFolderId:'flows',funnelId:'funnel',
+   stepId:'step',pageId:'page',agentId:'agent',workflowId:'workflow',url:'https://'+p.domain+job.answers.path};
+  const identity={...request,transferId,runId,campaignId:c.id,companyId:c.company,locationId:c.location,
+   workspaceId:c.workspace,planDigest:job.planDigest};
+  const receipt={schema:'ad-to-text.return.v1',mode:'transfer',transferId,importId:'return',companyId:c.company,
+   locationId:c.location,workspaceId:c.workspace,runId,campaignId:c.id,revision:c.revision,planDigest:job.planDigest,
+   operations:[],outcomes:[],unresolved:[],evidenceRefs:[],resourceBindings:resources};
+  transfer(db,p,c,'import',{...request,receipt});
+  const review=()=>transfer(db,p,c,'reconcile',{...identity,externalStopped:true,pending:0,matches:true,observed:resources,
+   evidence:{folder:'f',owner:'o',definitions:'d',publication:'p',appointment:'a',outcomes:'out',intents:'i'}});
+  const accept=()=>transfer(db,p,c,'accept',identity);
+  const retry=()=>command(db,p,{...identity,command:'retry'});
+  const pause=()=>command(db,p,{...identity,command:'pause'});
+  review();accept();retry();
+  const old=lease(db,p);
+  db.prepare("INSERT INTO ats_owner VALUES(?,?,?,?, 'native_ghl', ?)").run(c.location,'sample',c.id,'thread',Date.now());
+  pause();
+  assert.throws(retry); // revoked writer still occupies its lease
+  let now=Date.now()+121000;
+  t.mock.method(Date,'now',()=>now);
+  assert.throws(retry,/paused/);
+  now+=3600000;
+  assert.throws(()=>command(db,{...p,permissionRevision:'new'},{...identity,command:'retry'}));
+  retry(); // expired acceptance can reopen review only
+  assert.equal(lease(db,p).job,null);
+  assert.throws(accept,/fresh/);
+  review();
+  assert.throws(retry);
+  assert.throws(()=>transfer(db,{...p,ownerSubject:'other'},c,'accept',identity));
+  accept();accept();
+  assert.equal(campaign(db,p,c.id).status,'Needs attention');
+  assert.equal(lease(db,p).job,null);
+  assert.throws(pause,/Reconcile/);
+  assert.throws(()=>command(db,p,{...identity,command:'archive'}),/Reconcile/);
+  retry();
+  const fresh=lease(db,p);
+  assert.equal(fresh.job.runId,runId);
+  assert.equal(fresh.job.planDigest,job.planDigest);
+  assert.equal(fresh.job.originalExpiry,job.expires);
+  assert.equal(fresh.job.adoptionId,transferId);
+  assert.notEqual(fresh.fence,old.fence);
+  assert.throws(()=>progress(db,p,{runId,fence:old.fence,eventId:'obsolete'}));
+  // A second owner pause must revoke this attempt too, even after lease expiry.
+  db.exec('SAVEPOINT renewed');
+  pause();
+  now+=121000;
+  assert.throws(retry,/paused/);
+  assert.equal(lease(db,p).job,null);
+  db.exec('ROLLBACK TO renewed; RELEASE renewed');
+  now-=121000;
+  const bindings={...resources,workflowDigest:'workflow-digest',pageContentDigest:'page-digest',skill44Receipt:'receipt'};
+  reportRoutes(db,p,{pilot:false,contactDigest:digest('[]'),observed:now,routes:[
+   {campaignId:c.id,prefix:c.prefix,number:job.number,revision:c.revision,expires:now+90000}]});
+  const deploy=(operation:string)=>deployment(db,p,{runId,fence:fresh.fence,operation,mode:'mutate',key:operation,bindings});
+  // A stale prepare for this same transfer must not authorize the refreshed adoption.
+  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'gate:'+transferId+':deployment-prepare',
+   JSON.stringify({operationKey:'deployment-prepare',bindingDigest:bindingDigest(bindings)}),now-3600000);
+  assert.throws(()=>deploy('deployment-open'),/Hold enrollment/);
+  deploy('deployment-prepare');deploy('deployment-open');
+  progress(db,p,{runId,fence:fresh.fence,eventId:'adopted',bindings:{...bindings,published:true},final:'Published'});
+  assert.equal(campaign(db,p,c.id).live,runId);
+  assert.ok(db.prepare("SELECT 1 FROM ats_events WHERE runId=? AND eventId='owner-paused'").get(runId));
+  assert.ok(db.prepare("SELECT 1 FROM ats_owner WHERE campaign=? AND owner='human'").get(c.id));
  });
  it('rejects altered workspace or run on an otherwise matching transfer receipt',()=>{
   const {db,c,request}=fixture();
