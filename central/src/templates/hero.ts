@@ -159,6 +159,7 @@ export function publishedSection(company: string, a: Answers, image: string, num
     throw new Error('Incomplete page copy');
   if (['3', '6'].includes(a.style) && !image) throw new Error('Missing approved photo');
   if (image && !['3', '6', '7'].includes(a.style)) throw new Error('Unexpected photo');
-  if (a.style === '8' && (!a.quote?.trim() || !a.attribution?.trim())) throw new Error('Missing attributed quote');
+  if (a.style === '8' && (!a.quote?.trim() || !a.attribution?.trim() || a.quoteRights !== 'confirmed'))
+    throw new Error('Missing attributed quote or publication permission');
   return section(a.style, company, a, image, 'live', number);
 }

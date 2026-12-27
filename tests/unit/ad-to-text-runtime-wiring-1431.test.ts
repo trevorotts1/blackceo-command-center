@@ -13,7 +13,7 @@ import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {recordHandoff,reminders} from '../../src/lib/ad-to-text/handoff';
 import {schema} from '../../src/lib/db/schema';
 import {migrations,runMigrations} from '../../src/lib/db/migrations';
-import {register,incoming,outcome} from '../../src/lib/ad-to-text/events';
+import {register,incoming,outcome,readOutcomeMapping} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
 import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, signedInboundServerTimePayload, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
 import {validateExternalWorkflow,validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
@@ -29,12 +29,14 @@ const p: Profile = {conversationResponder:'native_ghl',enabled:true, permissionR
   publicBase:'https://visits.example/api/ad-to-text'};
 const approvals = {plan:true, nativeTranslation:true, crmWrites:true, publish:true, paidGeneration:false};
 
-function fixture() {
+function fixture(qualify=false) {
   const db = setup(new Database(':memory:'));
   const c = create(db, p, {offer:'Consultation', audience:'Local owners', goal:'guide', price:'100',
     facts:'One session', nextStep:'Read the details', destination:'https://offer.example/', owner:'Sales',
     backupOwner:'Support', draft:'Can I learn more?', voice:'Warm', reply:'How can I help?',
-    objection:'Listen', style:'2', founder:'Sample', timeZone:'UTC'});
+    objection:'Listen', style:'2', founder:'Sample', timeZone:'UTC',
+    ...(qualify?{goal:'qualify',question:'Your goal?',qualifyingAnswer:'Ready',
+      crmField:'fit',qualifyPositiveValues:'Ready',stage:'Qualified'}:{})});
   return {db, c, request:{revision:c.revision, approvals, capCents:0}};
 }
 
@@ -483,5 +485,58 @@ test('managed CRM Sender Pro can publish a guard-only campaign without a bot or 
     if(savedUrl===undefined)delete process.env.AD_TO_TEXT_GUARD_URL;else process.env.AD_TO_TEXT_GUARD_URL=savedUrl;
     if(savedFields===undefined)delete process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;else process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=savedFields;
     db.close();
+  }
+});
+
+test('mapped outcomes require the active conversation owner at read and at delivery', () => {
+  for (const external of [false,true]) {
+    const {db,c,request}=fixture(external);
+    try {
+      const target:Profile=external?{...p,conversationResponder:'openclaw'}:p;
+      submit(db,c,target,{...request,approvals:{...approvals,nativeTranslation:!external}});
+      const job=publish(db,target);
+      const code=c.prefix+'-A-6QX9T4K2MP';
+      register(db,target,{visitScope:job.visitScope,origin:'https://page.example',code});
+      const atMs=Date.now();
+      const scope={campaignId:c.id,revision:job.revision,locationId:c.location,contactId:'one',
+        conversationId:'thread',pilot:false,provider:'ghl',atMs,confirmed:true};
+      const start=db.transaction(()=>incoming(db,target,{...scope,body:code,messageId:'start',channel:'SMS',
+        direction:'inbound',from:'+12025550128',to:job.number,replyPermitted:true,suppressed:false,
+        optOut:false,owner:'none'},external?atMs+60000:0));
+      const release=process.env.AD_TO_TEXT_RELEASE;
+      try {
+        if (external) process.env.AD_TO_TEXT_RELEASE='fixture-release';
+        assert.equal(start.immediate().decision,external?'handoff':'claimed');
+      } finally {
+        if (release===undefined) delete process.env.AD_TO_TEXT_RELEASE;
+        else process.env.AD_TO_TEXT_RELEASE=release;
+      }
+      const read=()=>readOutcomeMapping(db,target,{...scope,schema:'ats.outcome-mapping.v1'});
+      const kind=external?'qualified':'assisted';
+      const result=(letter:string)=>{
+        const ref=letter.repeat(64),eventId=kind+':'+ref;
+        return {...scope,kind,objectId:external?'one':'step',eventId,
+          evidence:{schema:'ats.outcome-evidence.v1',companyId:p.companyId,locationId:c.location,
+            campaignId:c.id,revision:job.revision,conversationId:'thread',contactId:'one',eventId,
+            source:'ghl',kind,atMs,evidenceRef:'ghl:'+ref}};
+      };
+      assert.equal(read().plan.goal,external?'qualify':'guide');
+      assert.deepEqual(outcome(db,target,result('a')),{accepted:true});
+      for (const changed of ['human','suppressed',external?'native_ghl':'openclaw_inbound']) {
+        db.prepare('UPDATE ats_owner SET owner=?').run(changed);
+        assert.throws(read,/No active mapped observation/);
+      }
+      db.prepare('UPDATE ats_owner SET owner=?').run(external?'openclaw_inbound':'native_ghl');
+      db.prepare("UPDATE ats_owner SET thread='other'").run();
+      assert.throws(read,/No active mapped observation/);
+      db.prepare("UPDATE ats_owner SET thread='thread'").run();
+      assert.equal(read().plan.goal,job.goal);
+      assert.equal(outcome(db,target,{...scope,kind:'closed',eventId:'close',objectId:'thread'}).accepted,true);
+      assert.equal(db.prepare('SELECT 1 FROM ats_owner').get(),undefined);
+      assert.throws(read,/No active mapped observation/);
+      assert.deepEqual(outcome(db,target,result('b')),{accepted:false,review:true});
+      assert.deepEqual(outcome(db,target,result('a')),{accepted:false,duplicate:true});
+      assert.equal((db.prepare('SELECT COUNT(*) n FROM ats_outcome WHERE kind=?').get(kind) as {n:number}).n,1);
+    } finally { db.close(); }
   }
 });

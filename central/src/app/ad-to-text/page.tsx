@@ -17,14 +17,28 @@ async function openSession() {
   if (ticket) {
     const exchangeId=history.state?.atsExchange||crypto.randomUUID();
     history.replaceState({...history.state,atsExchange:exchangeId},'',route);
-    const exchange = await request<{ campaignId: string;receipt:string }>('/exchange', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket,device:deviceKey(installationId),exchangeId }),
-    });
-    campaign = exchange.campaignId;
-    route.hash='';
-    window.history.replaceState({...history.state,atsReceipt:exchange.receipt},'',route);
-    route.searchParams.set('campaignId', campaign);
-    window.history.replaceState(history.state, '', route);
+    try {
+      const exchange = await request<{ campaignId: string;receipt:string }>('/exchange', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket,device:deviceKey(installationId),exchangeId }),
+      });
+      campaign = exchange.campaignId;
+      route.hash='';
+      window.history.replaceState({...history.state,atsReceipt:exchange.receipt},'',route);
+      route.searchParams.set('campaignId', campaign);
+      window.history.replaceState(history.state, '', route);
+    } catch (reason) {
+      // A signed ticket bound to the paired device is declined with 410. Only
+      // then may the authenticated dashboard session reopen the same scoped
+      // campaign. Used, expired or unavailable tickets still surface, and a
+      // launch without a known campaign never guesses through the fallback.
+      if (!(reason instanceof ApiError) || reason.status !== 410 ||
+          reason.message !== 'Open this on your linked device or use the dashboard.' || !campaign) throw reason;
+      route.hash = '';
+      const state = {...history.state};
+      delete state.atsExchange;
+      delete state.atsReceipt;
+      window.history.replaceState(state, '', route);
+    }
   }
   const session = await getSession(campaign);
   route.searchParams.set('campaignId', session.draft.id);

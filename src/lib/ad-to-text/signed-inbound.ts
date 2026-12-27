@@ -28,7 +28,7 @@ import {
 } from './inbound-join';
 import {smsMessageTypeId} from './sms-trigger';
 import {parseCode} from './sms.mjs';
-import {incoming} from './events';
+import {incoming,codeReferencePrefixes} from './events';
 import {type DB, type Profile, Issue, requireThat, digest} from './store';
 import {scope} from './service-auth';
 
@@ -167,9 +167,9 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
   if (candidates.length > 1 && typeof message.body === 'string') {
     const byPrefix = candidates.filter(entry => parseCode(message.body!, entry[1][2]) !== null);
     if (byPrefix.length === 1) candidates = byPrefix;
-    else if (!byPrefix.length && p.conversationResponder==='openclaw' && message.contactId && message.conversationId &&
-        !/\b(?:[a-z0-9]{4}-|priority\s+code\b)/i.test(message.body)) {
-      const owned=db.prepare("SELECT campaign FROM ats_owner WHERE location=? AND contact=? AND thread=? AND owner='openclaw_inbound'")
+    else if (!byPrefix.length && message.contactId && message.conversationId &&
+        !codeReferencePrefixes(message.body).length && !/\bpriority\s+code\b/i.test(message.body)) {
+      const owned=db.prepare("SELECT campaign FROM ats_owner WHERE location=? AND contact=? AND thread=?")
         .get(p.locationId,message.contactId,message.conversationId) as {campaign:string}|undefined;
       // This only chooses a route. The subsequent exact CRM join, pin and permission checks remain mandatory.
       candidates=candidates.filter(([id])=>id===owned?.campaign);

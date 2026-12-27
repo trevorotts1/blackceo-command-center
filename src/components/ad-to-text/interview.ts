@@ -47,14 +47,14 @@ export function questionAt(step: number, goal: string) {
 }
 
 const goalFields: Record<string, string[]> = {
-  book: ['calendarId', 'bookingLink'], qualify: ['question', 'qualifyingAnswer', 'crmField', 'stage', 'nextStep'],
+  book: ['calendarId', 'bookingLink'], qualify: ['question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage', 'nextStep'],
   guide: ['price', 'nextStep', 'destination'], close: ['price', 'terms', 'destination', 'paymentSource', 'successEvent'],
 };
 
 export function activeAnswers(answers: Answers) {
   const inactive = new Set(Object.values(goalFields).flat());
   for (const key of goalFields[answers.goal] || []) inactive.delete(key);
-  if (answers.voice !== 'Custom') inactive.add('custom');
+  if ((answers.voice || '').toLowerCase() !== 'custom') inactive.add('custom');
   if (answers.style !== '8') { inactive.add('quote'); inactive.add('attribution'); inactive.add('quoteRights'); }
   if (!['3', '6', '7', 'custom'].includes(answers.style)) inactive.add('assetId');
   if (answers.style !== 'custom') for (const key of [
@@ -72,11 +72,20 @@ export function issueAt(step: number, answers: Answers, session: Session): strin
     case 3: return session.lines.includes(answers.line) ? undefined : 'Choose a connected business texting line.';
     case 4: return has('draft') ? undefined : 'Write the message the customer sees.';
     case 5: return has('reply') ? undefined : 'Enter your AI’s first reply.';
-    case 6: return has('voice') && (answers.voice !== 'Custom' || has('custom')) ? undefined : 'Choose a voice and describe it if custom.';
+    case 6: return has('voice') && ((answers.voice || '').toLowerCase() !== 'custom' || has('custom')) ? undefined : 'Choose a voice and describe it if custom.';
     case 7: return has('objection') ? undefined : 'Choose an approach to hesitation.';
     case 8: {
+      if (answers.goal === 'book' && /^[+-]/.test(answers.timeZone?.trim() || '')) return 'Use a region and city for appointments, such as America/New_York.';
       if (!has('owner', 'backupOwner', 'timeZone')) return 'Enter a time zone and name both people who can take over.';
-      if (!has(...(goalFields[answers.goal] || []))) return 'Complete the fields for your conversation goal.';
+      const requiredGoalFields = (goalFields[answers.goal] || []).filter(key => !['qualifyPositiveValues', 'qualifyDisqualifyingValues'].includes(key));
+      if (!has(...requiredGoalFields)) return 'Complete the fields for your conversation goal.';
+      if (answers.goal === 'qualify') {
+        const lines = (answers.qualifyPositiveValues || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        if (!lines.length) return 'Enter at least one exact CRM value that qualifies, one per line.';
+        if (lines.some(line => /^\*+$/.test(line))) return 'Enter exact CRM values, one per line. A wildcard cannot count every answer.';
+        const disqualified = (answers.qualifyDisqualifyingValues || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        if (disqualified.some(line => /^\*+$/.test(line))) return 'Enter exact disqualifying values, one per line, or leave blank. A wildcard is not allowed.';
+      }
       if (answers.goal === 'book' && (!session.calendars.some(calendar => calendar.id === answers.calendarId) || !safeLink(answers.bookingLink))) return 'Choose a connected calendar and enter its HTTPS booking link.';
       if (['guide', 'close'].includes(answers.goal) && !safeLink(answers.destination)) return 'Enter an approved HTTPS destination.';
       return;

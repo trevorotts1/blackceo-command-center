@@ -35,10 +35,18 @@ export function customDesign(answers: Answers) {
 }
 
 
-export function questionAt(step: number, goal: string) {
+// The destination prompts depend on the goal. Preserve the rest of the
+// interview history, including cursors saved by older clients.
+export function sameBranch(step: number, from?: string, to?: string) {
+  return step !== goalsAt || from === to;
+}
+
+export function questionAt(step: number, goal?: string) {
   const question = steps[step];
-  if (step !== goalsAt || goal === 'book') return question;
-  const alternate = source.alternateDestination[goal === 'qualify' ? 0 : 1];
+  if (step !== goalsAt) return question;
+  const alternate = goal === 'qualify' ? source.alternateDestination[0]
+    : goal === 'guide' || goal === 'close' ? source.alternateDestination[1] : undefined;
+  if (!alternate) return question;
   return {
     ...question, ...alternate,
     title: goal === 'close' ? 'How should your AI help someone buy?' : alternate.title,
@@ -48,14 +56,14 @@ export function questionAt(step: number, goal: string) {
 }
 
 export const goalFields: Record<string, string[]> = {
-  book: ['calendarId', 'bookingLink'], qualify: ['question', 'qualifyingAnswer', 'crmField', 'stage', 'nextStep'],
+  book: ['calendarId', 'bookingLink'], qualify: ['question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage', 'nextStep'],
   guide: ['price', 'nextStep', 'destination'], close: ['price', 'terms', 'destination', 'paymentSource', 'successEvent'],
 };
 
 export function activeAnswers(answers: Answers) {
   const inactive = new Set(Object.values(goalFields).flat());
   for (const key of goalFields[answers.goal] || []) inactive.delete(key);
-  if (answers.voice !== 'Custom') inactive.add('custom');
+  if ((answers.voice || '').toLowerCase() !== 'custom') inactive.add('custom');
   if (answers.style !== '8') { inactive.add('quote'); inactive.add('attribution'); inactive.add('quoteRights'); }
   if (!['3', '6', '7', 'custom'].includes(answers.style)) inactive.add('assetId');
   if (answers.style !== 'custom') for (const key of [
@@ -69,7 +77,7 @@ export function activeAnswers(answers: Answers) {
 export function promptsAt(step: number, a: Answers): string[] {
   switch (step) {
     case 0: return ['offer', 'facts'];
-    case 6: return a.voice === 'Custom' ? ['voice', 'custom'] : ['voice'];
+    case 6: return (a.voice || '').toLowerCase() === 'custom' ? ['voice', 'custom'] : ['voice'];
     case 8: return [...(goalFields[a.goal] || []), 'timeZone', 'owner', 'backupOwner'];
     case 9: return [
       'style',
@@ -94,6 +102,8 @@ export function promptCopy(step: number, key: string, a: Answers) {
     question: ['What should we ask each lead?', 'Pick one question that tells you whether someone is a good fit.', 'Does your business have at least two employees?'],
     qualifyingAnswer: ['Which answers qualify?', 'Explain when to move someone forward and when to offer another option.', 'A team of two or more qualifies.'],
     crmField: ['Where should we save the answer?', 'Use the contact field for this answer in Convert and Flow Go High Level.', 'Team size'],
+    qualifyPositiveValues: ['Which exact CRM values qualify?', 'Enter one exact saved contact value per line. Only these values count as qualified. The contact owner is tracked separately.', 'One exact value per line'],
+    qualifyDisqualifyingValues: ['Which exact CRM values disqualify?', 'Optional. Enter one exact saved contact value per line. These never qualify, even if also listed above.'],
     stage: ['Where should qualified leads go?', 'Name the pipeline stage for a lead who qualifies.', 'Ready for a call'],
     nextStep: a.goal === 'qualify'
       ? ['What happens after a lead qualifies?', 'Tell the assistant what to offer next.', 'Offer an introduction to our sales team.']
@@ -123,10 +133,13 @@ export function promptCopy(step: number, key: string, a: Answers) {
   return prompt ? { ...base, title: prompt[0], help: prompt[1], example: prompt[2] || '' } : base;
 }
 
+const exactValueLines = (value?: string) => (value || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+
 export function promptIssue(step: number, key: string, a: Answers, session: Session): string | undefined {
   const value = a[key]?.trim();
   switch (key) {
-    case 'review': return ['once-per-campaign', 'repeat', 'pilot-every-message'].includes(a.reentry) ? undefined : 'Choose when a new conversation can start.';
+    case 'review': return (['once-per-campaign', 'repeat'].includes(a.reentry) ||
+      (session.pilotEveryMessage === true && a.reentry === 'pilot-every-message')) ? undefined : 'Choose when a new conversation can start.';
     case 'goal': return Object.hasOwn(goalNames, a.goal) ? undefined : 'Choose a campaign goal.';
     case 'line': return session.lines.includes(a.line) ? undefined : 'Choose a connected Convert and Flow Go High Level number.';
     case 'draft':
@@ -138,8 +151,23 @@ export function promptIssue(step: number, key: string, a: Answers, session: Sess
       return safeLink(value) && session.calendars.some(item => item.id === a.calendarId && item.url === a.bookingLink)
         ? undefined : 'Use the public HTTPS link for the selected calendar.';
     case 'destination': return safeLink(value) ? undefined : 'Enter an approved HTTPS destination.';
+    case 'qualifyPositiveValues': {
+      const lines = exactValueLines(a.qualifyPositiveValues);
+      if (!lines.length) return 'Enter at least one exact CRM value that qualifies, one per line.';
+      if (lines.some(line => /^\*+$/.test(line))) return 'Enter exact CRM values, one per line. A wildcard cannot count every answer.';
+      return;
+    }
+    case 'qualifyDisqualifyingValues': {
+      const lines = exactValueLines(a.qualifyDisqualifyingValues);
+      if (lines.some(line => /^\*+$/.test(line))) return 'Enter exact disqualifying values, one per line, or leave blank. A wildcard is not allowed.';
+      return;
+    }
     case 'timeZone':
       if (!value) return 'Enter your business time zone.';
+      if (/^[+-]/.test(value)) {
+        if (a.goal === 'book') return 'Use a region and city for appointments, such as America/New_York.';
+        return /^[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?$/.test(a.timeZone) ? undefined : 'Choose a valid time zone.';
+      }
       try { new Intl.DateTimeFormat('en', { timeZone: a.timeZone }); }
       catch { return 'Choose a valid time zone, such as America/New_York.'; }
       return;
@@ -162,6 +190,21 @@ export function promptIssue(step: number, key: string, a: Answers, session: Sess
 
 export function firstMissing(step: number, answers: Answers, session: Session) {
   return promptsAt(step, answers).find(key => promptIssue(step, key, answers, session));
+}
+
+/**
+ * Where a saved draft resumes when this browser has no valid field cursor:
+ * the first unanswered prompt at or after the saved step, never an already
+ * answered prompt in a completed step. Once every prompt is fulfilled, resume
+ * at the review step.
+ */
+export function firstMissingPosition(step: number, answers: Answers, session: Session) {
+  const start = Math.min(reviewStep, Math.max(0, Number.isInteger(step) ? step : 0));
+  for (let target = start; target <= reviewStep; target++) {
+    const key = firstMissing(target, answers, session);
+    if (key) return { step: target, key };
+  }
+  return { step: reviewStep, key: promptsAt(reviewStep, answers)[0] };
 }
 
 export function issueAt(step: number, answers: Answers, session: Session): string | undefined {

@@ -9,7 +9,7 @@ export const commandDetails = {
   new: ['New campaign', 'Start a fresh campaign draft.'],
   edit: ['Edit campaign', 'Make a new draft using this campaign’s saved settings.'],
   duplicate: ['Duplicate campaign', 'Copy the offer and design into a new draft with its own Priority Code.'],
-  pause: ['Pause campaign', 'Stop new enrollments and send active conversations to the human owner.'],
+  pause: ['Pause campaign', 'Stop new enrollments and send active conversations to the human owner. Pause separately placed ads yourself.'],
   resume: ['Resume campaign', 'Reconcile the last approved revision and reopen eligible enrollment.'],
   archive: ['Archive campaign', 'Pause the campaign and retain its history and results.'],
   restore: ['Restore campaign', 'Return this campaign to a paused state.'],
