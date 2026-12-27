@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import {transfer} from '../../src/lib/ad-to-text/transfer';
 import Database from 'better-sqlite3';
 import {reportRoutes,requireRoute} from '../../src/lib/ad-to-text/receiver';
-import {campaign,create,setup,digest,type Profile} from '../../src/lib/ad-to-text/store';
-import {bindingDigest,command,draft,lease,list,progress,submit,requireOwnedResources} from '../../src/lib/ad-to-text/jobs';
-import {incoming,register,results,outcome} from '../../src/lib/ad-to-text/events';
+import {campaign,create,setup,digest,validCalendars,validPlan,type Profile} from '../../src/lib/ad-to-text/store';
+import {bindingDigest,certify,command,draft,lease,list,progress,submit,requireOwnedResources} from '../../src/lib/ad-to-text/jobs';
+import {incoming,register,results,outcome,readOutcomeMapping} from '../../src/lib/ad-to-text/events';
+import {recordHandoff} from '../../src/lib/ad-to-text/handoff';
+import {resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound';
+import {sellingStopped} from '../../src/lib/ad-to-text/responder-handoff';
 
 import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {sync} from '../../src/lib/ad-to-text/sync';
@@ -22,7 +25,12 @@ function fixture(){
   draft:'Can I learn more?',voice:'Warm',reply:'How can I help?',objection:'Listen',style:'2',founder:'Sample',timeZone:'UTC'});
  return {db,c,request:{revision:c.revision,approvals,capCents:0}};
 }
-function publish(db:ReturnType<typeof setup>,route:{workflowApi?:string;workflowDriver?:string}={}, profile:Profile=p){
+const calendar={id:'calendar-one',name:'Review',url:'https://book.example/widget/bookings/review'};
+function bookingAnswers(){return {offer:'Consultation',audience:'Local owners',line:p.lines[0],draft:'Can I book?',
+ reply:'How can I help?',voice:'Warm',objection:'Listen',style:'2',owner:'Owner',backupOwner:'Backup',
+ founder:'Sample',domain:p.domain,path:'/book',facts:'One session',timeZone:'America/New_York',
+ goal:'book',calendarId:calendar.id,bookingLink:calendar.url,reentry:'once-per-campaign'};}
+function publish(db:ReturnType<typeof setup>,route:{workflowApi?:string;workflowDriver?:string}={}, profile:Profile=p, kit?:unknown[],tag=''){
  const {job,fence}=lease(db,profile);
  const refs={runId:job.runId,fence};
  db.prepare('DELETE FROM ats_routes').run();
@@ -31,17 +39,86 @@ function publish(db:ReturnType<typeof setup>,route:{workflowApi?:string;workflow
   {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}
  ]});
  assert.throws(()=>requireRoute(db,profile,{...job,revision:job.revision+1}));
- const bindings={...route,funnelId:'funnel',funnelFolderId:'folder',stepId:'step',pageId:'page',workflowId:'workflow',agentId:'agent',
+ const bindings={...route,funnelId:'funnel'+tag,funnelFolderId:'folder'+tag,stepId:'step'+tag,pageId:'page'+tag,workflowId:'workflow'+tag,agentId:'agent'+tag,
    workflowDigest:'workflow-digest',pageContentDigest:'page-digest',skill44Receipt:'receipt',url:'https://'+profile.domain+job.answers.path};
  const prepare=job.command==='install'?'deployment-prepare':'deployment-resume-ready';
  for(const operation of [prepare,'deployment-open']){
   deployment(db,profile,{...refs,operation,mode:'mutate',key:operation,bindings});
  }
  assert.equal(campaign(db,profile,job.campaignId).live,null);
- progress(db,profile,{...refs,eventId:'publish',bindings:{...bindings,published:true},final:'Published'});
+ progress(db,profile,{...refs,eventId:'publish',bindings:{...bindings,published:true},...(kit===undefined?{}:{kit}),final:'Published'});
  return job;
 }
 describe('Ad to Text control plane',()=>{
+ it('keeps a human takeover on the claimed thread after a newer record-only text',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db);
+  const at=Date.now();
+  const thread={campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
+   conversationId:'thread',provider:'ghl',pilot:false};
+  function text(messageId:string,code:string,atMs:number){
+   register(db,p,{visitScope:job.visitScope,origin:'https://'+p.domain,code});
+   return incoming(db,p,{...thread,atMs,messageId,channel:'SMS',direction:'inbound',body:code,
+    to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none'}).decision;
+  }
+  assert.equal(text('first',c.prefix+'-A-6QX9T4K2MP',at),'claimed');
+  assert.equal(text('second',c.prefix+'-B-6QX9T4K2MR',at+1),'record-only');
+  const takeover=outcome(db,p,{...thread,confirmed:true,kind:'handoff',atMs:at+2,eventId:'takeover',objectId:'task'});
+  assert.equal(takeover.accepted,true);
+  assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE campaign=? AND contact=?').get(c.id,thread.contactId),
+   {owner:'human'});
+  db.close();
+ });
+ it('allows registered record-only payment attribution without trusting unverified messages',()=>{
+  const {db,c}=fixture();
+  const at=Date.now()-1000;
+  const external={...p,conversationResponder:'crm_sender_pro' as const};
+  for(const attribution of ['registered','unverified']){
+   db.prepare(`INSERT INTO ats_message(location,provider,message,campaign,revision,contact,thread,code,variant,decision,atMs,observedAtMs,pilot,attribution)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(p.locationId,'ghl',attribution,c.id,c.revision,attribution,'thread',
+     c.prefix+'-A-6QX9T4K2MP','A','record-only',at,at,0,attribution);
+   const payment=outcome(db,external,{campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:attribution,
+    conversationId:'thread',pilot:false,provider:'ghl',confirmed:true,kind:'paid',amount:9900,currency:'USD',
+    atMs:at+1,objectId:attribution,eventId:'payment-'+attribution});
+   assert.equal(payment.accepted,attribution==='registered');
+  }
+  assert.equal(results(db,c,new URLSearchParams()).totals.sales,1);
+  db.close();
+ });
+ it('accepts only complete unique calendar entries from the provisioned profile shape',()=>{
+  assert.equal(validCalendars([]),true);
+  assert.equal(validCalendars([calendar]),true);
+  assert.equal(validCalendars([{...calendar,name:'Review '}]),true);
+  assert.equal(validCalendars([calendar,{...calendar}]),false);
+  assert.equal(validCalendars([{...calendar,extra:'field'}]),false);
+  assert.equal(validCalendars([{...calendar,name:7}]),false);
+ });
+ it('requires one matching connected calendar for booking',()=>{
+  const answers=bookingAnswers();
+  assert.doesNotThrow(()=>validPlan({...p,calendars:[calendar]},answers));
+  assert.throws(()=>validPlan({...p,calendars:[calendar,{...calendar}]},answers),/Choose the calendar that matches your booking link/);
+ });
+ it('uses fixed-offset local midnight for non-booking reports on every supported runtime',()=>{
+  const {db,c}=fixture();
+  try{
+   const insert=db.prepare("INSERT INTO ats_traffic VALUES (?,1,?,'view',?,0,?)");
+   const midnight=Date.parse('2026-12-26T18:30:00Z');
+   for(const delta of [-1,0,86400000-1,86400000])insert.run(c.id,String(delta),midnight+delta,String(delta));
+   const report=results(db,{...c,answers:JSON.stringify({timeZone:'+05:30'})},
+    new URLSearchParams({from:'2026-12-27',to:'2026-12-27'}));
+   assert.equal(report.timeZone,'+05:30');
+   assert.equal(report.totals.pageViews,2);
+  }finally{db.close();}
+ });
+ it('rejects fixed-offset booking time zones while preserving non-booking profiles',()=>{
+  const profile={...p,calendars:[calendar]};
+  assert.throws(()=>validPlan(profile,{...bookingAnswers(),timeZone:'+05:00'}),/Choose your time zone/);
+  assert.doesNotThrow(()=>validPlan(profile,{offer:'Consultation',audience:'Local owners',line:p.lines[0],
+   draft:'Can I learn more?',reply:'How can I help?',voice:'Warm',objection:'Listen',style:'2',owner:'Owner',
+   backupOwner:'Backup',founder:'Sample',domain:p.domain,path:'/offer',facts:'One session',timeZone:'+05:00',
+   goal:'guide',price:'100',nextStep:'Read',destination:'https://offer.example/',reentry:'once-per-campaign'}));
+ });
  it('restarts only distinct eligible pilot messages in the same owned conversation',()=>{
   const pilot={...p,pilotOnly:true,pilotEveryMessage:true,pilotContactIds:['person']};
   const {db,c}=fixture();
@@ -55,12 +132,13 @@ describe('Ad to Text control plane',()=>{
   register(db,pilot,{visitScope:job.visitScope,origin:'https://page.example',code});
   const event={atMs:Date.now(),campaignId:c.id,revision:current.revision,locationId:p.locationId,contactId:'person',messageId:'one',conversationId:'thread',channel:'SMS',body:code,direction:'inbound',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:true};
   assert.equal(incoming(db,pilot,event).decision,'claimed');
-  assert.equal(incoming(db,pilot,event).duplicate,true);
+  const repeated=incoming(db,pilot,event);
+  assert.equal('duplicate' in repeated && repeated.duplicate,true);
   assert.equal(incoming(db,pilot,{...event,messageId:'unproven',owner:'native_ghl'}).decision,'record-only');
   assert.equal(incoming(db,pilot,{...event,messageId:'wrong-bot',owner:'native_ghl',activeAgentId:'another-agent'}).decision,'record-only');
   const restarted=incoming(db,pilot,{...event,messageId:'two',owner:'native_ghl',activeAgentId:'agent'});
   assert.equal(restarted.decision,'claimed');
-  assert.equal(restarted.pilotRestart,true);
+  assert.equal('pilotRestart' in restarted && restarted.pilotRestart,true);
   const receipt=db.prepare("SELECT eventId,data FROM ats_events WHERE runId=? AND json_extract(data,'$.enrollmentOpen')=1").get(job.runId) as {eventId:string;data:string};
   db.prepare('UPDATE ats_events SET data=? WHERE runId=? AND eventId=?').run(JSON.stringify({...JSON.parse(receipt.data),bindingDigest:'tampered'}),job.runId,receipt.eventId);
   assert.equal(incoming(db,pilot,{...event,messageId:'bad-proof',owner:'native_ghl',activeAgentId:'agent'}).decision,'record-only');
@@ -76,6 +154,21 @@ describe('Ad to Text control plane',()=>{
   const {db,c}=fixture();
   assert.throws(()=>campaign(db,{...p,workspaceId:'other'},c.id));
   assert.throws(()=>draft(db,c,{revision:0,answers:{},step:1}));
+ });
+ it('rejects Priority Code-like draft references and keeps ordinary punctuation and hyphenated words',()=>{
+  for(const invalid of ['Ask about BR7K- today','Get our free-4-all plan','Priority code: BR7K-A-6QX9T4K2MP']){
+   const {db,c}=fixture();
+   draft(db,c,{revision:c.revision,answers:{...JSON.parse(c.answers),draft:invalid},step:1});
+   const current=campaign(db,p,c.id);
+   assert.throws(()=>submit(db,current,p,{revision:current.revision,approvals,capCents:0}),/Leave the code out/);
+   assert.equal((db.prepare('SELECT count(*) AS n FROM ats_run').get() as {n:number}).n,0);
+   db.close();
+  }
+  const {db,c}=fixture();
+  draft(db,c,{revision:c.revision,answers:{...JSON.parse(c.answers),draft:'Hi! Me + you & 50% off? Our free-form plan is well-known.'},step:1});
+  const current=campaign(db,p,c.id);
+  assert.doesNotThrow(()=>submit(db,current,p,{revision:current.revision,approvals,capCents:0}));
+  db.close();
  });
  it('refuses spend without approval, returns one receipt and fences another worker',()=>{
   const {db,c,request}=fixture();
@@ -205,10 +298,110 @@ describe('Ad to Text control plane',()=>{
   assert.equal(incoming(db,p,{...event,observationOnly:true}).decision,'ignore');
   assert.equal(incoming(db,p,event).decision,'claimed');
   assert.equal(incoming(db,p,{...event,messageId:'second',contactId:'two'}).decision,'review');
-  const reported={...event,confirmed:true,kind:'qualified',objectId:'item',eventId:'qualified'};
+  const observed={campaignId:c.id,revision:first.revision,locationId:c.location,contactId:'one',
+    conversationId:'thread',pilot:false,provider:'ghl',atMs:event.atMs,confirmed:true};
+  const requestMapping={...observed,schema:'ats.outcome-mapping.v1'};
+  assert.equal(readOutcomeMapping(db,p,requestMapping).plan.goal,'guide');
+  assert.throws(()=>readOutcomeMapping(db,p,{...requestMapping,conversationId:'other'}));
+  for(const k of ['historical','recordOnly','reconciled']){
+   const unknown={...observed,kind:'qualified',objectId:'one',eventId:'unknown-'+k,[k]:true};
+   assert.deepEqual(outcome(db,p,unknown),{accepted:false,review:true});
+  }
+  const ref='a'.repeat(64), eventId='assisted:'+ref;
+  const reported={...observed,kind:'assisted',objectId:'item',eventId,
+   evidence:{schema:'ats.outcome-evidence.v1',companyId:p.companyId,locationId:c.location,campaignId:c.id,
+    revision:first.revision,conversationId:'thread',contactId:'one',eventId,source:'ghl',kind:'assisted',
+    atMs:event.atMs,evidenceRef:'ghl:'+ref}};
+  assert.deepEqual(outcome(db,p,{...reported,historical:true,recordOnly:true}),{accepted:false,review:true});
+  assert.equal(db.prepare('SELECT 1 FROM ats_outcome').get(),undefined);
   assert.equal(outcome(db,p,reported).accepted,true);
-  assert.deepEqual(outcome(db,p,reported),{accepted:false,duplicate:true});
+  assert.deepEqual(outcome(db,p,{...reported,evidence:undefined,historical:true}),{accepted:false,duplicate:true});
+  assert.deepEqual(db.prepare('SELECT COUNT(*) n FROM ats_outcome').get(),{n:1});
   assert.throws(()=>outcome(db,p,{...reported,contactId:'other'}));
+ });
+ it('pins a template change to the paused workflow and refuses drift or a new identity',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const source=publish(db,{workflowApi:'v3'});
+  const saved={responderDigest:'b'.repeat(64),workflowDigest:'a'.repeat(64),workflowFolderId:'folder',agentName:'first'};
+  db.prepare('UPDATE ats_run SET bindings=json_patch(bindings,?) WHERE id=?').run(JSON.stringify(saved),source.runId);
+  command(db,p,{command:'edit',campaignId:c.id,revision:c.revision});
+  const edit=campaign(db,p,c.id);
+  draft(db,edit,{revision:edit.revision,step:0,answers:{...JSON.parse(edit.answers),style:'1'}});
+  const changed=campaign(db,p,c.id);
+  assert.throws(()=>submit(db,changed,p,{...request,revision:changed.revision}),/Pause the current/);
+  assert.equal(campaign(db,p,c.id).live,source.runId);
+  command(db,p,{command:'pause',campaignId:c.id,revision:changed.revision});
+  const pause=lease(db,p);
+  const held={runId:pause.job.runId,fence:pause.fence,bindings:{...pause.job.bindings,published:false}};
+  deployment(db,p,{...held,operation:'deployment-hold',mode:'mutate',key:'hold'});
+  progress(db,p,{...held,final:'Paused',eventId:'pause'});
+  const paused=campaign(db,p,c.id);
+  command(db,p,{command:'edit',campaignId:c.id,revision:paused.revision});
+  const next=campaign(db,p,c.id);
+  submit(db,next,p,{...request,revision:next.revision});
+  const {job,fence}=lease(db,p);
+  assert.equal(job.answers.style,'1');
+  assert.equal(job.bindings.templateSourceRevision,source.revision);
+  assert.equal(job.bindings.workflowId,'workflow');
+  const body={runId:job.runId,fence,operation:'deployment-prepare',key:'prepare',mode:'mutate'};
+  const approved={...held.bindings,workflowDigest:'c'.repeat(64),pageId:'new-page',pageContentDigest:'new-content',skill44Receipt:'new-receipt'};
+  for(const swap of [{workflowId:'other'},{agentId:'other'},{workflowDigest:saved.workflowDigest},{workflowFolderId:'elsewhere'}]){
+   assert.throws(()=>deployment(db,p,{...body,bindings:{...approved,...swap}}),/existing responder/);
+  }
+  assert.throws(()=>deployment(db,p,{...body,bindings:approved}),/receiver/);
+  reportRoutes(db,p,{pilot:false,contactDigest:digest(JSON.stringify([])),observed:Date.now(),routes:[
+   {campaignId:c.id,prefix:c.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}
+  ]});
+  deployment(db,p,{...body,bindings:approved});
+  assert.equal(campaign(db,p,c.id).live,null);
+  assert.equal(JSON.parse((db.prepare('SELECT job FROM ats_run WHERE id=?').get(source.runId) as {job:string}).job).answers.style,'2');
+ });
+ it('reports the install revision for live disclosure and delivery-readback warnings after resume',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const first=publish(db);
+  command(db,p,{command:'pause',campaignId:c.id,revision:c.revision});
+  const {job,fence}=lease(db,p);
+  const held={runId:job.runId,fence,bindings:{...job.bindings,published:false}};
+  deployment(db,p,{...held,operation:'deployment-hold',mode:'mutate',key:'hold'});
+  progress(db,p,{...held,final:'Paused',eventId:'pause'});
+  command(db,p,{command:'resume',campaignId:c.id,revision:c.revision+1});
+  const resumed=publish(db);
+  assert.equal(resumed.revision,first.revision);
+  const observed=Date.now()+10;
+  reportRoutes(db,p,{pilot:p.pilotOnly,contactDigest:digest(JSON.stringify([])),observed,routes:[
+   {campaignId:c.id,prefix:c.prefix,number:p.lines[0],revision:resumed.revision,expires:Date.now()+90000}
+  ],inboundIssues:[{campaignId:c.id,revision:resumed.revision,reason:'delivery_readback_missing',observed}]});
+  const listed=list(db,p,c.id,'fixture-csrf');
+  assert.equal(listed.liveRevision,resumed.revision);
+  assert.deepEqual(listed.inboundIssue,{reason:'delivery_readback_missing',observed});
+ });
+ it('rejects certified ad kits with malformed, blank or non-string copy',()=>{
+  const evidence={folder:'f',page:'p',workflow:'w',nativeTranslation:'n',firstTurn:'1',secondTurn:'2',device:'d',goal:'g',isolation:'i',recovery:'r',reviewer:'v'};
+  const build=(changes?:(item:Record<string,unknown>)=>void)=>{
+   const {db,c,request}=fixture();
+   submit(db,c,p,request);
+   const answers=JSON.parse(c.answers) as {path:string};
+   const kit=['A','B','C','D'].map((variant,index)=>({variant,width:1080,height:index<2?1920:1080,
+    headline:'Headline '+variant,body:'Body '+variant,imageUrl:'https://'+p.domain+'/media/'+variant+'.png',
+    url:'https://'+p.domain+answers.path+'?creative='+variant+'&revision='+c.revision}));
+   if(changes)kit.forEach(changes);
+   const job=publish(db,{},p,kit);
+   return {db,job,body:{runId:job.runId,planDigest:job.planDigest,firstReplies:1,score:9,evidence}};
+  };
+  const cases:[string,(item:Record<string,unknown>)=>void,RegExp][]=[
+   ['empty headline',item=>{if(item.variant==='A')item.headline='';},/Finish your four ads first/],
+   ['blank body',item=>{if(item.variant==='B')item.body='   ';},/Finish your four ads first/],
+   ['non-string headline',item=>{if(item.variant==='C')item.headline=42;},/Finish your four ads first/],
+   ['non-string body',item=>{if(item.variant==='D')item.body=null;},/Finish your four ads first/],
+  ];
+  for(const [name,changes,expected] of cases){
+   const {db,body}=build(changes);
+   assert.throws(()=>certify(db,p,body),expected,name);
+  }
+  const valid=build();
+  assert.deepEqual(certify(valid.db,p,valid.body),{ok:true});
  });
  it('keeps reconciliation cursors inside the chosen location, workspace, provider and cohort',()=>{
   const {db,c}=fixture();
@@ -228,6 +421,54 @@ describe('Ad to Text control plane',()=>{
   assert.throws(()=>requireOwnedResources(db,other,{agentId:'agent'}));
   assert.throws(()=>requireOwnedResources(db,other,{workflowId:'workflow'}));
   assert.doesNotThrow(()=>requireOwnedResources(db,other,{funnelFolderId:'folder'}));
+ });
+ it('accepts metadata references and retries each handoff step without rewriting or renewing authority',()=>{
+  const {db,c,request}=fixture();
+  const {runId}=submit(db,c,p,request);
+  const {job,fence}=lease(db,p);
+  progress(db,p,{runId:job.runId,fence,eventId:'saved',bindings:{fragment:'<section>Demo</section>'},
+   kit:['A','B','C','D'].map(variant=>({variant})),final:'Built'});
+  const opened=transfer(db,p,c,'transfer',request);
+  const {transferId}=opened;
+  const writes=()=>db.prepare('SELECT total_changes() AS n').get();
+  function unchanged(action:()=>unknown){
+   const before=writes();
+   const result=action();
+   assert.deepEqual(writes(),before);
+   return result;
+  }
+  assert.deepEqual(unchanged(()=>transfer(db,p,c,'transfer',request)),opened);
+  const resources={funnelFolderId:'folder',mediaFolderId:'media',workflowFolderId:'flows',funnelId:'funnel',
+   stepId:'step',pageId:'page',agentId:'agent',workflowId:'workflow',url:'https://'+p.domain+job.answers.path};
+  const receipt={schema:'ad-to-text.return.v1',mode:'transfer',transferId,importId:'return',companyId:c.company,
+   locationId:c.location,workspaceId:c.workspace,runId,campaignId:c.id,revision:c.revision,planDigest:job.planDigest,
+   operations:[{name:'publish',status:'done',evidenceRef:'publish-check'}],outcomes:[],unresolved:[],
+   evidenceRefs:['authorizationRef-fixture','metadata:folder-check'],resourceBindings:resources};
+  const send=(value:unknown)=>transfer(db,p,c,'import',{...request,receipt:value});
+  for(const bad of [{apiKey:'example'},{privateAssetBase64:'example'},{operations:[{apiKey:'example'}]},
+   {outcomes:[{detail:{access_key:'example'}}]},{operations:[{rawConversation:'example'}]},
+   {resourceBindings:{...resources,privateAsset:'example'}},{resourceBindings:{...resources,url:'https://other.invalid/path'}},
+   ...['Bearer x','Authorization: Basic example','data:text/plain,abc','javascript:x','<b>','__proto__'].map(v=>({evidenceRefs:[v]}))]){
+   unchanged(()=>assert.throws(()=>send({...receipt,...bad})));
+  }
+  unchanged(()=>assert.throws(()=>transfer(db,{...p,conversationResponder:'openclaw'},c,'import',{...request,receipt})));
+  const first=send(receipt);
+  const reordered={...receipt,resourceBindings:Object.fromEntries(Object.entries(resources).reverse())};
+  assert.deepEqual(unchanged(()=>send(reordered)),first);
+  unchanged(()=>assert.throws(()=>send({...receipt,evidenceRefs:['changed']})));
+  const evidence={folder:'f',owner:'o',definitions:'d',publication:'p',appointment:'a',outcomes:'out',intents:'i'};
+  const review={...request,transferId,planDigest:job.planDigest,locationId:c.location,
+   externalStopped:true,pending:0,matches:true,observed:resources,evidence};
+  unchanged(()=>assert.throws(()=>transfer(db,p,c,'reconcile',{...review,evidence:{...evidence,apiKey:'example'}})));
+  transfer(db,p,c,'reconcile',review);
+  unchanged(()=>transfer(db,p,c,'reconcile',review));
+  unchanged(()=>assert.throws(()=>transfer(db,p,c,'reconcile',{...review,evidence:{...evidence,folder:'changed'}})));
+  unchanged(()=>assert.throws(()=>transfer(db,p,c,'reconcile',{...review,observed:{...resources,pageId:'other'}})));
+  const accept=()=>transfer(db,p,c,'accept',{...request,transferId});
+  const accepted=accept();
+  assert.deepEqual(unchanged(accept),accepted);
+  assert.deepEqual(unchanged(()=>send(reordered)),first);
+  db.close();
  });
  it('rejects altered workspace or run on an otherwise matching transfer receipt',()=>{
   const {db,c,request}=fixture();
@@ -326,5 +567,156 @@ describe('signed conversation responder is independent of SMS transport',()=>{
   assert.equal(campaign(db,p,c.id).live,null);
   assert.equal(lease(db,external).job.command,'pause');
   db.close();
+ });
+});
+
+describe('human ownership and handoff closure',()=>{
+ it('persists observed human takeover across campaigns until a separate release, scoped to the contact',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db);
+  const answers=JSON.parse(c.answers);
+  const other=create(db,p,{...answers,path:answers.path+'-two'});
+  submit(db,other,p,{revision:other.revision,approvals,capCents:0});
+  const otherJob=publish(db,{},p,undefined,'-b');
+  const code=c.prefix+'-A-6QX9T4K2MP';
+  const otherCode=other.prefix+'-A-6QX9T4K2MP';
+  register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+  register(db,p,{visitScope:otherJob.visitScope,origin:'https://page.example',code:otherCode});
+  const base=Date.now();
+  const event={atMs:base,campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
+   messageId:'one',conversationId:'thread',channel:'SMS',body:code,direction:'inbound',to:p.lines[0],
+   replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:false,provider:'ghl'};
+  assert.equal(incoming(db,p,event).decision,'claimed');
+  db.prepare("INSERT INTO ats_owner VALUES(?,?,?,?, 'native_ghl', ?)")
+   .run(p.locationId,'someone-else',c.id,'other-thread',base);
+  assert.equal(incoming(db,p,{...event,messageId:'takeover',owner:'human'},Date.now()+60000).decision,'record-only');
+  assert.deepEqual(db.prepare('SELECT owner,campaign FROM ats_owner WHERE location=? AND contact=?')
+   .get(p.locationId,'person'),{owner:'human',campaign:c.id});
+  assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE location=? AND contact=?')
+   .get(p.locationId,'someone-else'),{owner:'native_ghl'});
+  assert.equal(incoming(db,p,{...event,campaignId:other.id,revision:other.revision,messageId:'two',
+   body:otherCode,owner:'none'}).decision,'record-only');
+  assert.equal(incoming(db,p,{...event,messageId:'three',owner:'none'}).decision,'record-only');
+  assert.deepEqual(db.prepare('SELECT owner,campaign FROM ats_owner WHERE location=? AND contact=?')
+   .get(p.locationId,'person'),{owner:'human',campaign:c.id});
+  const release=outcome(db,p,{kind:'released',eventId:'release-one',objectId:'release-one',contactId:'person',
+   conversationId:'thread',campaignId:c.id,locationId:p.locationId,provider:'ghl',confirmed:true,
+   atMs:base+10,pilot:false,revision:c.revision});
+  assert.equal(release.accepted,true);
+  assert.equal(db.prepare('SELECT 1 FROM ats_owner WHERE location=? AND contact=?')
+   .get(p.locationId,'person'),undefined);
+ });
+
+ it('resolves a shared-line code-free reply to the owned campaign while missing IDs fail closed',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  publish(db);
+  db.prepare("INSERT INTO ats_owner VALUES(?,?,?,?, 'human', ?)")
+   .run(p.locationId,'person',c.id,'thread',Date.now());
+  reportRoutes(db,p,{pilot:p.pilotOnly,contactDigest:digest(JSON.stringify([...(p.pilotContactIds||[])].sort())),
+   observed:Date.now()+5,routes:[
+    {campaignId:c.id,prefix:c.prefix,number:p.lines[0],revision:c.revision,expires:Date.now()+90000},
+    {campaignId:'other-campaign',prefix:'ZZZZ',number:p.lines[0],revision:1,expires:Date.now()+90000},
+   ]});
+  const route=resolveSignedInboundRoute(db,p,{to:p.lines[0],locationId:p.locationId,body:'hello there',
+   contactId:'person',conversationId:'thread'},null,Date.now());
+  assert.equal(route?.campaignId,c.id);
+  for(const body of ['Is same-day pickup available?', 'Can you text-me the price?', 'Is this free-form?']){
+   const reply={to:p.lines[0],locationId:p.locationId,body,contactId:'person',conversationId:'thread'};
+   assert.equal(resolveSignedInboundRoute(db,p,reply,null,Date.now())?.campaignId,c.id);
+  }
+  for(const body of ['Priority Code: missing', 'XXXX-A-','ZZZZ-U-???']){
+   const reply={to:p.lines[0],locationId:p.locationId,body,contactId:'person',conversationId:'thread'};
+   assert.equal(resolveSignedInboundRoute(db,p,reply,null,Date.now()),null);
+  }
+  assert.equal(resolveSignedInboundRoute(db,p,{to:p.lines[0],locationId:p.locationId,body:'hello there'},
+   null,Date.now()),null);
+  assert.equal(resolveSignedInboundRoute(db,p,{to:p.lines[0],locationId:p.locationId,body:'hello there',
+   contactId:'person',conversationId:'other'},null,Date.now()),null);
+ });
+
+ it('rejects handoff closure without matching state and blocks repeated close or reopen',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db);
+  const code=c.prefix+'-A-6QX9T4K2MP';
+  register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+  const base=Date.now();
+  const event={atMs:base,campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
+   messageId:'one',conversationId:'thread',channel:'SMS',body:code,direction:'inbound',to:p.lines[0],
+   replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:false,provider:'ghl'};
+  assert.equal(incoming(db,p,event).decision,'claimed');
+  const out=(kind:string,eventId:string,atMs:number,extra:Record<string,unknown>={})=>outcome(db,p,{
+   kind,eventId,objectId:'handoff-object',contactId:'person',conversationId:'thread',campaignId:c.id,
+   locationId:p.locationId,provider:'ghl',confirmed:true,atMs,pilot:false,revision:c.revision,...extra});
+  const record=(kind:string,atMs:number)=>recordHandoff(db,campaign(db,p,c.id),{
+   kind,objectId:'handoff-object',contactId:'person',conversationId:'thread',campaignId:c.id,
+   locationId:p.locationId,confirmed:true,atMs,pilot:false});
+  assert.equal(out('handoff','h1',base+1).accepted,true);
+  record('handoff',base+1);
+  assert.equal(out('handoff-accepted','h2',base+2).accepted,true);
+  record('handoff-accepted',base+2);
+  assert.equal(out('handoff-resolved','h3',base+3).accepted,true);
+  record('handoff-resolved',base+3);
+  assert.deepEqual(out('handoff-accepted','h4',base+4),{accepted:false,review:true});
+  assert.deepEqual(out('handoff-resolved','h5',base+5),{accepted:false,review:true});
+  assert.deepEqual(out('handoff','h6',base+6),{accepted:false,review:true});
+  assert.deepEqual(out('handoff-resolved','h7',base+4,{objectId:'different-object'}),
+   {accepted:false,review:true});
+  assert.deepEqual(out('handoff-resolved','h8',base+1),{accepted:false,review:true});
+  assert.deepEqual(db.prepare("SELECT state FROM ats_handoff WHERE campaign=? AND id='handoff-object'")
+   .get(c.id),{state:'resolved'});
+  const release=outcome(db,p,{kind:'released',eventId:'release-two',objectId:'release-two',
+   contactId:'person',conversationId:'thread',campaignId:c.id,locationId:p.locationId,provider:'ghl',
+   confirmed:true,atMs:base+7,pilot:false,revision:c.revision});
+  assert.equal(release.accepted,true);
+  assert.equal(db.prepare('SELECT 1 FROM ats_owner WHERE location=? AND contact=?')
+   .get(p.locationId,'person'),undefined);
+ });
+});
+
+describe('Ad to Text booking and payment outcome state',()=>{
+ it('records appointment outcomes for a record-only conversation and still reviews lifecycle events',()=>{
+  const {db,c}=fixture();
+  const at=Date.now()-1000;
+  db.prepare(`INSERT INTO ats_message(location,provider,message,campaign,revision,contact,thread,code,variant,decision,atMs,observedAtMs,pilot,attribution)
+   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(p.locationId,'ghl','ro-1',c.id,c.revision,'person','thread',
+   c.prefix+'-A-6QX9T4K2MP','A','record-only',at,at,0,'registered');
+  const base={campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
+   conversationId:'thread',provider:'ghl',confirmed:true,pilot:false};
+  assert.equal(outcome(db,p,{...base,atMs:at+1,eventId:'ro-pending',objectId:'ro-apt',kind:'appointment-pending'}).accepted,true);
+  assert.equal(outcome(db,p,{...base,atMs:at+2,eventId:'ro-booked',objectId:'ro-apt',kind:'booked'}).accepted,true);
+  const totals=results(db,c,new URLSearchParams()).totals;
+  assert.equal(totals.pendingAppointments,0);
+  assert.equal(totals.bookings,1);
+  assert.deepEqual(outcome(db,p,{...base,atMs:at+3,eventId:'ro-handoff',objectId:'ro-handoff',kind:'handoff'}),
+   {accepted:false,review:true});
+  assert.equal((db.prepare("SELECT reason FROM ats_outcome_review WHERE event='ro-handoff'").get() as {reason:string}).reason,
+   'unmatched-conversation');
+ });
+ it('uses event time before optional version for latest booking and payment state',()=>{
+  const {db,c}=fixture();
+  const at=Date.now()-2000;
+  db.prepare(`INSERT INTO ats_message(location,provider,message,campaign,revision,contact,thread,code,variant,decision,atMs,observedAtMs,pilot,attribution)
+   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(p.locationId,'ghl','ordered-1',c.id,c.revision,'person','thread',
+   c.prefix+'-A-6QX9T4K2MP','A','claimed',at,at,0,'registered');
+  const base={campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
+   conversationId:'thread',provider:'ghl',confirmed:true,pilot:false};
+  assert.equal(outcome(db,p,{...base,atMs:at+10,eventId:'v-pending',objectId:'v-apt',
+   kind:'appointment-pending',eventVersion:1}).accepted,true);
+  assert.equal(outcome(db,p,{...base,atMs:at+20,eventId:'v-booked',objectId:'v-apt',
+   kind:'booked',eventVersion:2}).accepted,true);
+  assert.equal(outcome(db,p,{...base,atMs:at+30,eventId:'v-rescheduled',objectId:'v-apt',
+   kind:'rescheduled'}).accepted,true);
+  assert.equal(results(db,c,new URLSearchParams()).totals.rescheduled,1);
+  assert.equal(outcome(db,p,{...base,atMs:at+40,eventId:'v-paid',objectId:'v-pay',
+   kind:'paid',amount:10000,currency:'USD',eventVersion:1}).accepted,true);
+  assert.equal(outcome(db,p,{...base,atMs:at+50,eventId:'v-partial',objectId:'v-refund',
+   kind:'refunded',amount:4000,currency:'USD',relatedObjectId:'v-pay',eventVersion:5}).accepted,true);
+  assert.equal(sellingStopped(db,p.locationId,'person',c.id,false),true);
+  assert.equal(outcome(db,p,{...base,atMs:at+60,eventId:'v-full',objectId:'v-refund',
+   kind:'refunded',amount:10000,currency:'USD',relatedObjectId:'v-pay'}).accepted,true);
+  assert.equal(sellingStopped(db,p.locationId,'person',c.id,false),false);
  });
 });

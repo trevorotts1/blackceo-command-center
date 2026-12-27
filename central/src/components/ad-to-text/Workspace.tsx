@@ -8,7 +8,7 @@ import { Fields, Review, artHeight, artVariants, emptyApprovals, type Approval, 
 import { Pair } from './Pair';
 import { inferDesign } from './Designs';
 import { Guide } from './Guide';
-import { activeAnswers, firstMissing, issueAt, promptCopy, promptIssue, promptsAt, reentryDefault, reviewStep, steps } from './interview';
+import { activeAnswers, firstMissing, firstMissingPosition, goalsAt, sameBranch, issueAt, promptCopy, promptIssue, promptsAt, reentryDefault, reviewStep, steps } from './interview';
 import s from './workspace.module.css';
 
 function shownAnswers(session: Session): Answers {
@@ -47,16 +47,24 @@ function savedCursor(session: Session, step: number, answers: Answers) {
     const raw = sessionStorage.getItem(cursorKey(session));
     const value = raw && JSON.parse(raw);
     if (value && value.revision === session.draft.revision && value.step === step &&
+        sameBranch(step, value.goal, answers.goal) &&
         promptsAt(step, answers).includes(value.key)) return value.key as string;
   } catch { /* The server still has the stage and answers. */ }
-  return firstMissing(step, answers, session) || promptsAt(step, answers)[0];
+  return null;
+}
+
+function resumePosition(session: Session, answers: Answers) {
+  const step = Math.min(reviewStep, Math.max(0, session.draft.step));
+  const key = savedCursor(session, step, answers);
+  return key ? { step, key } : firstMissingPosition(step, answers, session);
 }
 
 function CampaignWorkspace({ initial, install }: { initial: Session; install: (session: Session) => void }) {
   const [session, setSession] = useState(initial);
   const [answers, setAnswers] = useState(() => shownAnswers(initial));
-  const [step, setStep] = useState(() => Math.min(reviewStep, Math.max(0, initial.draft.step)));
-  const [cursor, setCursor] = useState(() => savedCursor(initial, step, answers));
+  const [initialPosition] = useState(() => resumePosition(initial, answers));
+  const [step, setStep] = useState(initialPosition.step);
+  const [cursor, setCursor] = useState(initialPosition.key);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -91,9 +99,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify({ step, key, revision: session.draft.revision }));
+      sessionStorage.setItem(storageKey, JSON.stringify({ step, key, goal: answers.goal, revision: session.draft.revision }));
     } catch { /* The server still has the stage and answers. */ }
-  }, [storageKey, step, key, session.draft.revision]);
+  }, [storageKey, step, key, answers.goal, session.draft.revision]);
   const capCents = approval.paidGeneration && /^\d{1,7}(\.\d{1,2})?$/.test(cap.trim()) ? Math.round(Number(cap) * 100) : 0;
 
   useEffect(() => {
@@ -138,8 +146,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
             setAnswers(answerRef.current);
             if (next.draft.status.toLowerCase() === 'draft') {
               trail.current = [];
-              setStep(next.draft.step);
-              setCursor(savedCursor(next, next.draft.step, answerRef.current));
+              const resumed = resumePosition(next, answerRef.current);
+              setStep(resumed.step);
+              setCursor(resumed.key);
               previousApproval.current = emptyApprovals;
               setApproval(emptyApprovals);
               setCap('');
@@ -235,7 +244,15 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
 
   function update(patch: Answers) {
     setError(conflictRef.current ? 'This draft changed on another device. Your edits are still here.' : '');
-    answerRef.current = { ...answerRef.current, ...patch };
+    const goalChanged = Object.prototype.hasOwnProperty.call(patch, 'goal') && patch.goal !== answerRef.current.goal;
+    const next = { ...answerRef.current, ...patch };
+    if (goalChanged) {
+      // A goal change replaces the destination branch; old branch prompts must
+      // not return through Back or a stale saved cursor.
+      trail.current = trail.current.filter(entry => sameBranch(entry.step, answerRef.current.goal, next.goal));
+      if (step === goalsAt) setCursor(promptsAt(step, next)[0]);
+    }
+    answerRef.current = next;
     edit.current += 1;
     setAnswers(answerRef.current);
     setDirty(true);
@@ -279,6 +296,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     if (conflictRef.current) return;
     const issue = promptIssue(step, key, answers, session);
     if (issue) { setError(issue); return; }
+    // Optional exclusions are valid when blank, so the missing-field scan would skip them.
+    if (key === 'qualifyPositiveValues' && !answers.qualifyDisqualifyingValues?.trim()) return go(step, 'qualifyDisqualifyingValues');
     // A newly chosen design deserves a preview even when all defaults are valid.
     if (key === 'style' && answers.style === 'custom') return go(step, 'customEditor');
     if (key === 'style' && answers.style === '7') return go(step, 'assetId');
@@ -422,9 +441,11 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       if (next.draft.id !== id) install(next);
       else {
         draftRef.current = next.draft; setSession(next);
-        answerRef.current = shownAnswers(next); setAnswers(answerRef.current); setStep(next.draft.step);
+        answerRef.current = shownAnswers(next); setAnswers(answerRef.current);
         trail.current = [];
-        setCursor(promptsAt(next.draft.step, answerRef.current)[0]);
+        const resumed = resumePosition(next, answerRef.current);
+        setStep(resumed.step);
+        setCursor(resumed.key);
         conflictRef.current = false; setConflict(false); setDirty(false);
         previousApproval.current = emptyApprovals; setApproval(emptyApprovals); setCap('');
       }
@@ -507,7 +528,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       </div>
       <nav className={s.progress} aria-label="Interview steps">
         {steps.map((item, i) => <button type="button" key={item.id} disabled={busy} aria-current={step === i ? 'step' : undefined} aria-label={String(i + 1) + '. ' + item.label}
-          title={item.label} data-complete={i < step && !issueAt(i, answers, session)} onClick={() => { if (i !== step) go(i, promptsAt(i, answers)[0]); }} />)}
+          title={item.label} data-complete={i < step && !issueAt(i, answers, session)} onClick={() => { if (i !== step) go(i); }} />)}
       </nav>
       <div className={s.interview} data-guide={videoEnabled && !gallery} data-gallery={gallery}>
         {videoEnabled && <Guide key={current.id} base={session.guideBase} clip={current.id} title={current.title} transcript={current.script} compact={gallery}/>}

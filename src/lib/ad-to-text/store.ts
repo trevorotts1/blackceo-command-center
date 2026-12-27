@@ -2,10 +2,12 @@ import {approvedRelease} from './release';
 import type Database from 'better-sqlite3';
 import { getDb } from '@/lib/db';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { projectAdToText } from './board';
+import { projectAdToText, reconcileSkill6PageTasks } from './board';
 
 export type DB = Database.Database;
 export type Answers = Record<string,string>;
+// Same reference grammar as the interview, renderer and phone helper.
+const draftCode = /(?:^|[^\p{L}\p{N}_-])[a-z0-9]{4}-(?:[a-z0-9]-[a-z0-9_-]*|[abcdu]?(?![\p{L}\p{N}_]))/iu;
 export type Profile = {
   // Server-only, covered by the release profile hash. SMS routing and thread
   // occupancy cannot select a business's conversation responder.
@@ -30,6 +32,12 @@ export function requireNativeResponder(p:Profile){
 }
 export const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 export const uid=()=>randomUUID();
+export function validCalendars(value:unknown):value is {id:string;name:string;url:string}[]{
+ if(!Array.isArray(value))return false;
+ return value.every((x:any)=>x&&typeof x==='object'&&!Array.isArray(x)&&
+  Object.keys(x).length===3&&['id','name','url'].every(k=>typeof x[k]==='string'&&x[k].length>0)&&
+  safeHttps(x.url))&&new Set(value.map((x:any)=>x.id)).size===value.length;
+}
 export function profile(company:string):Profile {
   const rows:Profile[]=JSON.parse(process.env.AD_TO_TEXT_LOCATIONS||'[]');
   const reason='This business needs an active, dedicated connection.';
@@ -48,7 +56,7 @@ export function profile(company:string):Profile {
     p.domain&&safeHttps('https://'+p.domain)&&new URL('https://'+p.domain).hostname===p.domain&&
     safeHttps(p.publicBase)&&new URL(p.publicBase).origin+'/api/ad-to-text'===p.publicBase&&
     new URL(p.publicBase).hostname!==new URL(p.commandOrigin).hostname&&
-    Array.isArray(p.calendars)&&p.calendars.every(x=>x.id&&x.name&&safeHttps(x.url))&&
+    validCalendars(p.calendars)&&
     Array.isArray(p.lines)&&p.lines.length&&p.lines.every(x=>/^\+[1-9]\d{7,14}$/.test(x)),reason,409);
   return p;
 }
@@ -178,6 +186,8 @@ export function create(db:DB,p:Profile,answers:Answers={}){
  throw new Issue('Please try again. No campaign was created.',409);
 }
 export function syncBoard(db:DB,p:Profile){
+ // Reconcile any missed Skill 6 page-task binding from durable IDs before the dirty projection.
+ try { reconcileSkill6PageTasks(db,p); } catch { /* retry on next worker poll */ }
  const queue=db.prepare(`SELECT r.* FROM ats_run r JOIN ats_campaign c ON c.id=r.campaign
  WHERE c.company=? AND c.location=? AND c.workspace=? AND r.dirty=1 ORDER BY r.updated LIMIT 25`)
  .all(p.companyId,p.locationId,p.workspaceId) as Run[];
@@ -197,6 +207,15 @@ export function syncBoard(db:DB,p:Profile){
 export function safeHttps(v:string){
  try {const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password;}catch{return false;}
 }
+function exactValueLines(value:unknown){
+ return (typeof value==='string'?value:'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+}
+// Numeric offsets are stable for reporting, but cannot model changes to booking time.
+export function fixedOffsetMinutes(zone:string):number|null {
+ const match=/^([+-])([01][0-9]|2[0-3])(?::?([0-5][0-9]))?$/.exec(zone);
+ return match ? (match[1]==='-'?-1:1)*(Number(match[2])*60+Number(match[3]||0)) : null;
+}
+
 export function validPlan(p:Profile,a:Answers){
  const keys:Record<string,string[]>={
   book:['calendarId','bookingLink'],qualify:['question','qualifyingAnswer','crmField','stage','nextStep'],
@@ -209,10 +228,25 @@ export function validPlan(p:Profile,a:Answers){
  requireThat(/^(?:[1-9]|10|custom)$/.test(a.style),'Choose a page design.');
  if(['3','6','custom'].includes(a.style)) requireThat(a.assetId,'Add your approved image first.');
  if(a.style==='8')requireThat(a.quote?.trim() && a.attribution?.trim() && a.quoteRights==='confirmed','Add an approved quote and its source.');
- if(a.goal==='book')requireThat(p.calendars.some(x=>x.id===a.calendarId && x.url===a.bookingLink && safeHttps(x.url)),'Choose the calendar that matches your booking link.');
+ if(a.goal==='book')requireThat(p.calendars.filter(x=>x.id===a.calendarId && x.url===a.bookingLink && safeHttps(x.url)).length===1,'Choose the calendar that matches your booking link.');
  if(['guide','close'].includes(a.goal))requireThat(safeHttps(a.destination),'Enter the secure link for your offer.');
+ if(a.goal==='qualify' && (Object.hasOwn(a,'qualifyPositiveValues') || Object.hasOwn(a,'qualifyDisqualifyingValues'))){
+  const positiveRaw:unknown=a.qualifyPositiveValues;
+  requireThat(typeof positiveRaw==='string','Enter exact CRM values, one per line.');
+  const positive=exactValueLines(positiveRaw);
+  requireThat(positive.length>0,'Enter at least one exact value that counts as qualified.');
+  requireThat(!positive.some(line=>/^\*+$/.test(line)),'Enter exact CRM values, one per line. A wildcard cannot count every answer.');
+  const disqualifyingRaw:unknown=Object.hasOwn(a,'qualifyDisqualifyingValues')?a.qualifyDisqualifyingValues:undefined;
+  requireThat(disqualifyingRaw===undefined||typeof disqualifyingRaw==='string','Enter exact CRM values, one per line.');
+  requireThat(!exactValueLines(disqualifyingRaw).some(line=>/^\*+$/.test(line)),'Enter exact CRM values, one per line. A wildcard is not allowed.');
+ }
  if(a.voice.toLowerCase()==='custom')requireThat(a.custom,'Describe your voice.');
- requireThat(!/priority\s+code\s*:|\b[A-Z0-9]{4}-[A-Z]-/i.test(a.draft),'Leave the code out of your text. We add it for you.');
+ requireThat(!/priority\s+code\s*:|\b[A-Z0-9]{4}-[A-Z]-/i.test(a.draft) && !draftCode.test(a.draft),'Leave the code out of your text. We add it for you.');
  requireThat(['repeat','once-per-campaign'].includes(a.reentry) || (a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true && p.pilotContactIds?.length===1),'Choose when someone can start again.');
- try{new Intl.DateTimeFormat('en',{timeZone:a.timeZone});}catch{throw new Issue('Choose your time zone.');}
+ if(/^[+-]/.test(a.timeZone)){
+  requireThat(a.goal!=='book' && fixedOffsetMinutes(a.timeZone)!==null,'Choose your time zone.');
+ }else{
+  try{new Intl.DateTimeFormat('en',{timeZone:a.timeZone});}
+  catch{throw new Issue('Choose your time zone.');}
+ }
 }

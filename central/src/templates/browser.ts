@@ -116,6 +116,16 @@ function atsSelect(text) {
   } catch { return false; }
 }
 
+function atsCopy(text) {
+  if (!atsSelect(text)) return false;
+  try { return typeof document.execCommand === 'function' && document.execCommand('copy') === true; }
+  catch { return false; }
+}
+function inAppBrowser() {
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent || '';
+  return /FBAN|FBAV|FB_IAB|Instagram/i.test(ua);
+}
+
 const viewed = new Set();
 // A failed approved photo keeps the layout usable: show the approved no-photo
 // fallback (portrait placeholder or illustrated book) or hide the empty scene.
@@ -156,21 +166,37 @@ function prepare() {
   const text = root.querySelector('pre');
   const link = root.querySelector('.ats-link');
   const copy = root.querySelector('button');
+  const details = root.querySelector('details');
   const draft = wireTextLink(link, text, config);
+  const inApp = inAppBrowser();
+  if (inApp && details) details.open = true;
   copy.hidden = false;
   const note = root.querySelector('[role="status"]');
   note.setAttribute('aria-live', 'polite');
   note.textContent = '';
+  if (inApp) {
+    note.textContent = ' If Text Me Now does not open your messaging app, choose Copy text and send the message to '
+      + config.number + '.';
+  }
   copy.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(draft.body);
-      if (text.textContent === draft.body) note.textContent = ' Copied. Paste into Messages to review and send.';
-    } catch {
-      if (text.textContent !== draft.body) return;
-      note.textContent = atsSelect(text)
-        ? ' Text selected. Choose Copy, then paste into Messages.'
-        : ' Press and hold the message, choose Select All, then Copy.';
+    if (text.textContent !== draft.body) return;
+    let copied = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard
+        && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(draft.body);
+        copied = true;
+      } catch { /* Use the selection and legacy copy fallback below. */ }
     }
+    if (!copied) copied = atsCopy(text);
+    if (text.textContent !== draft.body) return;
+    if (copied) {
+      note.textContent = ' Copied. Paste into Messages to review and send.';
+      return;
+    }
+    note.textContent = atsSelect(text)
+      ? ' Text selected. Choose Copy, then paste into Messages.'
+      : ' Press and hold the message, choose Select All, then Copy.';
   };
   function record(kind) {
     try {
@@ -181,7 +207,14 @@ function prepare() {
       }).catch(() => {});
     } catch { /* Analytics is optional. The native link stays usable. */ }
   }
-  link.onclick = () => { record('tap'); };
+  link.onclick = () => {
+    record('tap');
+    if (inApp && details) details.open = true;
+    if (inApp && !note.textContent) {
+      note.textContent = ' If Messages did not open, choose Copy text and send the message to '
+        + config.number + '.';
+    }
+  };
   if (!viewed.has(draft.code)) {
     viewed.add(draft.code);
     record('view');

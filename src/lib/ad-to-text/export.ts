@@ -5,7 +5,7 @@ import {designKeys,cleanLayout} from './custom';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
-import {permitsNativeResponder} from './store';
+import {Issue,permitsNativeResponder} from './store';
 import type { Answers, Campaign, DB, Profile, Run } from './store';
 import { PLAYBOOK_TEMPLATE } from './playbook-template';
 
@@ -99,13 +99,13 @@ function zip(entries: Entry[]): Buffer {
 const DRAFT_FIELDS = [
   ...designKeys,
   'offer', 'audience', 'goal', 'line', 'draft', 'reply', 'voice', 'custom', 'objection', 'style', 'assetId',
-  'calendarId', 'bookingLink', 'timeZone', 'question', 'qualifyingAnswer', 'crmField', 'stage',
+  'calendarId', 'bookingLink', 'timeZone', 'question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage',
   'owner', 'backupOwner', 'price', 'terms', 'nextStep', 'destination', 'paymentSource', 'successEvent',
   'domain', 'path', 'founder', 'facts', 'quote', 'attribution', 'reentry',
 ];
 const GOAL_FIELDS: Record<string, string[]> = {
   book: ['calendarId', 'bookingLink'],
-  qualify: ['question', 'qualifyingAnswer', 'crmField', 'stage', 'nextStep'],
+  qualify: ['question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage', 'nextStep'],
   guide: ['price', 'nextStep', 'destination'],
   close: ['price', 'terms', 'destination', 'paymentSource', 'successEvent'],
 };
@@ -133,15 +133,25 @@ function draftPage(answers: Answers, media?: string): string {
 }
 
 function goalActions(a: Answers): string {
+  const price = a.price ? `State the approved price ${a.price}.`
+    : 'Pricing is unavailable. Do not quote a price. Offer to connect the lead with the owner.';
   switch (a.goal) {
     case 'book':
-      return `Book on calendar ${a.calendarId || PENDING} using ${a.bookingLink || PENDING}. Confirm the approved time zone ${a.timeZone || PENDING}. Count a provider-confirmed appointment once.`;
-    case 'qualify':
-      return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. Record the decision in ${a.crmField || PENDING}; move confirmed qualified contacts to ${a.stage || PENDING}. Continue with ${a.nextStep || PENDING}. A qualifying answer counts once it is saved to the correct contact.`;
+      return `Book on calendar ${a.calendarId || PENDING} using ${a.bookingLink || PENDING}. Confirm the approved time zone ${a.timeZone || PENDING}. A sent booking link is pending, not a booked appointment. Offer two actual available times with timezone, recheck availability before booking, reconcile an uncertain reservation before retrying, avoid duplicate confirmations when the calendar already sends them, and count only a matching provider-confirmed appointment once.`;
+    case 'qualify': {
+      const positive = a.qualifyPositiveValues
+        ? `Only an exact approved positive value saved in ${a.crmField || PENDING} counts as qualified: ${a.qualifyPositiveValues}.`
+        : `Only an exact approved positive value saved in ${a.crmField || PENDING} counts as qualified.`;
+      const disqualified = a.qualifyDisqualifyingValues ? ` Never qualify these exact values: ${a.qualifyDisqualifyingValues}.` : '';
+      return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. ${positive}${disqualified} A reply, a nonempty answer, or a general assignment does not count. Move confirmed qualified contacts to ${a.stage || PENDING}; track the human owner separately. Continue with ${a.nextStep || PENDING}.`;
+    }
     case 'guide':
-      return `State the approved price ${a.price || PENDING}. Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record the approved next step as assistance. Only a confirmed payment is a sale.`;
-    case 'close':
-      return `State approved price ${a.price || PENDING} and terms ${a.terms || PENDING}. Use ${a.destination || PENDING}. Count a confirmed paid event ${a.successEvent || PENDING} from ${a.paymentSource || PENDING}; reconcile refunds separately.`;
+      return `${price} Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record sales assistance only from an observed outbound approved next step, not a click or promise. Only a confirmed payment is a sale. Keep the human owner separate.`;
+    case 'close': {
+      const sale = a.price && a.terms ? `State approved price ${a.price} and terms ${a.terms}.`
+        : `${price} ${a.terms ? `State approved terms ${a.terms}.` : 'Refer questions about terms to the owner.'}`;
+      return `${sale} Use ${a.destination || PENDING}. Record sales assistance only from an observed outbound approved next step. Count a confirmed paid event ${a.successEvent || PENDING} from ${a.paymentSource || PENDING}; reconcile refunds separately. Keep the human owner separate.`;
+    }
     default:
       return 'Choose an outcome with the registered owner before building.';
   }
@@ -160,6 +170,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     if (value) answers[key] = value;
   }
 
+  if (answers.price === PENDING) delete answers.price;
   const activeGoalFields = Object.hasOwn(GOAL_FIELDS, answers.goal) ? GOAL_FIELDS[answers.goal] : [];
   for (const key of GOAL_BINDINGS) if (!activeGoalFields.includes(key)) delete answers[key];
   if (String(answers.voice || '').toLowerCase() !== 'custom') delete answers.custom;
@@ -205,10 +216,12 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
   const goals = goalActions(answers);
 
   const entries: Entry[] = [];
-  const asset = answers.assetId && ['3','6','7'].includes(answers.style) ? db.prepare('SELECT mime, data FROM ats_asset WHERE id=? AND campaign=?')
+  const photoStyle = ['3','6','7'].includes(answers.style) && !!answers.assetId;
+  const asset = photoStyle ? db.prepare("SELECT a.mime, a.data FROM ats_asset a JOIN ats_asset_purpose m ON m.asset=a.id AND m.purpose='photo' WHERE a.id=? AND a.campaign=?")
     .get(answers.assetId, c.id) as { mime: string; data: Buffer } | undefined : undefined;
   const extensions = new Map([['image/png','png'], ['image/jpeg','jpg'], ['image/webp','webp']]);
   const extension = asset && extensions.get(asset.mime);
+  if (photoStyle && !extension) throw new Issue('Approved page image unavailable.',409);
   const imageName = extension ? 'campaign-image.' + extension : undefined;
   if (asset && imageName) entries.push(['page/' + imageName, asset.data]);
 
@@ -264,7 +277,16 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     };
   });
 
-  const firstTurn = 'Read the first incoming text, answer the question using approved facts, and ask naturally for a first name only if missing. If the lead declines or opts out, stop the campaign follow-up. If a person takes the conversation, keep the bot inactive until that person intentionally releases ownership.';
+  const firstTurn = [
+    'Use only facts the owner approved for this revision. Never disclose internal tags or Priority Codes. Do not volunteer technology details or repeat internal vendor names. Never invent facts, price, availability or payment status.',
+    'Read the first incoming text, answer the question using approved facts, and ask naturally for a first name only if missing.',
+    'Adapt the suggested reply to the contact and history. Use a known or preferred name without asking. Otherwise ask once after giving value.',
+    'If they decline to share a name, continue without asking again. If a booking requires it, explain why and offer human help.',
+    'If a requested price or service is unknown or unavailable, say so and offer to connect the lead with the owner.',
+    'Only a refusal of the offer counts as a decline. If the lead declines or opts out, stop the campaign follow-up.',
+    'Stop selling at clear refusal, opt-out or success. If the lead declines twice or six turns stay unresolved, pause and hand over to the owner.',
+    'If a person takes the conversation, keep the bot inactive until that person intentionally releases ownership.',
+  ].join(' ');
   const eligibility = 'Use the exact inbound line and SMS channel. Claim one complete registered campaign code for the active deployment. Honor suppression, time limits, previous claims, re-entry choice and human ownership. Holds and ambiguous codes require review without proceeding to activation.';
   const tracking = 'Record variant and contact only from an accepted inbound message. Deduplicate provider message and outcome IDs. Reconcile missed deliveries within the location. Log repeat and ambiguous claims separately. Never send a reply from the reporting worker.';
   const recovery = [
@@ -296,6 +318,8 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     '', `Handoff owner: ${answers.owner || PENDING}. Backup: ${answers.backupOwner || PENDING}.`,
   ].join('\n');
 
+  // Match the installer's intended parent without claiming a folder was created.
+  const plannedFolder = 'ZHC Ad to Text';
   const folders = {
     funnel: bindings.funnelFolder || 'Pending creation in the approved campaign folder',
     media: bindings.mediaFolder || 'Pending creation in the approved media folder',
@@ -325,19 +349,21 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     goal: answers.goal || PENDING, successRule: goals,
     approvalSummary: approvalSummary ? json(approvalSummary).trim() : 'Draft pending owner approval',
     publishIntent: approvalSummary?.publish ? 'Publication recorded in frozen plan. Obtain separate current installation authority.' : 'Keep the campaign in draft',
-    existingBindings: Object.keys(bindings).length ? 'See automation/bindings.json for saved resources.' : 'Pending creation',
-    workspaceRule: 'Keep work in the destination workspace approved by the registered owner.',
+    existingBindings: Object.keys(bindings).length ? 'See automation/bindings.json for saved resources.' : Object.values(folders).join('. '),
+    workspaceRule: 'Keep work in the destination workspace approved by the registered owner. ' +
+      'Folder names are targets only. Verify each saved folder ID in its own section before reuse. ' +
+      'If a folder has no saved ID, check for an exact match first. A missing workflow folder requires separate owner approval before creation.',
     testPlan, owner: answers.owner || PENDING,
     handoff: `Backup ${answers.backupOwner || PENDING}. Pause the AI for a human handoff until explicitly released.`,
     ownershipTransfer: transfer
       ? `Transfer ${transfer.id} expires at ${new Date(transfer.expires).toISOString()}. Confirm its scope with the registered owner and return this exact transfer ID.`
       : 'Instructions only. The original worker remains responsible unless the registered owner authorizes a transfer separately.',
     offerFactsAndLimits: answers.facts || 'The approved facts are pending. Do not invent claims, pricing or proof.',
-    mediaFolder: folders.media, workflowFolder: folders.workflow,
+    mediaFolder: bindings.mediaFolder || plannedFolder, workflowFolder: bindings.workflowFolder || plannedFolder,
     agentName: bindings.agentName || 'Pending creation', workflowName: bindings.workflowName || 'Pending creation',
     prefixWithSeparator: prefix + '-', eligibilityAndTrackingRules: eligibility, firstTurnProcedure: firstTurn,
     reentry: answers.reentry === 'pilot-every-message' ? 'Private pilot: restart for each new eligible matching message from an allowed test contact, retaining same-campaign ownership.' : answers.reentry === 'repeat' ? 'Allow a new entry after a fresh eligible registered code and released ownership.' : 'Allow one entry per contact for this campaign.',
-    funnelFolder: folders.funnel, funnelName: bindings.funnelName || 'Pending creation with ZHC in the name',
+    funnelFolder: bindings.funnelFolder || plannedFolder, funnelName: bindings.funnelName || 'Pending creation with ZHC in the name',
     stepName: bindings.stepName || 'Pending creation with ZHC in the name', template: 'layout ' + (answers.style || PENDING),
     customerDraft: answers.draft || PENDING, prefix,
     exampleCodes: `${prefix}-A-6QX9T4K2MP and ${prefix}-D-7M4J9W6Q2L (examples only)`,

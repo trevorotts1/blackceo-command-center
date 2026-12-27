@@ -2,10 +2,11 @@ import './_isolated-db';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getDb } from '../../src/lib/db';
-import {setup} from '../../src/lib/ad-to-text/store';
-import { projectAdToText, type AdToTextBoardEvent } from '../../src/lib/ad-to-text/board';
+import {setup, syncBoard, type Profile} from '../../src/lib/ad-to-text/store';
+import { projectAdToText, adToTextBoardIds, skill6PageOperationKey, type AdToTextBoardEvent } from '../../src/lib/ad-to-text/board';
 import { normalizeBoardSource, isEngineOwnedBoardSource } from '../../src/lib/board-sources';
 import { shouldShowAdToTextEntry } from '../../src/lib/nav-gating';
+import { TASK_REQUEST_SCHEMA_SQL } from '../../src/lib/task-request-identity';
 
 const event: AdToTextBoardEvent = {
   companyId: 'ats-fixture-a',
@@ -120,4 +121,72 @@ test('entry and engine ownership use explicit recognized values', () => {
     assert.equal(shouldShowAdToTextEntry(payload), false);
   }
   assert.equal(shouldShowAdToTextEntry({ enabled: true }), true);
+});
+
+test('syncBoard reconciles one missed Skill 6 page-task binding and refuses a conflicting parent', () => {
+  db.exec(TASK_REQUEST_SCHEMA_SQL);
+  const company = event.companyId;
+  const location = event.locationId;
+  const workspace = event.workspaceId;
+  const profile = { companyId: company, locationId: location, workspaceId: workspace } as Profile;
+  const pageBindings = {
+    pageId: 'page-reconcile-fixture',
+    funnelId: 'funnel-reconcile-fixture',
+    stepId: 'step-reconcile-fixture',
+    pageContentDigest: 'b'.repeat(64),
+  };
+  const seedRun = (campaignId: string, prefix: string, runId: string) => {
+    const job = {
+      companyId: company, workspaceId: workspace, locationId: location,
+      installationId: 'fixture-installation', permissionRevision: 'current',
+      command: 'install', revision: 1, runId, campaignId, planDigest: 'a'.repeat(64),
+      answers: { offer: 'Community Workshop' },
+    };
+    db.prepare(`INSERT INTO ats_campaign(id,company,location,workspace,prefix,revision,step,answers,status,runId,updated)
+      VALUES(?,?,?,?,?,1,0,'{}','Building',?,?)`)
+      .run(campaignId, company, location, workspace, prefix, runId, Date.now());
+    db.prepare(`INSERT INTO ats_run(id,campaign,revision,status,job,stages,bindings,updated)
+      VALUES(?,?,1,'Building',?,?,?,?)`)
+      .run(runId, campaignId, JSON.stringify(job), JSON.stringify({ page: 'done' }), JSON.stringify(pageBindings), Date.now());
+  };
+  const addSkill6PageTask = (runId: string, taskId: string, parentTaskId: string | null) => {
+    db.prepare('INSERT INTO tasks(id,title,workspace_id,source,parent_task_id) VALUES(?, ?, ?, ?, ?)')
+      .run(taskId, 'Fixture funnel', workspace, 'funnel', parentTaskId);
+    db.prepare(`INSERT INTO task_request_keys (company_id,source,operation_id,payload_sha256,task_id,created_at)
+      VALUES(?,'funnel',?,?,?,?)`)
+      .run(company, skill6PageOperationKey(runId), 'c'.repeat(64), taskId, new Date(Date.now()).toISOString());
+  };
+
+  seedRun('reconcile-fixture-campaign', 'RECO', 'reconcile-fixture-run');
+  syncBoard(db, profile);
+  addSkill6PageTask('reconcile-fixture-run', 'skill6-reconcile-fixture-card', null);
+  syncBoard(db, profile);
+  const { groupId, parentId } = adToTextBoardIds(company, 'reconcile-fixture-campaign', 1);
+  assert.deepEqual(
+    db.prepare("SELECT json_extract(bindings,'$.pageTaskId') AS id FROM ats_run WHERE id=?").get('reconcile-fixture-run'),
+    { id: 'skill6-reconcile-fixture-card' },
+  );
+  assert.deepEqual(
+    db.prepare('SELECT parent_task_id, archived_at FROM tasks WHERE id=?').get('skill6-reconcile-fixture-card'),
+    { parent_task_id: parentId, archived_at: null },
+  );
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS total FROM tasks WHERE source='ad-to-text-system'
+      AND campaign_id=? AND stage_slug='page' AND archived_at IS NULL`).get(groupId) as { total: number }).total,
+    0,
+  );
+
+  seedRun('reconcile-conflict-campaign', 'RECP', 'reconcile-conflict-run');
+  db.prepare("INSERT INTO tasks(id,title,workspace_id,source) VALUES('foreign-parent-card','Foreign parent',?,'manual')")
+    .run(workspace);
+  addSkill6PageTask('reconcile-conflict-run', 'skill6-conflict-fixture-card', 'foreign-parent-card');
+  syncBoard(db, profile);
+  assert.deepEqual(
+    db.prepare("SELECT json_extract(bindings,'$.pageTaskId') AS id FROM ats_run WHERE id=?").get('reconcile-conflict-run'),
+    { id: null },
+  );
+  assert.deepEqual(
+    db.prepare('SELECT parent_task_id FROM tasks WHERE id=?').get('skill6-conflict-fixture-card'),
+    { parent_task_id: 'foreign-parent-card' },
+  );
 });
