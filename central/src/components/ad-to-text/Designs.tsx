@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { API, message, type Answers, type UploadImage } from './api';
 import { customDesign, customLimits, customOptions } from './interview';
 import s from './workspace.module.css';
@@ -98,11 +98,34 @@ export function inferDesign(file: File): Promise<Answers> {
 
 function Phone({ design, company, answers, onText }: { design: string; company: string; answers: Answers; onText?: () => void }) {
   const image = answers.assetId && answers.style !== 'custom' ? assetPath(answers.assetId) : '';
-  if (!/^(10|[1-9]|custom)$/.test(design)) return <p>Choose a page design.</p>;
+  const valid = /^(10|[1-9]|custom)$/.test(design);
+  const html = valid ? pagePreview(design, company, answers, image, !!onText) : '';
+  // Keep React from replacing the observed images on unchanged gallery renders.
+  const markup = useMemo(() => ({ __html: html }), [html]);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const cleanups: (() => void)[] = [];
+    for (const img of Array.from(root.querySelectorAll<HTMLImageElement>('img[data-photo]'))) {
+      const failed = () => {
+        const fallback = img.nextElementSibling;
+        if (fallback?.hasAttribute('data-photo-fallback')) fallback.removeAttribute('hidden');
+        img.hidden = true;
+      };
+      if (img.complete && img.naturalWidth === 0) failed();
+      else {
+        img.addEventListener('error', failed, { once: true });
+        cleanups.push(() => img.removeEventListener('error', failed));
+      }
+    }
+    return () => cleanups.forEach(cleanup => cleanup());
+  }, [markup]);
+  if (!valid) return <p>Choose a page design.</p>;
   // Shared renderer escapes user content and emits only inert preview markup.
-  return <div className={s.phone} onClick={event => {
+  return <div ref={ref} className={s.phone} onClick={event => {
     if (event.target instanceof Element && event.target.closest('.ats-link')) onText?.();
-  }} dangerouslySetInnerHTML={{ __html: pagePreview(design, company, answers, image, !!onText) }} />;
+  }} dangerouslySetInnerHTML={markup} />;
 }
 
 const uploadTypes = ['image/png', 'image/jpeg', 'image/webp'];

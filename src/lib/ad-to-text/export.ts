@@ -103,6 +103,13 @@ const DRAFT_FIELDS = [
   'owner', 'backupOwner', 'price', 'terms', 'nextStep', 'destination', 'paymentSource', 'successEvent',
   'domain', 'path', 'founder', 'facts', 'quote', 'attribution', 'reentry',
 ];
+const GOAL_FIELDS: Record<string, string[]> = {
+  book: ['calendarId', 'bookingLink'],
+  qualify: ['question', 'qualifyingAnswer', 'crmField', 'stage', 'nextStep'],
+  guide: ['price', 'nextStep', 'destination'],
+  close: ['price', 'terms', 'destination', 'paymentSource', 'successEvent'],
+};
+const GOAL_BINDINGS = [...new Set(Object.values(GOAL_FIELDS).flat())];
 
 const RESOURCE_KEYS = [
   'funnelFolderId', 'mediaFolderId', 'workflowFolderId', 'funnelId', 'stepId', 'pageId', 'agentId', 'workflowId',
@@ -130,7 +137,7 @@ function goalActions(a: Answers): string {
     case 'book':
       return `Book on calendar ${a.calendarId || PENDING} using ${a.bookingLink || PENDING}. Confirm the approved time zone ${a.timeZone || PENDING}. Count a provider-confirmed appointment once.`;
     case 'qualify':
-      return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. Record the decision in ${a.crmField || PENDING}; move confirmed qualified contacts to ${a.stage || PENDING}.`;
+      return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. Record the decision in ${a.crmField || PENDING}; move confirmed qualified contacts to ${a.stage || PENDING}. Continue with ${a.nextStep || PENDING}. A qualifying answer counts once it is saved to the correct contact.`;
     case 'guide':
       return `State the approved price ${a.price || PENDING}. Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record the approved next step as assistance. Only a confirmed payment is a sale.`;
     case 'close':
@@ -153,6 +160,9 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     if (value) answers[key] = value;
   }
 
+  const activeGoalFields = Object.hasOwn(GOAL_FIELDS, answers.goal) ? GOAL_FIELDS[answers.goal] : [];
+  for (const key of GOAL_BINDINGS) if (!activeGoalFields.includes(key)) delete answers[key];
+  if (String(answers.voice || '').toLowerCase() !== 'custom') delete answers.custom;
   cleanLayout(answers);
   if(answers.style==='custom')delete answers.assetId;
   if(answers.style!=='8'||sourceAnswers.quoteRights!=='confirmed'){delete answers.quote;delete answers.attribution;}

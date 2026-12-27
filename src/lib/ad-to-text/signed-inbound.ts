@@ -15,6 +15,7 @@
 import {readFileSync} from 'node:fs';
 import {
   InboundJoinBlocked,
+  isLabeledRecipient,
   joinSignedInboundMessage,
   verifySignedInboundMessage,
   type CrmConversationRecord,
@@ -133,7 +134,7 @@ export function loadGhlVerificationKey(kid: string, nowMs = Date.now()): Inbound
 
 /** Current route report (receiver-status) lookup. A callback never supplies the route. */
 export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: string; locationId: string; body?: string; contactId?:string; conversationId?:string},
-                                           delivery: InboundDeliveryReceipt | null | undefined, nowMs = Date.now()): InboundRoute | null {
+                                           delivery: InboundDeliveryReceipt | null | undefined, nowMs = Date.now(), recordTo?: string): InboundRoute | null {
   const key = digest(JSON.stringify([scope(p), p.pilotOnly, [...(p.pilotContactIds || [])].sort()]));
   const row = db.prepare('SELECT observed,data FROM ats_routes WHERE subject=?').get(key) as
     {observed: number; data: string} | undefined;
@@ -145,8 +146,20 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
     Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1]) &&
     typeof entry[1][0] === 'number' && typeof entry[1][1] === 'string' && typeof entry[1][3] === 'number' &&
     entry[1][3] > nowMs);
-  const numeric = E164.test(message.to);
-  let candidates = numeric ? live.filter(entry => entry[1][1] === message.to) : (delivery ? live : []);
+  // Two literal recipients must agree. A label on either side needs an
+  // independent delivery to select the line. The exact join below still
+  // verifies the receipt's identity, freshness, evidence and SMS subtype.
+  const recipients = [message.to, recordTo === undefined ? message.to : recordTo];
+  const direct = E164.test(message.to) && recipients[1] === message.to;
+  let line = message.to;
+  if (!direct) {
+    if (!delivery || typeof delivery.to !== 'string' || !E164.test(delivery.to) ||
+        !isLabeledRecipient(delivery.recipientLabel) ||
+        !recipients.includes(delivery.recipientLabel) ||
+        recipients.some(to => to !== delivery.to && to !== delivery.recipientLabel)) return null;
+    line = delivery.to;
+  }
+  let candidates = live.filter(entry => entry[1][1] === line);
   // Several active campaigns can share one receiving line. The signed body's
   // Priority Code prefix is the only discriminator that is not caller-defined
   // (the route report carries each campaign's frozen prefix): exactly one
@@ -166,7 +179,7 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
   const [campaignId, [revision, number]] = candidates[0];
   if (message.locationId !== p.locationId) return null;
   return {locationId: p.locationId, campaignId, revision, number, pilot: p.pilotOnly === true,
-    messageRead: numeric ? 'message' : 'managed'};
+    messageRead: direct ? 'message' : 'managed'};
 }
 
 function requireBoolean(value: unknown, name: string) {
@@ -198,7 +211,8 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
   if (typeof ownership.owner !== 'string' || !OWNERS.has(ownership.owner)) {
     throw new Issue('Inbound ownership value is unknown.', 403);
   }
-  const optOut = permission.smsOptOut || joined.messageRecord.status === 'opt_out' || STOP.test(event.body);
+  const optOut = permission.smsOptOut || joined.messageRecord.status === 'opt_out' ||
+    event.status === 'opt_out' || STOP.test(event.body);
   const suppressed = permission.globalDnd || permission.smsDnd || permission.locationSuppressed ||
     ownership.owner === 'suppressed' || optOut;
   if (!suppressed && ownership.owner === 'none' && ownership.activeAgentId != null) {
@@ -237,7 +251,7 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
     if (e instanceof InboundJoinBlocked) throw new Issue('Signed inbound message did not verify.', 403);
     throw e;
   }
-  const route = resolveSignedInboundRoute(db, p, original, payload.delivery, nowMs);
+  const route = resolveSignedInboundRoute(db, p, original, payload.delivery, nowMs, payload.message?.record?.to);
   if (!route) throw new Issue('Waiting for a current private receiver and matching SMS route.', 409);
   let joined: JoinedInbound;
   try {

@@ -131,7 +131,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     const rotated=(info.orientation??1)>=5;
     requireThat((rotated?info.height:info.width)===1080&&(rotated?info.width:info.height)===('AB'.includes(variant)?1920:1080),'Upload artwork at the stated size.');
    }
-   const bytes=await photo.rotate().resize({width:2160,height:2160,fit:'inside',withoutEnlargement:true}).webp({quality:90}).toBuffer();
+   const bytes=await photo.rotate().resize({width:2160,height:2160,fit:'inside',withoutEnlargement:true}).webp({quality:90}).toBuffer().catch(()=>{throw new Issue('Use a single JPG, PNG or WebP image.',400);});
    requireThat(bytes.length<=10485760,'Choose a smaller image.');
    const assetId=uid();
    db.transaction(()=>{

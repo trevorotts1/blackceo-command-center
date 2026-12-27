@@ -84,7 +84,7 @@ function section(design: string, name: string, a: Answers, image: string, mode: 
       break;
     case '3':
       if (founder) company = founder + ' / ' + company;
-      pre = photo ? `<img class="ats-portrait" src="${photo}" alt="${founder}">` :
+      pre = photo ? `<img class="ats-portrait" data-photo src="${photo}" alt="${founder}"><div class="ats-portrait" data-photo-fallback hidden>Portrait</div>` :
         '<div class="ats-portrait">Portrait</div>';
       title = 'Let’s talk about ' + offer;
       break;
@@ -96,10 +96,10 @@ function section(design: string, name: string, a: Answers, image: string, mode: 
       pre = `<div class="ats-bubble">${draft}</div>`;
       break;
     case '6':
-      if (photo) pre = `<img class="ats-scene" src="${photo}" alt="">`;
+      if (photo) pre = `<img class="ats-scene" data-photo src="${photo}" alt="">`;
       break;
     case '7':
-      pre = photo ? `<img class="ats-product" src="${photo}" alt="${offer}">` :
+      pre = photo ? `<img class="ats-product" data-photo src="${photo}" alt="${offer}"><div class="ats-book" data-photo-fallback hidden><span>${company}</span><b>${offer}</b><em>${founder}</em></div>` :
         `<div class="ats-book"><span>${company}</span><b>${offer}</b><em>${founder}</em></div>`;
       break;
     case '8':

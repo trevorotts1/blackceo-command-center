@@ -43,6 +43,28 @@ function subject(p:Profile,contact:unknown){
  return digest(JSON.stringify([p.installationId,p.locationId,contact]));
 }
 
+// A confirmed paid outcome stops new automated selling for that campaign and
+// contact until the payment is fully refunded. Keep the conversation rows so a
+// full refund can reverse the hold without losing the approved thread.
+export function sellingStopped(db:DB,location:string,contact:string,campaign:string,pilot:boolean){
+ // Match reporting's latest version per object, never count a redelivery as a second refund.
+ return !!db.prepare(`WITH history AS (
+  SELECT *,ROW_NUMBER() OVER (PARTITION BY provider,objectType,objectId
+    ORDER BY eventVersion DESC,atMs DESC,event DESC) AS latest
+  FROM ats_outcome WHERE location=? AND contact=? AND campaign=? AND pilot=? AND kind IN ('paid','refunded')
+ ) SELECT 1 FROM history p WHERE p.latest=1 AND p.kind='paid'
+  AND p.amount>COALESCE((SELECT SUM(r.amount) FROM history r WHERE r.latest=1 AND r.kind='refunded'
+    AND r.provider=p.provider AND r.relatedObjectId=p.objectId AND r.currency=p.currency AND r.thread=p.thread),0)
+  LIMIT 1`).get(location,contact,campaign,pilot?1:0);
+}
+
+// A refund may admit a new inbound. It cannot revive an outstanding pre-payment reply.
+export function withdrawPaidClaims(db:DB,p:Profile,contact:string,campaignId:string){
+ db.prepare(`DELETE FROM ats_responder_claim WHERE subject=? AND runId IN
+  (SELECT id FROM ats_run WHERE campaign=? AND json_extract(job,'$.pilotOnly')=?)`)
+  .run(subject(p,contact),campaignId,p.pilotOnly?1:0);
+}
+
 // Pin the thread only after a registered, approved acquisition, and make
 // continuation possible only after the authenticated consumer redeemed it.
 function threadBinding(p:Profile,r:Run,event:Data){
@@ -81,6 +103,7 @@ export function revokeHandoff(db:DB,p:Profile,contact:string){
 export function reserveHandoff(db:DB,p:Profile,r:Run,event:Data,expiresMs:number,at:number,owned:boolean){
  const now=Date.now(),claimId=uid(),expiresAtUnix=Math.floor(Math.min(now+90000,expiresMs)/1000);
  requireThat(db.inTransaction && expiresAtUnix*1000>now,denied,409);
+ requireThat(!sellingStopped(db,p.locationId,String(event.contactId),r.campaign,p.pilotOnly===true),'Selling is stopped for this paid contact.',409);
  const data={claimId,conversationResponder:'openclaw',locationId:p.locationId,campaignId:r.campaign,
   revision:event.revision,contactId:event.contactId,conversationId:event.conversationId,messageId:event.messageId,
   receivingNumber:event.to,phone:event.from,messageBody:event.body};
@@ -113,6 +136,7 @@ export function consumeHandoff(db:DB,p:Profile,b:Data){
  const r=run(db,claim.runId);
  requireThat(r,denied,409);
  active(db,p,r,b);
+ requireThat(!sellingStopped(db,p.locationId,String(b.contactId),r.campaign,p.pilotOnly===true),'Selling is stopped for this paid contact.',409);
  const ref=subject(p,b.contactId);
  const binding=threadBinding(p,r,{...b,from:b.phone,to:b.receivingNumber});
  const current=db.prepare(`SELECT m.decision FROM ats_owner o JOIN ats_message m ON m.location=o.location

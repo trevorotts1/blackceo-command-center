@@ -17,6 +17,12 @@ export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
   requireThat(r&&typeof r.campaignId==='string'&&Number.isSafeInteger(r.revision)&&r.revision>0&&
    p.lines.includes(r.number)&&typeof r.prefix==='string'&&/^[A-Z0-9]{4}$/.test(r.prefix)&&
    !routes.has(r.campaignId)&&Number.isSafeInteger(r.expires)&&r.expires>now,denied,409);
+  // A real campaign owned by another company/location/workspace is never a
+  // valid route for this installation. Unknown synthetic ids stay accepted
+  // for fixtures/forward route reports until they collide with a tenant row.
+  const foreign=db.prepare('SELECT 1 FROM ats_campaign WHERE id=? AND (company<>? OR location<>? OR workspace<>?)')
+   .get(r.campaignId,p.companyId,p.locationId,p.workspaceId);
+  requireThat(!foreign,denied,409);
   routes.set(r.campaignId,[r.revision,r.number,r.prefix,r.expires]);
  }
  if(b.inboundIssues!==undefined){

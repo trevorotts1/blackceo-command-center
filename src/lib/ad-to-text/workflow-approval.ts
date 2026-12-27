@@ -62,7 +62,7 @@ export async function guard4PilotAuthority(
   if(!token)return undefined;
   try{
     const response=await fetcher('https://services.leadconnectorhq.com/contacts/'+encodeURIComponent(contactId),{
-      method:'GET',headers:{Authorization:'Bearer '+token,Version:'v4',Accept:'application/json'},
+      method:'GET',headers:{Authorization:'Bearer '+token,Version:'v3',Accept:'application/json'},
       signal:AbortSignal.timeout(15000),
     });
     if(!response.ok)return undefined;
@@ -73,7 +73,7 @@ export async function guard4PilotAuthority(
     const observedAtMs=Date.now();
     return {pilotOnly:true,pilotContactIds:[contactId],emailEvidence:{
       source:'authenticated-crm-get',authenticated:true,locationId:p.locationId,contactId,email:contact.email,observedAtMs,
-      evidenceRef:'crm-contact-v4-get:'+digest(JSON.stringify([p.locationId,contactId,observedAtMs])),
+      evidenceRef:'crm-contact-v3-get:'+digest(JSON.stringify([p.locationId,contactId,observedAtMs])),
     }};
   }catch{return undefined;}
 }

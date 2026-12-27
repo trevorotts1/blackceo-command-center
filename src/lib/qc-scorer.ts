@@ -6454,7 +6454,7 @@ export async function runQCOnReview(taskId: string): Promise<QCResult | null> {
     // K01: `funnel-campaign` joins the engine-owned sources. K01's board writer
     // (src/lib/funnel-board.ts) is the one owner of a campaign's cards; QC must
     // never quality-score, re-route or message the owner about one.
-    if (task.source === 'build_deck_phase' || task.source === 'funnel-campaign') {
+    if (task.source === 'build_deck_phase' || task.source === 'funnel-campaign' || task.source === 'ad-to-text-system') {
       const recentEngineOwned = queryOne<{ id: string }>(
         `SELECT id FROM events
          WHERE task_id = ? AND type = 'qc_review' AND message LIKE '%[QC-ENGINE-OWNED]%'
@@ -6464,7 +6464,9 @@ export async function runQCOnReview(taskId: string): Promise<QCResult | null> {
       if (!recentEngineOwned) {
         const ownerNote = task.source === 'funnel-campaign'
           ? 'The Ultimate Funnel campaign board writer owns its cards; independent QC does not judge it.'
-          : 'The deck pipeline owns phase attestations and re-dispatch; independent QC does not judge it.';
+          : task.source === 'ad-to-text-system'
+            ? 'Ad to Text manages its own campaign cards and checks their status.'
+            : 'The deck pipeline owns phase attestations and re-dispatch; independent QC does not judge it.';
         console.warn(`[QCScorer] Task "${task.title}" (${taskId}): engine-owned card (source=${task.source}) — QC skips it, status unchanged`);
         run(
           `INSERT INTO events (id, type, task_id, message, created_at) VALUES (?, ?, ?, ?, ?)`,

@@ -208,7 +208,7 @@ export function validPlan(p:Profile,a:Answers){
  requireThat(p.lines.includes(a.line)&&p.domain===a.domain&&/^\/[a-zA-Z0-9_-]+$/.test(a.path),'Choose a connected number and a valid page address.');
  requireThat(/^(?:[1-9]|10|custom)$/.test(a.style),'Choose a page design.');
  if(['3','6','custom'].includes(a.style)) requireThat(a.assetId,'Add your approved image first.');
- if(a.style==='8')requireThat(a.quote && a.attribution && a.quoteRights==='confirmed','Add an approved quote and its source.');
+ if(a.style==='8')requireThat(a.quote?.trim() && a.attribution?.trim() && a.quoteRights==='confirmed','Add an approved quote and its source.');
  if(a.goal==='book')requireThat(p.calendars.some(x=>x.id===a.calendarId && x.url===a.bookingLink && safeHttps(x.url)),'Choose the calendar that matches your booking link.');
  if(['guide','close'].includes(a.goal))requireThat(safeHttps(a.destination),'Enter the secure link for your offer.');
  if(a.voice.toLowerCase()==='custom')requireThat(a.custom,'Describe your voice.');

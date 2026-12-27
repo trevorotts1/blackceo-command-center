@@ -141,7 +141,12 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
   c.company===p.companyId && c.workspace===p.workspaceId && c.location===p.locationId,'Reconnect this workspace.',403);
  const pilotDigest=pilotContactDigest(p);
  requireThat(pilotDigest!==undefined,'Choose approved pilot contacts first.',403);
- const previous=original||linked(db,c,c.live);
+ // Edit clears runId and may leave live cleared (Paused/Built/Needs attention).
+ // A following install still inherits the campaign's current durable bindings
+ // from its latest run instead of starting resource-empty and duplicating them.
+ const previous=original||linked(db,c,c.live)||(cmd==='install'
+  ?db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC LIMIT 1').get(c.id) as Run|undefined
+  :undefined);
  if(previous){
   // Only a newly approved installation can carry forward old identities
   // after a permission refresh. Never renew the previous worker's grant.
@@ -189,7 +194,7 @@ export function prepareSubmission(db:DB,c:Campaign,p:Profile,b:Body){
  if(!['3','6','7','custom'].includes(a.style))delete a.assetId;
  cleanLayout(a);
  validPlan(p,a);
- if(a.assetId)requireThat(db.prepare('SELECT 1 FROM ats_asset WHERE campaign=? AND id=?').get(c.id,a.assetId),'Select your own image.');
+ if(a.assetId)requireThat(db.prepare('SELECT 1 FROM ats_asset a JOIN ats_asset_purpose m ON a.id=m.asset WHERE a.campaign=? AND a.id=? AND m.purpose=?').get(c.id,a.assetId,a.style==='custom'?'mockup':'photo'),'Select your own image.');
  delete a.assetUrl;
  const auth=b.approvals as Record<string,boolean>;
  // An old pre-activation profile can preview an explicitly approved plan.
@@ -372,7 +377,7 @@ export function lease(db:DB,p:Profile){
  const now=Date.now();
  const selected=responderBinding(p);
  const r=db.prepare(`SELECT r.* FROM ats_run r JOIN ats_campaign c ON c.runId=r.id AND c.id=r.campaign AND c.revision=r.revision AND c.status='Building'
- WHERE c.company=? AND c.workspace=? AND c.location=? AND r.status='Building' AND r.untilMs<? AND (?=0 OR json_extract(r.job,'$.command') IN ('pause','archive','restore'))
+ WHERE c.company=? AND c.workspace=? AND c.location=? AND r.status='Building' AND r.untilMs<? AND (?=0 OR json_extract(r.job,'$.command') IN ('pause','archive','restore','rollback'))
  AND (json_extract(r.job,'$.command') NOT IN ('install','resume') OR
   (?=1 AND json_type(r.job,'$.conversationResponder') IS NULL) OR
   (json_extract(r.job,'$.conversationResponder')=? AND json_extract(r.job,'$.responderDigest')=?))
