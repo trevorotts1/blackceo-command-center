@@ -1,7 +1,7 @@
 import {external,requireResponder,verifyResponderBindings} from './responder-binding';
 import {requireRoute} from './receiver';
 import { type Profile,type DB,campaign,run,requireThat } from './store';
-import {type Body,jobAuthorized,locked,gateKey,bindingDigest,requireOwnedResources} from './jobs';
+import {type Body,jobAuthorized,requireManagedApproval,locked,gateKey,bindingDigest,requireOwnedResources} from './jobs';
 import { field } from './events';
 
 export function deployment(db:DB,p:Profile,b:Body){
@@ -37,6 +37,7 @@ export function deployment(db:DB,p:Profile,b:Body){
  const id=gateKey(r,name);
  const prior=db.prepare('SELECT data FROM ats_events WHERE runId=? AND eventId=?').get(r.id,id) as {data:string}|undefined;
  if(['deployment-prepare','deployment-resume-ready','deployment-open'].includes(name))requireRoute(db,p,job);
+ if(prior||b.mode==='mutate')requireManagedApproval(db,p,r,job);
  if(prior){
   const receipt=JSON.parse(prior.data);
   requireThat(receipt.operationKey===key&&receipt.bindingDigest===fingerprint,'Deployment intent changed.',409);
@@ -48,13 +49,6 @@ export function deployment(db:DB,p:Profile,b:Body){
  const approved=job.approvals.publish===true && p.lines.includes(job.number) &&
   p.domain===job.answers.domain && (job.command!=='install'||job.expires>now);
  if(name==='deployment-prepare'||name==='deployment-resume-ready'||name==='deployment-open'){
-  if(external(job.conversationResponder)&&job.command==='install'){
-   const approval=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='external-approved'").get(r.id) as {data:string}|undefined;
-   const record=approval && JSON.parse(approval.data);
-   requireThat(record?.approvalId && record.responderDigest===job.responderDigest && db.prepare(
-    "SELECT 1 FROM ats_events WHERE runId=? AND eventId='workflow-request' AND json_extract(data,'$.hash')=?").get(r.id,record.hash),
-    'Review the managed workflow before activation.',409);
-  }
   requireThat(approved && job.visitScope && job.publicBase===p.publicBase && bindings?.skill44Receipt &&
     bindings.workflowId && bindings.workflowDigest && (external(job.conversationResponder)||bindings.agentId) && bindings.pageId &&
     bindings.url==='https://'+p.domain+job.answers.path,'Confirm workflow, page and line before activation.',409);
