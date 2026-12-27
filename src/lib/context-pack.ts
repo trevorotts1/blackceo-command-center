@@ -941,8 +941,11 @@ function parseSkillMeta(skillPath: string): { name: string; description: string 
  * configured-but-unresolvable, and must never be mistaken for "no map, so every
  * skill is globally scoped".
  */
+// Null is an internal skill excluded from intent matching. Empty arrays
+// retain their existing meaning for legacy maps (globally available).
+type SkillDeptMap = Map<string, string[] | null>;
 type DeptMapResolution =
-  | { kind: 'ok'; path: string; map: Map<string, string[]> }
+  | { kind: 'ok'; path: string; map: SkillDeptMap }
   | { kind: 'absent'; searched: string[] }
   | { kind: 'unresolvable'; path: string; reason: string };
 
@@ -954,6 +957,11 @@ function skillDeptMapCandidates(): string[] {
     candidates.push(path.join(base, 'openclaw-onboarding', 'skill-department-map.json'));
   }
   candidates.push(path.join(home, '.claude', 'skills', 'skill-department-map.json'));
+  // Keep configured and legacy map precedence. Onboarding installs its
+  // canonical map inside Skill 23 at the active skill root.
+  for (const root of skillSearchRoots()) {
+    candidates.push(path.join(root, '23-ai-workforce-blueprint', 'skill-department-map.json'));
+  }
   return candidates;
 }
 
@@ -994,7 +1002,7 @@ function resolveSkillDeptMap(): DeptMapResolution {
 /**
  * Normalize the skill-department-map to `skill-name → canonical-dept-slug[]`.
  *
- * Accepts three shapes (in precedence order):
+ * Accepts the shipped department catalog and three legacy shapes:
  *   1. `{ "departments": { "<dept>": ["skill", …] } }`  (dept → skills)
  *   2. `{ "skills": { "<skill>": ["dept", …] } }`        (skill → depts)
  *   3. bare `{ "<skill>": ["dept", …] }`                 (skill → depts)
@@ -1007,10 +1015,10 @@ function resolveSkillDeptMap(): DeptMapResolution {
  * one — returning an empty Map there would silently widen scope to every skill
  * (finding 38), so it is unusable (null).
  */
-function normalizeSkillDeptMap(raw: unknown): Map<string, string[]> | null {
+function normalizeSkillDeptMap(raw: unknown): SkillDeptMap | null {
   if (!raw || typeof raw !== 'object') return null;
 
-  const map = new Map<string, string[]>();
+  const map = new Map<string, string[] | null>();
   const canon = (d: string): string =>
     SKILL_GLOBAL_TOKENS.has(d.trim().toLowerCase()) ? '*' : canonicalDeptSlug(d);
   const addSkill = (skill: string, depts: string[]): void => {
@@ -1021,6 +1029,23 @@ function normalizeSkillDeptMap(raw: unknown): Map<string, string[]> | null {
   };
 
   const obj = raw as Record<string, unknown>;
+  if (obj.artifact === 'skill-department-map' && Array.isArray(obj.skills)) {
+    if (!obj.skills.length) return null;
+    for (const row of obj.skills) {
+      if (!row || typeof row.slug !== 'string' || !row.slug.trim() ||
+          typeof row.client_facing !== 'boolean') return null;
+      const key = row.slug.trim().toLowerCase();
+      if (map.has(key)) return null;
+      if (!row.client_facing) {
+        map.set(key, null);
+        continue;
+      }
+      if (!Array.isArray(row.departments) || !row.departments.length ||
+          !row.departments.every((d: unknown) => typeof d === 'string' && d.trim() && canon(d))) return null;
+      addSkill(key, row.departments);
+    }
+    return map;
+  }
   const deptContainer =
     obj.departments && typeof obj.departments === 'object'
       ? (obj.departments as Record<string, unknown>)
@@ -1074,12 +1099,13 @@ function normalizeSkillDeptMap(raw: unknown): Map<string, string[]> | null {
 function skillAllowedForDept(
   keys: string[],
   deptCanon: string | null,
-  map: Map<string, string[]> | null,
+  map: SkillDeptMap | null,
 ): { allowed: boolean; departments: string[] } {
   if (!map) return { allowed: true, departments: [] };
   let entry: string[] | undefined;
   for (const k of keys) {
     const e = map.get(k.toLowerCase());
+    if (e === null) return { allowed: false, departments: [] };
     if (e) {
       entry = e;
       break;
@@ -1212,7 +1238,7 @@ function applySkillBindings(
 interface SkillDependencyAnalysis {
   files: string[];
   brokenLinks: string[];
-  map: Map<string, string[]> | null;
+  map: SkillDeptMap | null;
   bound: BoundSkill[];
   resolution: SkillResolution;
 }
