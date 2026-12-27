@@ -56,6 +56,8 @@ export const styles = String.raw`.ats-frame{container-type:inline-size;width:100
 .ats-hero.ats-4 h1{font-size:8.2cqw}
 .ats-frame .ats-hero.ats-4 s{font-size:.86em;margin-block:3cqw}
 .ats-frame .ats-bubble{white-space:pre-wrap;margin-top:2cqw}
+/* The illustrated inquiry is a preview. The SMS draft and copy control stay complete. */
+.ats-frame .ats-bubble>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-height:1.35;max-height:5.4em;overflow:hidden}
 .ats-hero.ats-7 .ats-book{min-height:44cqw}
 .ats-hero.ats-7 .ats-product{max-height:44cqw}
 @media(max-height:740px){.ats-frame .ats-hero.ats-4 h1{font-size:7.5cqw}.ats-hero .ats-action .ats-help{margin-top:2cqw}}

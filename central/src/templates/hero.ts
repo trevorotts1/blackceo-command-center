@@ -93,7 +93,7 @@ function section(design: string, name: string, a: Answers, image: string, mode: 
       text = 'Ask us how it works.';
       break;
     case '5':
-      pre = `<div class="ats-bubble">${draft}</div>`;
+      pre = `<div class="ats-bubble"><span>${draft}</span></div>`;
       break;
     case '6':
       if (photo) pre = `<img class="ats-scene" data-photo src="${photo}" alt="">`;
