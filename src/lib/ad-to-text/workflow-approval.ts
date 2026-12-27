@@ -95,16 +95,29 @@ export function validateExternalWorkflow(intent:any,job:any){
        Object.keys(end.attributes||{}).some(k=>!['type','__customInputs__'].includes(k))||
        (attr.headers?.length||attr.parameters?.length||attr.body?.keyValueData?.length)||
        attr.authorization?.data!=null)return false;
-    const url=new URL(attr.url);
-    if(url.protocol!=='https:'||url.origin+'/v1/guard'!==attr.url||url.port||
-       (process.env.AD_TO_TEXT_GUARD_URL && attr.url!==process.env.AD_TO_TEXT_GUARD_URL))return false;
-    const raw=attr.body?.rawData??attr.body;
+    // One server instance serves one signed installation. The operator pins
+    // the exact guard and opaque account-specific expressions independently
+    // from the WRITER draft. No URL or merge-field defaults are safe here.
+    const endpoint=process.env.AD_TO_TEXT_GUARD_URL;
+    const configured=process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;
+    if(!endpoint||attr.url!==endpoint||!configured||
+       Object.hasOwn(attr,'GUARD_URL')||Object.hasOwn(attr,'GUARD_BODY'))return false;
+    const url=new URL(endpoint);
+    if(url.protocol!=='https:'||url.origin+'/v1/guard'!==endpoint||url.port)return false;
+    const reviewed=JSON.parse(configured);
+    const keys=['messageId','contactId','conversationId'];
+    if(!reviewed||Array.isArray(reviewed)||Object.keys(reviewed).length!==keys.length||
+       !keys.every(k=>typeof reviewed[k]==='string' && reviewed[k].trim())||
+       new Set(keys.map(k=>reviewed[k])).size!==keys.length)return false;
+    const wrapped=attr.body && typeof attr.body==='object' && Object.hasOwn(attr.body,'rawData');
+    if(wrapped && (Object.keys(attr.body).some(k=>!['rawData','contentType','keyValueData'].includes(k))||
+        (attr.body.contentType!==undefined&&attr.body.contentType!=='application/json')||
+        (attr.body.keyValueData!=null && (typeof attr.body.keyValueData!=='object'||Object.keys(attr.body.keyValueData).length))))return false;
+    const raw=wrapped?attr.body.rawData:attr.body;
     const body=typeof raw==='string'?JSON.parse(raw):raw;
     return !!body && body.to===job.number && body.locationId===job.locationId &&
       body.campaignId===job.campaignId && body.revision===job.revision && body.pilot===job.pilotOnly &&
-      Object.keys(body).length===8 && ['messageId','contactId','conversationId'].every(
-        k=>typeof body[k]==='string' && body[k].trim()) &&
-      new Set([body.messageId,body.contactId,body.conversationId]).size===3;
+      Object.keys(body).length===8 && keys.every(k=>body[k]===reviewed[k]);
   }catch{return false;}
 }
 

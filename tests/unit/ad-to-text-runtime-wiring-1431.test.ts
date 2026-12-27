@@ -386,10 +386,36 @@ test('managed CRM Sender Pro can publish a guard-only campaign without a bot or 
   const end={id:'end',order:1,parentKey:'guard',type:'end',attributes:{}};
   const intent={conversationResponder:job.conversationResponder,responderDigest:job.responderDigest,
     draft:{templates:[guard,end]}};
-  assert.equal(validateExternalWorkflow(intent,job),true);
-  for(const change of [{conversationResponder:'openclaw'},{responderDigest:digest('wrong')},{translationReceipt:'fake'},
-    {draft:{templates:[guard,{...end,type:'update_conversation_ai_status'}]}},
-    {draft:{templates:[guard,end,end]}},{draft:{templates:[{...guard,next:'other'},end]}}])
-    assert.equal(validateExternalWorkflow({...intent,...change},job),false);
-  db.close();
+  const savedUrl=process.env.AD_TO_TEXT_GUARD_URL, savedFields=process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;
+  try {
+    const fields={messageId:body.messageId,contactId:body.contactId,conversationId:body.conversationId};
+    process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=JSON.stringify(fields);
+    delete process.env.AD_TO_TEXT_GUARD_URL;
+    assert.equal(validateExternalWorkflow(intent,job),false);
+    process.env.AD_TO_TEXT_GUARD_URL=guard.attributes.url;
+    delete process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;
+    assert.equal(validateExternalWorkflow(intent,job),false);
+    for(const invalid of ['not-json','{}',JSON.stringify({...fields,contactId:fields.messageId})]){
+      process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=invalid;
+      assert.equal(validateExternalWorkflow(intent,job),false);
+    }
+    process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=JSON.stringify(fields);
+    assert.equal(validateExternalWorkflow(intent,job),true);
+    const check=(changes:object)=>validateExternalWorkflow({...intent,
+      draft:{templates:[{...guard,attributes:{...guard.attributes,...changes}},end]}},job);
+    assert.equal(check({url:'https://other.example/v1/guard'}),false);
+    for(const key of Object.keys(fields))assert.equal(check({body:{...body,[key]:'other'}}),false);
+    assert.equal(check({body:{...body,messageId:body.contactId,contactId:body.messageId}}),false);
+    assert.equal(check({GUARD_BODY:{}}),false);
+    assert.equal(check({body:{rawData:JSON.stringify(body),keyValueData:[],contentType:'application/json'}}),true);
+    assert.equal(check({body:{rawData:body,messageId:'other'}}),false);
+    for(const change of [{conversationResponder:'openclaw'},{responderDigest:digest('wrong')},{translationReceipt:'fake'},
+      {draft:{templates:[guard,{...end,type:'update_conversation_ai_status'}]}},
+      {draft:{templates:[guard,end,end]}},{draft:{templates:[{...guard,next:'other'},end]}}])
+      assert.equal(validateExternalWorkflow({...intent,...change},job),false);
+  } finally {
+    if(savedUrl===undefined)delete process.env.AD_TO_TEXT_GUARD_URL;else process.env.AD_TO_TEXT_GUARD_URL=savedUrl;
+    if(savedFields===undefined)delete process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS;else process.env.AD_TO_TEXT_GUARD_MESSAGE_FIELDS=savedFields;
+    db.close();
+  }
 });
