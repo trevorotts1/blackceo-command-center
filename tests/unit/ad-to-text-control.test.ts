@@ -70,6 +70,75 @@ describe('Ad to Text control plane',()=>{
    {owner:'human'});
   db.close();
  });
+ it('binds close assistance, payment and cumulative refunds to an approved order and original conversation',()=>{
+  const db=setup(new Database(':memory:'));
+  try{
+   const answers={destination:'https://offer.example/',price:'$100',terms:'One payment',
+    paymentSource:'Convert and Flow Go High Level orders',successEvent:'Order paid'};
+   const c=create(db,p,{offer:'Consultation',audience:'Local owners',goal:'close',facts:'One session',...answers,
+    owner:'Sales',backupOwner:'Support',draft:'Can I learn more?',voice:'Warm',reply:'How can I help?',
+    objection:'Listen',style:'2',founder:'Sample',timeZone:'UTC'});
+   submit(db,c,p,{revision:c.revision,approvals,capCents:0});
+   const job=publish(db);
+   const code=c.prefix+'-A-6QX9T4K2MP';
+   register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+   const scope={locationId:c.location,campaignId:c.id,revision:job.revision,contactId:'a',
+    conversationId:'thread',provider:'ghl',pilot:false};
+   const at=Date.now();
+   assert.equal(incoming(db,p,{...scope,atMs:at,messageId:'first',body:code,to:p.lines[0],channel:'SMS',
+    direction:'inbound',suppressed:false,optOut:false,owner:'none',replyPermitted:true}).decision,'claimed');
+   const mapping={...scope,schema:'ats.outcome-mapping.v1',settlementTransactionId:'txn'};
+   assert.deepEqual(readOutcomeMapping(db,p,mapping).plan.answers,answers);
+   const ref='b'.repeat(64),eventId='assisted:'+ref;
+   const assisted={...scope,confirmed:true,kind:'assisted',eventId,atMs:at,objectId:'out',
+    evidence:{schema:'ats.outcome-evidence.v1',companyId:p.companyId,...scope,source:'ghl',eventId,
+     kind:'assisted',atMs:at,evidenceRef:'ghl:'+ref}};
+   const {pilot,provider,...evidence}=assisted.evidence;
+   assert.equal(outcome(db,p,{...assisted,evidence}).accepted,true);
+   const settlement={schema:'ats.settlement.v1',paymentSource:answers.paymentSource,successEvent:answers.successEvent,
+    transactionId:'txn',orderId:'order',paidMinor:10000,refundedMinor:0,createdMs:at,updatedMs:at};
+   const paid={...scope,confirmed:true,kind:'paid',amount:10000,currency:'USD',objectId:'txn',eventId:'paid:txn',
+    atMs:at,eventVersion:at,settlement};
+   const post=(b:Record<string,unknown>)=>db.transaction(()=>outcome(db,p,b))();
+   for(const bad of [{settlement:undefined},{provider:'other'},{eventVersion:1},{revision:undefined},
+    {historical:true},{amount:500},{currency:'EUR'},{settlement:{...settlement,successEvent:'Other'}},
+    {settlement:{...settlement,paymentSource:'Different'}},{settlement:{...settlement,paidMinor:9000}},
+    {settlement:{...settlement,transactionId:'other'}},{settlement:{...settlement,refundedMinor:10000}}]){
+    assert.equal(post({...paid,...bad}).accepted,false);
+   }
+   assert.throws(()=>post({...paid,pilot:true}));
+   assert.equal(post(paid).accepted,true);
+   assert.deepEqual(post(paid),{accepted:false,duplicate:true});
+   assert.throws(()=>post({...paid,settlement:{...settlement,orderId:'other'}}));
+   assert.equal(sellingStopped(db,c.location,scope.contactId,c.id,false),true);
+   db.prepare('DELETE FROM ats_owner').run();
+   db.prepare('UPDATE ats_campaign SET live=NULL,answers=?').run(JSON.stringify({goal:'guide'}));
+   const frozen=readOutcomeMapping(db,p,mapping).plan;
+   assert.equal('settled' in frozen&&frozen.settled,true);
+   assert.deepEqual(frozen.answers,answers);
+   assert.equal(frozen.entryAtMs,at);
+   for(const bad of [{contactId:'b'},{conversationId:'other'},{settlementTransactionId:'other'},{revision:job.revision+1}]){
+    assert.throws(()=>readOutcomeMapping(db,p,{...mapping,...bad}));
+   }
+   const refund=(amount:number,updatedMs:number)=>({...paid,kind:'refunded',amount,objectId:'refund:txn',relatedObjectId:'txn',
+    eventId:'refunded:txn:'+updatedMs,eventVersion:updatedMs,atMs:updatedMs,settlement:{...settlement,updatedMs,refundedMinor:amount}});
+   const partial=refund(3000,at);
+   for(const bad of [{currency:'EUR'},{amount:3500},{settlement:{...partial.settlement,orderId:'other'}},
+    {settlement:{...partial.settlement,paidMinor:12000}},{objectId:'another'},{contactId:'b'}])
+    assert.equal(post({...partial,...bad}).accepted,false);
+   assert.equal(post(partial).accepted,true);
+   assert.deepEqual(post(partial),{accepted:false,duplicate:true});
+   assert.throws(()=>post({...partial,settlement:{...partial.settlement,orderId:'other'}}));
+   assert.equal(sellingStopped(db,c.location,scope.contactId,c.id,false),true);
+   assert.throws(()=>post(refund(6000,at)));
+   const next=at+1;
+   assert.equal(post(refund(2000,next)).accepted,false);
+   assert.equal(post(refund(10000,next)).accepted,true);
+   assert.equal(sellingStopped(db,c.location,scope.contactId,c.id,false),false);
+   assert.equal(db.prepare('SELECT COUNT(*) n FROM ats_owner').pluck().get(),0);
+   assert.deepEqual(results(db,c,new URLSearchParams()).money,[{currency:'USD',grossMinor:10000,refundsMinor:10000,netMinor:0}]);
+  }finally{db.close()}
+ });
  it('allows registered record-only payment attribution without trusting unverified messages',()=>{
   const {db,c}=fixture();
   const at=Date.now()-1000;

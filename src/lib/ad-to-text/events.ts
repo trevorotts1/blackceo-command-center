@@ -3,7 +3,7 @@ import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation
 import { evaluateInbound, parseCode } from './sms.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
-import { type DB, type Profile, type Run, type Campaign, campaign, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
+import { type DB, type Profile, type Run, type Campaign, campaign, digest, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
 
 import {jobAuthorized,gateKey,bindingDigest} from './jobs';
 
@@ -320,6 +320,54 @@ function outcomeEvidenceIssue(b:Input, x:OutcomeEvidenceBindings): string | null
 
 // The EVENT worker reads only the mapping for this scoped, claimed conversation.
 // Recheck the same frozen deployment on receipt to catch a revocation during reads.
+const closeFields=['destination','paymentSource','successEvent','price','terms'];
+function mappedAnswers(job:Record<string,any>){
+ const fields=job.goal==='close'?closeFields:job.goal==='qualify'
+   ?['crmField','qualifyPositiveValues','qualifyDisqualifyingValues']:['destination','nextStep'];
+ const answers=Object.fromEntries(fields.map(k=>[k,job.answers[k]]));
+ if(!fields.slice(0,job.goal==='close'?fields.length:2).every(k=>typeof answers[k]==='string'&&answers[k].trim()))return;
+ return answers;
+}
+
+// The old owner's claim is never restored. A refund can only use a payment
+// already attributed to this conversation and this published install revision.
+function priorSettlement(db:DB,p:Profile,c:Campaign,b:Input,transaction:string){
+ const row=db.prepare(`SELECT a.amount,a.currency,a.atMs,e.data,r.* FROM ats_outcome a
+   JOIN ats_run r ON r.campaign=a.campaign AND r.revision=a.revision
+   JOIN ats_events e ON e.runId=r.id AND e.eventId=?
+   WHERE a.location=? AND a.provider='ghl' AND a.event=? AND a.kind='paid' AND a.objectId=?
+    AND a.campaign=? AND a.revision=? AND a.contact=? AND a.thread=? AND a.pilot=?`)
+   .get('settlement:'+digest(transaction),c.location,'paid:'+transaction,transaction,c.id,b.revision,
+        field(b.contactId),field(b.conversationId),cohort(b.pilot)) as (Run&{amount:number;currency:string;atMs:number;data:string})|undefined;
+ if(!row||!jobAuthorized(p,c,row))return;
+ const job=JSON.parse(row.job),receipt=JSON.parse(row.data);
+ if(job.command!=='install'||job.revision!==b.revision||job.goal!=='close')return;
+ const answers=mappedAnswers(job);
+ if(!answers||!Number.isSafeInteger(receipt.entryAtMs)||receipt.entryAtMs>row.atMs)return;
+ return {row,order:receipt.order,plan:{companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,
+  campaignId:c.id,revision:job.revision,pilot:job.pilotOnly,provider:'ghl',goal:job.goal,number:job.number,
+  entryAtMs:receipt.entryAtMs,answers,settled:true}};
+}
+
+const settlementKeys=['schema','paymentSource','successEvent','transactionId','orderId','paidMinor','refundedMinor','createdMs','updatedMs'];
+function settlementEvidence(b:Input,answers:Record<string,unknown>,now:number){
+ const s=b.settlement as Input;
+ if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).length!==settlementKeys.length||
+   !settlementKeys.every(k=>Object.hasOwn(s,k))||s.schema!=='ats.settlement.v1'||b.provider!=='ghl'||b.currency!=='USD'||
+   b.historical||b.recordOnly||b.reconciled||s.paymentSource!==answers.paymentSource||s.successEvent!==answers.successEvent||
+   !evidenceReferenceValue(s.transactionId)||!evidenceReferenceValue(s.orderId))return;
+ const {paidMinor,refundedMinor,createdMs,updatedMs}=s;
+ if(typeof paidMinor!=='number'||typeof refundedMinor!=='number'||typeof createdMs!=='number'||typeof updatedMs!=='number'||
+   ![paidMinor,refundedMinor,createdMs,updatedMs].every(Number.isSafeInteger)||paidMinor<=0||
+   refundedMinor<0||refundedMinor>paidMinor||createdMs<=0||createdMs>updatedMs||updatedMs>now)return;
+ const id=s.transactionId;
+ if(b.kind==='paid' ? b.objectId!==id||b.relatedObjectId!==undefined||b.eventId!=='paid:'+id||
+   b.amount!==paidMinor||b.atMs!==createdMs||b.eventVersion!==createdMs :
+   b.objectId!=='refund:'+id||b.relatedObjectId!==id||b.eventId!=='refunded:'+id+':'+updatedMs||
+   b.amount!==refundedMinor||b.atMs!==updatedMs||b.eventVersion!==updatedMs)return;
+ return {id,order:digest(s.orderId),paidMinor,refundedMinor,createdMs,updatedMs};
+}
+
 function outcomeMapping(db:DB,p:Profile,c:Campaign,b:Input){
  const r=active(db,p,'c.prefix',c.prefix);
  if(!r||r.id!==c.live||r.campaign!==c.id)return;
@@ -334,14 +382,13 @@ function outcomeMapping(db:DB,p:Profile,c:Campaign,b:Input){
    ON o.location=m.location AND o.contact=m.contact AND o.campaign=m.campaign AND o.thread=m.thread
    AND o.owner=? AND o.acquired<=m.atMs
    WHERE m.location=? AND m.campaign=? AND m.revision=? AND m.contact=? AND m.thread=? AND m.pilot=?
-    AND m.provider='ghl' AND m.decision=?
+    AND m.provider='ghl' AND m.decision=? AND (?=0 OR m.attribution='registered')
    ORDER BY m.atMs DESC,m.message DESC LIMIT 1`)
    .get(owner,c.location,c.id,b.revision,field(b.contactId),field(b.conversationId),cohort(b.pilot),
-    owner==='native_ghl'?'claimed':'handoff') as {atMs:number}|undefined;
+    owner==='native_ghl'?'claimed':'handoff',job.goal==='close'?1:0) as {atMs:number}|undefined;
  if(!row)return;
- const fields=job.goal==='qualify'?['crmField','qualifyPositiveValues','qualifyDisqualifyingValues']:['destination','nextStep'];
- const answers=Object.fromEntries(fields.map(k=>[k,job.answers[k]]));
- if(!fields.slice(0,2).every(k=>typeof answers[k]==='string'&&answers[k].trim()))return;
+ const answers=mappedAnswers(job);
+ if(!answers)return;
  return {companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,
    revision:job.revision,pilot:job.pilotOnly,provider:'ghl',goal:job.goal,number:job.number,entryAtMs:row.atMs,answers};
 }
@@ -351,7 +398,13 @@ export function readOutcomeMapping(db:DB,p:Profile,b:Input){
  requireThat(b.schema==='ats.outcome-mapping.v1'&&b.locationId===p.locationId&&b.provider==='ghl'&&
    b.pilot===(p.pilotOnly===true)&&typeof b.revision==='number'&&Number.isSafeInteger(b.revision)&&b.revision>0,
    'Invalid observation scope.',403);
- const plan=outcomeMapping(db,p,campaign(db,p,field(b.campaignId)),b);
+ const c=campaign(db,p,field(b.campaignId));
+ if(b.settlementTransactionId!==undefined){
+  const prior=priorSettlement(db,p,c,b,field(b.settlementTransactionId));
+  if(prior)return {plan:prior.plan};
+ }
+ const plan=outcomeMapping(db,p,c,b);
+ if(b.settlementTransactionId!==undefined)requireThat(plan?.goal==='close','No active close mapping.',409);
  requireThat(plan,'No active mapped observation for this conversation.',409);
  return {plan};
 }
@@ -383,6 +436,13 @@ export function outcome(db:DB,p:Profile,b:Input){
   requireThat(b.revision===undefined||duplicate.revision===b.revision,'Conflicting provider revision.',409);
   const expected={campaign:c.id,thread,contact,kind,objectId:object,objectType,relatedObjectId,atMs:at,pilot,amount,currency,eventVersion};
   requireThat(Object.entries(expected).every(([k,v])=>duplicate[k]===v),'Conflicting provider event.',409);
+  // Earlier accepted envelopes without a settlement remain idempotent.
+  if(amount&&b.settlement!==undefined){
+   const payment=priorSettlement(db,p,c,b,kind==='paid'?object:field(relatedObjectId));
+   const s=payment&&settlementEvidence(b,payment.plan.answers,now);
+   requireThat(payment&&s&&s.order===payment.order&&s.paidMinor===payment.row.amount&&
+     s.createdMs===payment.row.atMs,'Conflicting settlement evidence.',409);
+  }
   return {accepted:false,duplicate:true};
  }
  const pending=db.prepare('SELECT * FROM ats_outcome_review WHERE location=? AND provider=? AND event=?').get(location,provider,event) as Input|undefined;
@@ -443,6 +503,34 @@ export function outcome(db:DB,p:Profile,b:Input){
  const variant=owned?.variant ?? latest?.variant ?? 'U';
  const revision=owned?.revision ?? latest?.revision ?? entry?.revision ?? null;
  if(b.revision!==undefined&&b.revision!==revision)return review('conflicting-revision');
+ let receipt:{runId:string;eventId:string;data:string}|undefined;
+ if(amount){
+  const frozen=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(c.id,revision) as Run|undefined;
+  const job=frozen&&JSON.parse(frozen.job);
+  if(job?.goal==='close'||(!frozen&&JSON.parse(c.answers).goal==='close')){
+   if(!frozen||job.command!=='install'||!jobAuthorized(p,c,frozen)||b.revision!==revision||
+      !db.prepare('SELECT 1 FROM ats_events WHERE runId=? AND eventId=?').get(frozen.id,gateKey(frozen,'deployment-open')))
+    return review('conflicting-evidence');
+   const answers=mappedAnswers(job);
+   const s=answers&&settlementEvidence(b,answers,now);
+   if(!s)return review('conflicting-evidence');
+   if(kind==='paid'){
+    const plan=outcomeMapping(db,p,c,b);
+    if(prior||!plan||plan.goal!=='close'||plan.entryAtMs>at||s.refundedMinor===s.paidMinor||
+       !closeFields.every(k=>plan.answers[k]===answers[k]))return review('conflicting-evidence');
+    receipt={runId:frozen.id,eventId:'settlement:'+digest(s.id),
+     data:JSON.stringify({order:s.order,entryAtMs:plan.entryAtMs})};
+   }else{
+    const payment=priorSettlement(db,p,c,b,s.id);
+    if(!payment||payment.order!==s.order||payment.row.amount!==s.paidMinor||
+       payment.row.atMs!==s.createdMs||payment.row.currency!==currency)return review('conflicting-evidence');
+    const previous=db.prepare(`SELECT amount,atMs FROM ats_outcome WHERE location=? AND provider='ghl'
+     AND pilot=? AND kind='refunded' AND relatedObjectId=? ORDER BY atMs DESC LIMIT 1`)
+     .get(location,pilot,s.id) as {amount:number;atMs:number}|undefined;
+    if(previous&&(at<=previous.atMs||amount<=previous.amount))return review('conflicting-evidence');
+   }
+  }else if(b.settlement!==undefined)return review('conflicting-evidence');
+ }
  if(kind==='qualified'||kind==='assisted'){
   const issue=outcomeEvidenceIssue(b,{company:p.companyId,location,campaignCompany:c.company,
    campaignLocation:c.location,campaign:c.id,campaignInput:campaignId,revision,conversation:thread,
@@ -463,6 +551,7 @@ export function outcome(db:DB,p:Profile,b:Input){
    .run(location,provider,event,objectType,object,relatedObjectId,c.id,revision,contact,thread,
      kind,variant,at,now,amount,currency,pilot,eventVersion).changes;
  if(inserted) {
+  if(receipt)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(receipt.runId,receipt.eventId,receipt.data,now);
   db.prepare('UPDATE ats_outcome_review SET resolvedAtMs=? WHERE location=? AND provider=? AND event=? AND campaign=? AND pilot=? AND resolvedAtMs IS NULL')
     .run(now,location,provider,event,c.id,pilot);
  }
