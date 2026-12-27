@@ -74,3 +74,89 @@ test('unverified and external responder exports stay read-only without native bo
  const native=files(await exportCampaign(db,{...profile,conversationResponder:'native_ghl'},campaign));
  assert.match(native.get('automation/workflow.md')!,/Conversation AI/);
 });
+
+test('native exports distinguish declining a name from declining the offer and escalate without inventing a price', async () => {
+  setup(db);
+  const native = { ...profile, conversationResponder: 'native_ghl' as const };
+  for (const goal of ['guide', 'close']) {
+    const answers = { goal, offer: 'Workshop', terms: 'One payment', destination: 'https://example.invalid/workshop' };
+    const packet = async (price?: string) => files(await exportCampaign(db, native, {
+      ...campaign, answers: JSON.stringify({ ...answers, price }),
+    }));
+    const missing = await packet();
+    const priced = await packet('$49');
+    for (const name of ['agent/conversation.md', 'automation/workflow.md', 'Other-AI-Playbook.md']) {
+      const instructions = missing.get(name)!;
+      assert.match(instructions, /only facts the owner approved/);
+      assert.match(instructions, /Never disclose internal tags or Priority Codes\. Do not volunteer technology details or repeat internal vendor names\./);
+      assert.match(instructions, /Use a known or preferred name without asking. Otherwise ask once after giving value/);
+      assert.match(instructions, /decline to share a name, continue without asking again/);
+      assert.match(instructions, /If the lead declines or opts out, stop the campaign follow-up/);
+      assert.match(instructions, /Only a refusal of the offer counts as a decline/);
+      assert.match(instructions, /price or service is unknown or unavailable/);
+      assert.match(instructions, /six turns stay unresolved, pause and hand over/);
+      assert.match(instructions, /Pricing is unavailable. Do not quote a price/);
+      assert.doesNotMatch(instructions, /price Pending owner decision/);
+      assert.match(priced.get(name)!, /approved price \$49/);
+    }
+  }
+});
+
+test('booking exports mark a sent link pending and require checking before confirmation', async () => {
+  setup(db);
+  const native = { ...profile, conversationResponder: 'native_ghl' as const };
+  const entries = files(await exportCampaign(db, native, {
+    ...campaign,
+    answers: JSON.stringify({
+      offer: 'An introductory workshop', line: '+12025550123', draft: 'How can I join?',
+      goal: 'book', calendarId: 'cal-fixture', bookingLink: 'https://example.invalid/book', timeZone: 'UTC',
+    }),
+  }));
+  for (const name of ['agent/conversation.md', 'automation/workflow.md', 'Other-AI-Playbook.md']) {
+    const instructions = entries.get(name)!;
+    assert.match(instructions, /A sent booking link is pending, not a booked appointment/);
+    assert.match(instructions, /Offer two actual available times with timezone/);
+    assert.match(instructions, /recheck availability before booking/);
+    assert.match(instructions, /reconcile an uncertain reservation before retrying/);
+    assert.match(instructions, /avoid duplicate confirmations when the calendar already sends them/);
+    assert.match(instructions, /count only a matching provider-confirmed appointment once/);
+  }
+});
+
+test('page image export requires a photo-purpose asset and never packages a mockup or art upload', async () => {
+  setup(db);
+  const add = (id: string, purpose: string, mime: string, data: string) => {
+    db.prepare('INSERT OR IGNORE INTO ats_asset VALUES (?,?,?,?)').run(id, campaign.id, mime, Buffer.from(data));
+    db.prepare('INSERT OR IGNORE INTO ats_asset_purpose VALUES (?,?)').run(id, purpose);
+  };
+  const bound = (style: string, assetId: string): Campaign => ({
+    ...campaign, answers: JSON.stringify({ ...JSON.parse(campaign.answers), style, assetId }),
+  });
+  add('export-photo', 'photo', 'image/webp', 'approved-photo-bytes');
+  add('export-mockup', 'mockup', 'image/webp', 'private-mockup-bytes');
+  add('export-art', 'art', 'image/webp', 'ad-art-bytes');
+  add('export-bad-mime', 'photo', 'image/gif', 'unsupported-mime-bytes');
+  add('export-untagged', 'photo', 'image/webp', 'unclassified');
+  db.prepare('DELETE FROM ats_asset_purpose WHERE asset=?').run('export-untagged');
+  add('export-foreign', 'photo', 'image/webp', 'other campaign');
+  db.prepare('UPDATE ats_asset SET campaign=? WHERE id=?').run('other-campaign', 'export-foreign');
+  const exported = files(await exportCampaign(db, profile, bound('3', 'export-photo')));
+  assert.equal(exported.get('page/campaign-image.webp'), 'approved-photo-bytes');
+  for (const assetId of ['export-mockup', 'export-art', 'export-bad-mime', 'export-untagged', 'export-foreign', 'missing-photo']) {
+    await assert.rejects(() => exportCampaign(db, profile, bound('3', assetId)), {status:409, message:'Approved page image unavailable.'});
+  }
+  // Optional photo and custom layouts keep exporting without binding a private mockup as page media.
+  assert.equal(files(await exportCampaign(db, profile, bound('7', ''))).has('page/campaign-image.webp'), false);
+  assert.equal(files(await exportCampaign(db, profile, bound('custom', 'export-mockup'))).has('page/campaign-image.webp'), false);
+});
+
+test('draft playbook identifies the intended CRM folder without inventing saved resources or write authority', async () => {
+  setup(db);
+  const entries = files(await exportCampaign(db, {...profile,conversationResponder:'native_ghl'}, campaign));
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook, /Sites → Funnels find ZHC Ad to Text in this location/);
+  assert.match(playbook, /separate owner approval/);
+  assert.doesNotMatch(playbook, /find Pending creation/);
+  assert.deepEqual(JSON.parse(entries.get('automation/bindings.json')!).resourceBindings, {});
+  assert.equal(JSON.parse(entries.get('return.json')!).mode, 'instructions-only');
+});

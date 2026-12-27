@@ -139,6 +139,53 @@ export function bindSkill6PageTask(db: Database.Database, p: Profile, run: Run, 
   return { pageTaskId: row.id, reason: 'linked' } as const;
 }
 
+/**
+ * Reconcile a missed Skill 6 page-task binding from durable IDs after a board
+ * sync outage. The worker's page-task call is only possible during its lease;
+ * when that call fails or lands before the Skill 6 card is visible, the saved
+ * native page identities and the Skill 6 request key are still durable. Bind
+ * the one matching task so the projection reuses it instead of keeping a
+ * duplicate standalone page card.
+ */
+export function reconcileSkill6PageTasks(db: Database.Database, p: Profile): void {
+  let candidates: Run[];
+  try {
+    candidates = db.prepare(`SELECT r.* FROM ats_run r JOIN ats_campaign c ON c.id=r.campaign
+      WHERE c.company=? AND c.location=? AND c.workspace=?
+        AND json_extract(r.bindings,'$.pageId') IS NOT NULL
+        AND (json_extract(r.bindings,'$.pageTaskId') IS NULL OR json_extract(r.bindings,'$.pageTaskId')='')
+      ORDER BY r.updated DESC LIMIT 25`)
+      .all(p.companyId,p.locationId,p.workspaceId) as Run[];
+  } catch { return; }
+  for (const row of candidates) {
+    try {
+      db.transaction(() => {
+        const current = db.prepare('SELECT * FROM ats_run WHERE id=? AND campaign=?')
+          .get(row.id,row.campaign) as Run|undefined;
+        if (!current) return;
+        const job = JSON.parse(current.job);
+        const installed = JSON.parse(current.bindings);
+        if (installed.pageTaskId || !resolvedId(installed.pageId) ||
+            !resolvedId(installed.funnelId) || !resolvedId(installed.stepId) ||
+            !PAGE_DIGEST.test(String(installed.pageContentDigest ?? '')) ||
+            (Object.hasOwn(installed,'fragment') && (
+              typeof installed.fragment!=='string' || !installed.fragment ||
+              createHash('sha256').update(installed.fragment,'utf8').digest('hex')!==installed.pageContentDigest))) return;
+        if (job.companyId!==p.companyId || job.workspaceId!==p.workspaceId ||
+            job.locationId!==p.locationId || job.campaignId!==current.campaign ||
+            job.runId!==current.id || job.command!=='install' ||
+            !Number.isSafeInteger(job.revision) || job.revision!==current.revision) return;
+        const rows = existingSkill6PageTask(db,p.companyId,p.workspaceId,current.id);
+        const task = rows[0];
+        const {parentId} = adToTextBoardIds(p.companyId,current.campaign,current.revision);
+        if (rows.length!==1 || (task.parent_task_id && task.parent_task_id!==parentId)) return;
+        db.prepare('UPDATE ats_run SET bindings=?, dirty=1 WHERE id=? AND campaign=? AND bindings=?')
+          .run(JSON.stringify({...installed,pageTaskId:task.id}),current.id,current.campaign,current.bindings);
+      }).immediate();
+    } catch { /* Dirty/retry state stays durable for the next sync. */ }
+  }
+}
+
 function cardTitle(value: string): string {
   return value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 180) || 'Ad to Text System';
 }

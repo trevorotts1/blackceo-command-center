@@ -3,7 +3,7 @@ import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation
 import { evaluateInbound, parseCode } from './sms.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
-import { type DB, type Profile, type Run, type Campaign, campaign, permitsNativeResponder, requireThat } from './store';
+import { type DB, type Profile, type Run, type Campaign, campaign, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
 
 import {jobAuthorized,gateKey,bindingDigest} from './jobs';
 
@@ -11,6 +11,14 @@ type Input = Record<string,unknown>;
 export function field(v:unknown){
  requireThat(typeof v==='string' && v.length>0 && v===v.trim() && v.length<256 && !/[\x00-\x1f]/.test(v),'Missing reference.');
  return v;
+}
+// Match only the reviewed code-like grammar (sms.mjs candidate). A broad
+// four-character-plus-hyphen match misreads ordinary replies such as
+// "same-day" or "free-form" as campaign references and drops continuations.
+const CODE_REFERENCE=/(?<![\p{L}\p{N}_-])[a-z0-9]{4}-(?:[a-z0-9]-[a-z0-9_-]*|[abcdu]?(?![\p{L}\p{N}_]))/giu;
+export function codeReferencePrefixes(body:unknown){
+ if(typeof body!=='string')return [];
+ return Array.from(body.matchAll(CODE_REFERENCE),match=>match[0].slice(0,4).toUpperCase());
 }
 const DAY = 86_400_000;
 const ATTRIBUTION_WINDOW = 30 * DAY;
@@ -100,6 +108,14 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  if(!historical && signedUntil>now && (!sameOperator(p,b)||b.replyPermitted!==true||b.suppressed||b.optOut)){
   revokeHandoff(db,p,contact);
  }
+ // Persist an observed human takeover on this exact owned thread so a later
+ // observed release can clear it and re-entry can follow. Never insert a new hold.
+ if(!historical && b.observationOnly!==true && b.owner==='human'){
+  db.prepare(`UPDATE ats_owner SET
+   owner=CASE WHEN owner IN ('suppressed','human-suppressed') THEN 'human-suppressed' ELSE 'human' END,
+   acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
+   .run(at,location,contact,target.id,thread,at);
+ }
  if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
   if(!historical){
    // A new STOP must persist even before enrollment. A human hold survives opt-in.
@@ -131,7 +147,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    p.conversationResponder==='openclaw' && signedUntil>now && !historical && b.observationOnly!==true &&
    b.replyPermitted===true && b.suppressed===false && b.optOut===false && original.id===target.live &&
    responderMatches(p,plan) && continuedThread(db,p,original,b,at);
- const references=Array.from(b.body.matchAll(/\b([A-Z0-9]{4})-/gi),m=>m[1].toUpperCase());
+ const references=codeReferencePrefixes(b.body);
  const matches=[...new Set(references)].map(prefix=>active(db,p,'c.prefix',prefix)).filter((x):x is Run=>!!x);
  const r = historical && references.length ? original : (matches.length === 1 ? matches[0] : undefined);
  const saveInbound = (run: Run, variant: string, decision: string, code: string | null, attribution: string) =>
@@ -239,6 +255,107 @@ function eventObject(kind: string, value: unknown): string {
  return kind;
 }
 
+const OUTCOME_EVIDENCE_SCHEMA = 'ats.outcome-evidence.v1';
+const OUTCOME_EVIDENCE_KEYS = ['schema','companyId','locationId','campaignId','revision',
+ 'conversationId','contactId','eventId','source','kind','atMs','evidenceRef'] as const;
+const OUTCOME_EVIDENCE_KEY_SET = new Set<string>(OUTCOME_EVIDENCE_KEYS);
+const EVIDENCE_SOURCE = /^[a-z][a-z0-9_-]{0,31}$/;
+const EVIDENCE_DIGEST = /^[0-9a-f]{64}$/;
+function evidenceReferenceValue(value: unknown): value is string {
+ return typeof value==='string' && value.length>0 && value===value.trim() &&
+  value.length<256 && !/[\x00-\x1f]/.test(value);
+}
+type OutcomeEvidenceBindings = {
+ company:string; location:string; campaignCompany:string; campaignLocation:string;
+ campaign:string; campaignInput:string; revision:number|null;
+ conversation:string; contact:string; event:string; provider:string; kind:string; atMs:number; now:number;
+};
+// Scoped evidence is required in addition to the legacy confirmed flag for new
+// live qualified/assisted outcomes. Validation is fail-closed and never throws:
+// malformed, missing, mismatched or stale evidence quarantines through review.
+function outcomeEvidenceIssue(b:Input, x:OutcomeEvidenceBindings): string | null {
+ try {
+  const raw = b.evidence;
+  if (raw === undefined) return 'missing-evidence';
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return 'invalid-evidence';
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) return 'invalid-evidence';
+  const keys = Reflect.ownKeys(raw);
+  if (keys.length !== OUTCOME_EVIDENCE_KEYS.length ||
+      keys.some(key => typeof key !== 'string' || !OUTCOME_EVIDENCE_KEY_SET.has(key)))
+   return 'invalid-evidence';
+  const evidence = raw as Record<string, unknown>;
+  const eSchema = evidence.schema, eCompany = evidence.companyId, eLocation = evidence.locationId;
+  const eCampaign = evidence.campaignId, eRevision = evidence.revision, eConversation = evidence.conversationId;
+  const eContact = evidence.contactId, eEvent = evidence.eventId, eSource = evidence.source;
+  const eKind = evidence.kind, eAt = evidence.atMs, eRef = evidence.evidenceRef;
+  if (eSchema !== OUTCOME_EVIDENCE_SCHEMA) return 'invalid-evidence';
+  if (![eCompany,eLocation,eCampaign,eConversation,eContact,eEvent].every(evidenceReferenceValue))
+   return 'invalid-evidence';
+  if (typeof eRevision !== 'number' || !Number.isSafeInteger(eRevision) || eRevision <= 0) return 'invalid-evidence';
+  if (typeof eSource !== 'string' || !EVIDENCE_SOURCE.test(eSource)) return 'invalid-evidence';
+  if (eKind !== 'qualified' && eKind !== 'assisted') return 'invalid-evidence';
+  if (typeof eAt !== 'number' || !Number.isSafeInteger(eAt) || eAt <= 0) return 'invalid-evidence';
+  if (typeof eRef !== 'string') return 'invalid-evidence';
+  const separator = eRef.indexOf(':');
+  if (separator <= 0) return 'invalid-evidence';
+  const refSource = eRef.slice(0, separator), digest = eRef.slice(separator + 1);
+  if (!EVIDENCE_SOURCE.test(refSource) || !EVIDENCE_DIGEST.test(digest) || refSource !== eSource)
+   return 'invalid-evidence';
+  const suppliedRevision = b.revision;
+  if (eCompany !== x.company || eCompany !== x.campaignCompany ||
+      eLocation !== x.location || eLocation !== x.campaignLocation || eCampaign !== x.campaign ||
+      eCampaign !== x.campaignInput || eConversation !== x.conversation || eContact !== x.contact ||
+      eEvent !== x.event || eSource !== x.provider || eKind !== x.kind || eAt !== x.atMs ||
+      x.revision === null || eRevision !== x.revision ||
+      (suppliedRevision !== undefined &&
+       (typeof suppliedRevision !== 'number' || eRevision !== suppliedRevision)))
+   return 'conflicting-evidence';
+  if (x.atMs < x.now - 120_000 || x.atMs > x.now + 5_000) return 'stale-evidence';
+  return null;
+ } catch {
+  return 'invalid-evidence';
+ }
+}
+
+// The EVENT worker reads only the mapping for this scoped, claimed conversation.
+// Recheck the same frozen deployment on receipt to catch a revocation during reads.
+function outcomeMapping(db:DB,p:Profile,c:Campaign,b:Input){
+ const r=active(db,p,'c.prefix',c.prefix);
+ if(!r||r.id!==c.live||r.campaign!==c.id)return;
+ const job=JSON.parse(r.job);
+ if(job.revision!==b.revision||!['guide','close','qualify'].includes(job.goal))return;
+ // A historical message alone cannot authorize a new observation after release or takeover.
+ // This lookup runs both when the producer reads its mapping and when it posts the result.
+ if(!responderMatches(p,job))return;
+ const owner=permitsNativeResponder(p)?'native_ghl':p.conversationResponder==='openclaw'?'openclaw_inbound':null;
+ if(!owner)return;
+ const row=db.prepare(`SELECT m.atMs FROM ats_message m JOIN ats_owner o
+   ON o.location=m.location AND o.contact=m.contact AND o.campaign=m.campaign AND o.thread=m.thread
+   AND o.owner=? AND o.acquired<=m.atMs
+   WHERE m.location=? AND m.campaign=? AND m.revision=? AND m.contact=? AND m.thread=? AND m.pilot=?
+    AND m.provider='ghl' AND m.decision=?
+   ORDER BY m.atMs DESC,m.message DESC LIMIT 1`)
+   .get(owner,c.location,c.id,b.revision,field(b.contactId),field(b.conversationId),cohort(b.pilot),
+    owner==='native_ghl'?'claimed':'handoff') as {atMs:number}|undefined;
+ if(!row)return;
+ const fields=job.goal==='qualify'?['crmField','qualifyPositiveValues','qualifyDisqualifyingValues']:['destination','nextStep'];
+ const answers=Object.fromEntries(fields.map(k=>[k,job.answers[k]]));
+ if(!fields.slice(0,2).every(k=>typeof answers[k]==='string'&&answers[k].trim()))return;
+ return {companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,
+   revision:job.revision,pilot:job.pilotOnly,provider:'ghl',goal:job.goal,number:job.number,entryAtMs:row.atMs,answers};
+}
+
+export function readOutcomeMapping(db:DB,p:Profile,b:Input){
+ requirePilotContact(p,b);
+ requireThat(b.schema==='ats.outcome-mapping.v1'&&b.locationId===p.locationId&&b.provider==='ghl'&&
+   b.pilot===(p.pilotOnly===true)&&typeof b.revision==='number'&&Number.isSafeInteger(b.revision)&&b.revision>0,
+   'Invalid observation scope.',403);
+ const plan=outcomeMapping(db,p,campaign(db,p,field(b.campaignId)),b);
+ requireThat(plan,'No active mapped observation for this conversation.',409);
+ return {plan};
+}
+
 export function outcome(db:DB,p:Profile,b:Input){
  requirePilotContact(p,b);
  const contact=field(b.contactId),location=p.locationId,kind=field(b.kind),event=field(b.eventId),object=field(b.objectId);
@@ -248,8 +365,9 @@ export function outcome(db:DB,p:Profile,b:Input){
  requireThat(['historical','recordOnly','reconciled'].every(k=>b[k]===undefined||typeof b[k]==='boolean'),'Invalid event scope.');
  const lifecycle=[...HANDOFFS,'closed','released','opted-in'].includes(kind);
  requireThat(!lifecycle||provider==='ghl','Unsupported conversation owner.',403);
+ const campaignId=field(b.campaignId);
  const c=db.prepare('SELECT * FROM ats_campaign WHERE company=? AND workspace=? AND location=? AND id=?')
-   .get(p.companyId,p.workspaceId,location,field(b.campaignId)) as Campaign|undefined;
+   .get(p.companyId,p.workspaceId,location,campaignId) as Campaign|undefined;
  requireThat(c,'Unknown campaign.',404);
  const thread=field(b.conversationId);
  const objectType=eventObject(kind,b.objectType);
@@ -272,8 +390,9 @@ export function outcome(db:DB,p:Profile,b:Input){
    'Conflicting review event.',409);
 
  const entry=db.prepare(`SELECT revision,atMs,variant,decision FROM ats_message
-   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND decision IN ('claimed','handoff') AND pilot=?
-   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot) as {revision:number;atMs:number;variant:string;decision:string}|undefined;
+   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND pilot=?
+    AND (decision IN ('claimed','handoff') OR (?=1 AND decision='record-only' AND attribution='registered'))
+   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot,lifecycle?0:1) as {revision:number;atMs:number;variant:string;decision:string}|undefined;
  const prior = db.prepare(`SELECT revision,variant,contact,campaign,thread,currency FROM ats_outcome
    WHERE location=? AND provider=? AND objectType=? AND objectId=? AND pilot=?
    ORDER BY atMs,event LIMIT 1`).get(location,provider,objectType,object,pilot) as {revision:number|null;variant:string;contact:string;campaign:string;thread:string;currency:string}|undefined;
@@ -291,15 +410,28 @@ export function outcome(db:DB,p:Profile,b:Input){
  }
  if ([prior,relatedPayment].some(o=>o && (o.campaign!==c.id || o.contact!==contact || o.thread!==thread ||
     (amount>0&&o.currency!==currency)))) return review('conflicting-object');
- if (lifecycle && entry && !b.historical && !b.recordOnly && !b.reconciled){
+ if (lifecycle && entry && entry.decision!=='record-only' && !b.historical && !b.recordOnly && !b.reconciled){
   const deployment=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(c.id,entry.revision) as Run|undefined;
   if(!deployment||!jobAuthorized(p,c,deployment))return review('account-changed');
   if(kind==='handoff' && entry.decision==='handoff' &&
       (c.live!==deployment.id || p.conversationResponder!=='openclaw' ||
        !responderMatches(p,JSON.parse(deployment.job)) || !ownsEscalation(db,p,deployment,contact,thread,at)))
    return review('unmatched-conversation');
+  if(kind==='handoff-accepted'||kind==='handoff-resolved'){
+   const handoff=db.prepare('SELECT state,contact,thread,changed FROM ats_handoff WHERE campaign=? AND id=?')
+     .get(c.id,object) as {state:string;contact:string;thread:string;changed:number}|undefined;
+   if(!handoff||handoff.contact!==contact||handoff.thread!==thread||handoff.changed>at||
+      (kind==='handoff-accepted'?handoff.state!=='open'&&handoff.state!=='accepted':handoff.state==='resolved'))
+    return review('unmatched-conversation');
+  }
+  if(kind==='handoff'){
+   const handoff=db.prepare('SELECT state,contact,thread FROM ats_handoff WHERE campaign=? AND id=?')
+     .get(c.id,object) as {state:string;contact:string;thread:string}|undefined;
+   if(handoff&&handoff.contact===contact&&handoff.thread===thread&&handoff.state==='resolved')
+    return review('unmatched-conversation');
+  }
  }
- if (lifecycle && (!entry || (b.revision!==undefined&&b.revision!==entry.revision)))return review('unmatched-conversation');
+ if (lifecycle && (!entry || entry.decision==='record-only' || (b.revision!==undefined&&b.revision!==entry.revision)))return review('unmatched-conversation');
  if(kind==='refunded'&&!relatedObjectId)return review('payment-pending');
  if (!entry && !owned) return review('unmatched-conversation');
  if (kind==='refunded' && relatedObjectId && !relatedPayment) return review('payment-pending');
@@ -311,6 +443,20 @@ export function outcome(db:DB,p:Profile,b:Input){
  const variant=owned?.variant ?? latest?.variant ?? 'U';
  const revision=owned?.revision ?? latest?.revision ?? entry?.revision ?? null;
  if(b.revision!==undefined&&b.revision!==revision)return review('conflicting-revision');
+ if(kind==='qualified'||kind==='assisted'){
+  const issue=outcomeEvidenceIssue(b,{company:p.companyId,location,campaignCompany:c.company,
+   campaignLocation:c.location,campaign:c.id,campaignInput:campaignId,revision,conversation:thread,
+   contact,event,provider,kind,atMs:at,now});
+  if(issue)return review(issue);
+  // Old accepted events already returned above. A new backfill must never claim a fresh outcome.
+  if(b.historical||b.recordOnly||b.reconciled)return review('unverified-backfill');
+  const plan=outcomeMapping(db,p,c,b);
+  if(!plan||plan.entryAtMs>at||provider!=='ghl'||objectType!==kind||
+    (kind==='qualified')!==(plan.goal==='qualify'))return review('conflicting-evidence');
+  const ref=(b.evidence as Input).evidenceRef as string;
+  if((kind==='qualified'&&object!==contact)||event!==kind+':'+ref.slice(4))
+   return review('conflicting-evidence');
+ }
  const inserted=db.prepare(`INSERT OR IGNORE INTO ats_outcome
    (location,provider,event,objectType,objectId,relatedObjectId,campaign,revision,contact,thread,kind,variant,
     atMs,observedAtMs,amount,currency,pilot,eventVersion) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -346,6 +492,8 @@ function dayStart(value: string, timeZone: string, after = false): number {
  requireThat(/^\d{4}-\d{2}-\d{2}$/.test(value),'Choose a valid date.');
  const parsed = Date.parse(value + 'T00:00:00Z');
  requireThat(Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0,10)===value,'Choose a valid date.');
+ const minutes=fixedOffsetMinutes(timeZone);
+ if(minutes!==null)return parsed+(after?DAY:0)-minutes*60000;
  const target = after ? new Date(parsed+DAY).toISOString().slice(0,10) : value;
  const local = new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',calendar:'iso8601',numberingSystem:'latn'});
  function inZone(stamp: number) {
@@ -364,6 +512,7 @@ function dayStart(value: string, timeZone: string, after = false): number {
 
 function reportTimeZone(value: unknown): string {
  if (typeof value !== 'string' || !value) return 'UTC';
+ if(fixedOffsetMinutes(value)!==null)return value;
  try { return new Intl.DateTimeFormat('en',{timeZone:value}).resolvedOptions().timeZone; }
  catch { return 'UTC'; }
 }
@@ -412,7 +561,7 @@ export function results(db:DB,c:Campaign,q:URLSearchParams){
  // Keep payment and refund objects separate, and deduplicate within a provider.
  const currentOutcomes=`WITH history AS (
    SELECT *,ROW_NUMBER() OVER (PARTITION BY provider,objectType,objectId
-     ORDER BY eventVersion DESC,atMs DESC,event DESC) AS latest
+     ORDER BY atMs DESC,eventVersion DESC,event DESC) AS latest
    FROM ats_outcome WHERE location=@location AND campaign=@campaign AND pilot=@pilot AND atMs<@to
  ), windowed AS (
    SELECT * FROM history WHERE latest=1 AND atMs>=@from AND (@revision IS NULL OR revision=@revision)

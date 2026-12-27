@@ -61,7 +61,11 @@ export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
  if(action==='exchange'){
   const token=field(b.ticket),hash=digest(token);
   const t=db.prepare("SELECT * FROM ats_launch WHERE company=? AND hash=? AND owner=? AND expires>?").get(p.companyId,hash,owner,now) as Ticket|undefined;
-  requireThat(t && token===sign(t) && (!t.device||(t.device===device()&&t.device===pair?.device)),'Open this on your linked device or use the dashboard.',410);
+  requireThat(t && token===sign(t),'That launch link is unavailable or has expired.',410);
+  if(t.device && (t.device!==device() || t.device!==pair?.device)){
+   requireThat(t.used===null,'This link was already used.',410);
+   requireThat(false,'Open this on your linked device or use the dashboard.',410);
+  }
   const c=campaign(db,p,t.campaign);
   const redeemer=digest(device()+field(b.exchangeId));
   // One conditional UPDATE is the redemption. A concurrent second redeemer matches

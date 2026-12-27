@@ -23,6 +23,9 @@ function GuidePlayer({ base, clip, title, transcript, compact }: GuideProps) {
   const updateCaptions = useRef<() => void>(() => {});
   const fallbackCaptions = useRef<(forceOn?: boolean) => void>(() => {});
   const [failed, setFailed] = useState(false);
+  const [accessHint, setAccessHint] = useState('');
+  const position = useRef(0);
+  const resume = useRef(0);
   const [started, setStarted] = useState(false);
   const [ended, setEnded] = useState(false);
   const [noCaptions, setNoCaptions] = useState(false);
@@ -31,7 +34,39 @@ function GuidePlayer({ base, clip, title, transcript, compact }: GuideProps) {
   const [caption, setCaption] = useState('');
   const media = base === API + '/guides' ? base + '/' + encodeURIComponent(clip) : '';
 
+  // A media error hides the HTTP status. Diagnose once, without replaying or
+  // navigating away from the draft. Retry, disabling guides or changing clips cancels it.
+  useEffect(() => {
+    if (!failed || !media) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 4000);
+    void fetch(media + '.mp4', {
+      headers: { Range: 'bytes=0-0' }, mode: 'same-origin', credentials: 'same-origin',
+      cache: 'no-store', redirect: 'error', signal: controller.signal,
+    }).then(response => {
+      void response.body?.cancel().catch(() => {});
+      if (controller.signal.aborted) return;
+      if (response.status === 401) setAccessHint('Sign in again through Command Center in another tab. Keep this draft open.');
+      if (response.status === 403) setAccessHint('Video access was denied. Check your access in Command Center.');
+    }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    return () => { window.clearTimeout(timeout); controller.abort(); };
+  }, [failed, media]);
+
+  function interrupted(player: HTMLVideoElement) {
+    if (player !== video.current) return;
+    resume.current = player.currentTime || position.current;
+    setFailed(true);
+  }
+
+  function restorePosition(player: HTMLVideoElement) {
+    if (player !== video.current || !resume.current || !Number.isFinite(player.duration)) return;
+    const time = Math.min(resume.current, Math.max(0, player.duration - 0.25));
+    try { player.currentTime = time; } catch { /* Keep ordinary playback available. */ }
+    resume.current = 0;
+  }
+
   function resetAttempt() {
+    setAccessHint('');
     setFailed(false);
     setStarted(false);
     setEnded(false);
@@ -114,9 +149,9 @@ function GuidePlayer({ base, clip, title, transcript, compact }: GuideProps) {
   function play() {
     const player = video.current;
     if (!player) return;
-    if (player.ended) player.currentTime = 0;
+    if (player.ended) { position.current = 0; player.currentTime = 0; }
     player.focus();
-    void player.play().catch(error => { if (player === video.current && error.name !== 'AbortError') setFailed(true); });
+    void player.play().catch(error => { if (error.name !== 'AbortError') interrupted(player); });
   }
   function toggleCaptions() {
     const track = video.current?.textTracks[0];
@@ -133,7 +168,13 @@ function GuidePlayer({ base, clip, title, transcript, compact }: GuideProps) {
     {media && !failed ? <>
       <div className={s.guideCanvas}>
         <video ref={video} aria-label={title} src={media + '.mp4'} poster={media + '.jpg'} controls playsInline preload="none" tabIndex={0}
-          onError={() => setFailed(true)} onPlay={() => { setStarted(true); setEnded(false); }} onEnded={() => setEnded(true)}>
+          onError={event => { if (event.target === event.currentTarget) interrupted(event.currentTarget); }}
+          onTimeUpdate={({ currentTarget: player }) => {
+            if (!player.error && !resume.current && player.currentTime > 0) position.current = player.currentTime;
+          }}
+          onLoadedMetadata={event => restorePosition(event.currentTarget)}
+          onPlay={() => { setStarted(true); setEnded(false); }}
+          onEnded={() => { position.current = 0; setEnded(true); }}>
           <track kind="captions" label="English" srcLang="en" src={media + '.vtt'} default />
         </video>
         {(!started || ended) && <button type="button" className={s.play} aria-label={(ended ? 'Replay guide for ' : 'Play guide for ') + title} onClick={play}>{ended ? '↻' : '▶'}</button>}
@@ -144,6 +185,7 @@ function GuidePlayer({ base, clip, title, transcript, compact }: GuideProps) {
       </>}
     </> : <>
       <p className={s.muted} role="status">Video unavailable. You can continue with the written guide.</p>
+      {accessHint && <p role="status">{accessHint}</p>}
       {failed && <div className={s.actions}><button type="button" onClick={resetAttempt}>Retry video</button></div>}
     </>}
     {noCaptions && !failed && <p role="status" className={s.muted}>Captions are unavailable. Read the transcript below.</p>}

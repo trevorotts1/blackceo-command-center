@@ -361,6 +361,8 @@ test('paired device binding is preserved for minted tickets while stock launch f
 
     throwsStatus(() => launch(db, p, 'exchange', {ticket, device: 'wrong-device', exchangeId: 'exchange-wrong'}, COMMAND), 410);
     const exchange = launch(db, p, 'exchange', {ticket, device: pairedDevice, exchangeId: 'exchange-paired'}, COMMAND);
+    assert.throws(() => launch(db, p, 'exchange', {ticket, device: 'wrong-device', exchangeId: 'after-redemption'}, COMMAND),
+      /already used/);
     assert.equal(exchange.campaignId, cid);
     assert.equal(typeof exchange.receipt, 'string');
 
@@ -424,4 +426,39 @@ test('failed authorization removes only the new outstanding ticket, preserving t
     assert.equal(count(db, 'ats_launch'), 1);
     assert.equal(launchTicket(db, p, existing).used, false);
   });
+});
+
+test('renderPage projects quoteRights so published quotes carry owner permission', async () => {
+  const job = (extra: Record<string, string> = {}) => ({
+    command: 'install', adoptionOnly: false, runId: campaignId(90),
+    visitScope: 'a'.repeat(48), prefix: 'ABCD', number: p.lines[0],
+    publicBase: p.publicBase, revision: 1, companyName: p.companyName,
+    answers: {
+      style: '8', founder: 'Jordan Smith', offer: 'Review', draft: 'Can we talk?', facts: 'One',
+      quote: 'Clear quote', attribution: 'Approved client', domain: p.domain, path: '/review', ...extra,
+    },
+  });
+  const previousFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url: any, init: any) => {
+      const raw = typeof init?.body === 'string' ? init.body : String(init?.body ?? '');
+      captures.push({url: String(url), raw, body: JSON.parse(raw), headers: init?.headers});
+      return new Response(JSON.stringify({fragment: '<section data-fixture="fragment"></section>'}),
+        {status: 200, headers: {'content-type': 'application/json'}});
+    }) as any;
+    for (const [extra, expected] of [
+      [{quoteRights: 'confirmed'}, 'confirmed'], [{}, ''], [{quoteRights: 'pending'}, 'pending'],
+    ] as const) {
+      captures.length = 0;
+      const out = await portal.renderPage(p, job(extra), '');
+      assert.deepEqual(out, {fragment: '<section data-fixture="fragment"></section>'});
+      assert.equal(captures.length, 1);
+      assert.equal(captures[0].url, CENTRAL + '/api/render');
+      assert.equal(captures[0].body.job.answers.quoteRights, expected);
+      assert.equal(captures[0].body.job.answers.quote, 'Clear quote');
+      assert.equal(captures[0].body.job.answers.attribution, 'Approved client');
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });

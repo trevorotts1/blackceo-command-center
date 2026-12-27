@@ -159,16 +159,23 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
     const runtimeCheck=validateWorkflowRuntimeDraft(intent,pilot);
     requireThat(runtimeCheck.ok,denied+(runtimeCheck.ok?'':' ('+runtimeCheck.reason+')'),403);
   }
+  const from=job.bindings?.templateSourceRevision;
+  if(from){
+    const prior=intent.revisionOf;
+    requireThat(prior?.revision===from && prior.workflowId===job.bindings.workflowId &&
+      prior.workflowDigest===job.bindings.workflowDigest && draft.folderId===job.bindings.workflowFolderId &&
+      (managed||draft.templates[3].attributes.assignedEmployeeId===job.bindings.agentId),denied,403);
+  }else requireThat(!Object.hasOwn(intent,'revisionOf'),denied,403);
   const hash=digest(b.intent);
   const saved=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='workflow-request'")
     .get(r.id) as {data:string}|undefined;
-  const identity={kind:'automation_write',location_id:p.locationId,action:'workflow-create',object_key:name,plan_sha256:hash};
-  const summary='Create one inactive workflow for '+offer+'. Match incoming texts to the number ending in '+
+  const identity={kind:'automation_write',location_id:p.locationId,action:from?'workflow-update':'workflow-create',object_key:from?job.bindings.workflowId:name,plan_sha256:hash};
+  const summary=(from?'Update the existing paused workflow for ':'Create one inactive workflow for ')+offer+'. Match incoming texts to the number ending in '+
     job.number.slice(-4)+' that contain Priority Code '+prefix+'. '+
     (managed?'Keep the existing conversation responder. End after the eligibility check. ':
       'Check permission and conversation ownership before assigning the approved AI agent. ')+
     (draft.allowMultiple?'Allow eligible repeat entries.':'Allow one entry per customer.')+
-    ' This approval only creates a draft. It cannot publish the workflow or send texts.';
+    (from?' This approval only updates the paused draft.':' This approval only creates a draft.')+' It cannot publish the workflow or send texts.';
   const prior=saved ? JSON.parse(saved.data) : null;
   requireThat(!prior || prior.hash===hash,denied,409);
   const result=prior ? getApprovalRequest(operator.tenantId,prior.id) : createApprovalRequest(operator,{

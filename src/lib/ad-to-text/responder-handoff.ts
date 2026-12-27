@@ -50,7 +50,7 @@ export function sellingStopped(db:DB,location:string,contact:string,campaign:str
  // Match reporting's latest version per object, never count a redelivery as a second refund.
  return !!db.prepare(`WITH history AS (
   SELECT *,ROW_NUMBER() OVER (PARTITION BY provider,objectType,objectId
-    ORDER BY eventVersion DESC,atMs DESC,event DESC) AS latest
+    ORDER BY atMs DESC,eventVersion DESC,event DESC) AS latest
   FROM ats_outcome WHERE location=? AND contact=? AND campaign=? AND pilot=? AND kind IN ('paid','refunded')
  ) SELECT 1 FROM history p WHERE p.latest=1 AND p.kind='paid'
   AND p.amount>COALESCE((SELECT SUM(r.amount) FROM history r WHERE r.latest=1 AND r.kind='refunded'

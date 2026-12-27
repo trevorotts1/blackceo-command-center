@@ -387,6 +387,10 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         </section>
       </div>
       <TransferStatus {...{ session, busy, decide }} />
+      {session.liveRevision && <button type="button" disabled={busy || conflict} onClick={() => {
+        if(window.confirm('Pause the current version? New enrollments stop and active conversations go to a human. Pause separately placed ads yourself. Your draft stays saved.'))
+          void manage('pause');
+      }}>Pause current version</button>}
       <footer className={s.footer}>
         <a href={API + campaignEndpoint(id) + '/export'} onClick={event => {
           if (!dirty) return;

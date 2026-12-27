@@ -1,7 +1,7 @@
 import {external,responderBinding,responderMatches,requireResponder,verifyResponderBindings} from './responder-binding';
 import {requireRoute,inboundIssue} from './receiver';
 import {artSelections,variants} from './art';
-import {cleanLayout} from './custom';
+import {cleanLayout,designKeys} from './custom';
 import {pendingHandoffs} from './handoff';
 import { randomBytes } from 'node:crypto';
 import { type DB,type Profile,type Campaign,type Run,type Answers,Issue,digest,requireThat,requireNativeResponder,permitsNativeResponder,validPlan,campaign,create,run,uid,safeHttps } from './store';
@@ -128,10 +128,11 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  if(!rows.length)rows.push(c);
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
+ const liveJob=live&&JSON.parse(live.job);
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:live?.revision,inboundIssue:live ? inboundIssue(db,p,c.id,live.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
+  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
  requireThat(raw && typeof raw==='object' && !Array.isArray(raw) && Object.keys(raw).length<100,'Please shorten your answers.');
@@ -150,15 +151,7 @@ export function draft(db:DB,c:Campaign,b:Body){
  requireThat(updated.changes===1,'Reopen your latest draft.',409);
  return {draft:view({...c,answers:JSON.stringify(a),step:Number(b.step),revision:c.revision+1})};
 }
-function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Run){
- const now=Date.now(),id=uid(),a=JSON.parse(c.answers) as Answers;
- requireThat(p.enabled===true && p.permissionRevision && p.installationId && p.commandOrigin && p.tenantId &&
-  c.company===p.companyId && c.workspace===p.workspaceId && c.location===p.locationId,'Reconnect this workspace.',403);
- const pilotDigest=pilotContactDigest(p);
- requireThat(pilotDigest!==undefined,'Choose approved pilot contacts first.',403);
- // Edit clears runId and may leave live cleared (Paused/Built/Needs attention).
- // A following install still inherits the campaign's current durable bindings
- // from its latest run instead of starting resource-empty and duplicating them.
+function installationBindings(db:DB,c:Campaign,p:Profile,a:Answers,cmd='install',original?:Run):Body{
  const previous=original||linked(db,c,c.live)||(cmd==='install'
   ?db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC LIMIT 1').get(c.id) as Run|undefined
   :undefined);
@@ -170,19 +163,68 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
   const authority=original?p:{...p,permissionRevision:priorGrant};
   requireThat(jobAuthorized(authority,c,previous),'The saved installation requires a new account review.',409);
  }
- const orig=original && JSON.parse(original.job);
  // Only durable resource identifiers can carry forward to a new installation.
  // A transfer, page approval, saved HTML or published flag never carries over.
  const previousBindings=previous?JSON.parse(previous.bindings):{};
  requireWorkflowDriver(previousBindings);
  const inherited=Object.fromEntries(['funnelId','funnelFolderId','mediaFolderId','workflowFolderId','stepId','pageId','agentId','workflowId','workflowDigest','workflowApi','workflowDriver','agentName','responderDigest','conversationResponder']
   .filter(k=>typeof previousBindings[k]==='string').map(k=>[k,previousBindings[k]]));
+ if(!original && cmd==='install' && previous && inherited.workflowId){
+  const source=JSON.parse(previous.job);
+  // A template swap changes the page, never the workflow or responder identity.
+  // Keep the source revision inside the plan digest, outside editable answers.
+  if(['style','assetId','quote','attribution','quoteRights',...designKeys].some(key=>source.answers[key]!==a[key])){
+   requireThat(!c.live && ['Paused','Built'].includes(previous.status) && previousBindings.published===false,
+    'Pause the current campaign and confirm the hold before changing its template.',409);
+   requireThat(source.number===a.line && source.goal===a.goal && source.answers.offer===a.offer &&
+    source.answers.reentry===a.reentry && inherited.workflowFolderId && inherited.workflowApi &&
+    inherited.workflowDigest && inherited.responderDigest && source.revision<c.revision,
+    'Reconcile the saved workflow before changing its template.',409);
+   return {...inherited,templateSourceRevision:source.revision};
+  }
+  requireThat(!(previous.status==='Needs attention' && source.bindings?.templateSourceRevision),
+    'Reconcile the paused template change before starting another installation.',409);
+ }
+ return inherited;
+}
+
+export function requireTemplateBinding(job:Body,bindings:Body,final=false){
+ const old=job.bindings as Body;
+ if(job.command!=='install'||!old?.templateSourceRevision)return;
+ requireThat(['workflowId','workflowFolderId','workflowApi','workflowDriver','conversationResponder','responderDigest','agentId']
+    .every(k=>old[k]===bindings[k]) && (!final || (bindings.workflowDigest && bindings.workflowDigest!==old.workflowDigest)),
+    'The existing responder and workflow must match this template change.',409);
+}
+function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Run){
+ const now=Date.now(),id=uid(),a=JSON.parse(c.answers) as Answers;
+ requireThat(p.enabled===true && p.permissionRevision && p.installationId && p.commandOrigin && p.tenantId &&
+  c.company===p.companyId && c.workspace===p.workspaceId && c.location===p.locationId,'Reconnect this workspace.',403);
+ const pilotDigest=pilotContactDigest(p);
+ requireThat(pilotDigest!==undefined,'Choose approved pilot contacts first.',403);
+ // Edit clears runId and may leave live cleared (Paused/Built/Needs attention).
+ // A following install still inherits the campaign's current durable bindings
+ // from its latest run instead of starting resource-empty and duplicating them.
+ const orig=original && JSON.parse(original.job);
+ const inherited=installationBindings(db,c,p,a,cmd,original);
  const job=orig?{...orig,commandRevision:c.revision,sourceRunId:original!.id,bindings:JSON.parse(original!.bindings)}:{
   version:'ad-to-text.v1',tenantId:p.tenantId,commandOrigin:p.commandOrigin,installationId:p.installationId,permissionRevision:p.permissionRevision,pilotOnly:p.pilotOnly===true,companyName:p.companyName,companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,revision:c.revision,
   prefix:c.prefix,goal:a.goal,number:a.line,answers:a,publicBase:p.publicBase,visitScope:randomBytes(24).toString('hex'),
   approvals:body.approvals,capCents:body.capCents,requireRegisteredVisit:true,approvedAt:now,expires:now+86400000,
   ownerRef:digest(p.ownerSubject),bindings:inherited
  };
+ if(cmd==='rollback' && c.runId){
+  // The same workflow can now hold a newer paused graph. Pin that graph too.
+  const held=run(db,c.runId);
+  requireThat(held && held.status==='Paused' && jobAuthorized(p,c,held),'Reconcile the paused revision before restoring.',409);
+  const from=JSON.parse(held.bindings);
+  if(from.workflowId===job.bindings.workflowId && from.workflowDigest!==job.bindings.workflowDigest){
+   requireThat(from.published===false && from.workflowDigest && from.workflowFolderId===job.bindings.workflowFolderId &&
+     from.workflowDriver===job.bindings.workflowDriver && from.workflowApi===job.bindings.workflowApi &&
+     from.responderDigest===job.bindings.responderDigest && from.agentId===job.bindings.agentId,
+     'Reconcile the paused workflow before restoring.',409);
+   job.bindings.rollbackHeldDigest=from.workflowDigest;
+  }
+ }
  if(pilotDigest)job.pilotContactDigest=pilotDigest;
  if(!orig)Object.assign(job,responderBinding(p));
  if(a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true)job.pilotEveryMessage=true;
@@ -218,8 +260,8 @@ export function prepareSubmission(db:DB,c:Campaign,p:Profile,b:Body){
  requireThat(auth && ['plan','crmWrites','publish'].every(k=>auth[k]===true)&&auth.nativeTranslation===nativeTranslation,'Review all requested actions first.',403);
  const cap=b.capCents;
  requireThat(typeof cap==='number'&&Number.isSafeInteger(cap)&&cap>=0&&cap<=10000000&&(!cap||auth.paidGeneration===true),'Choose a spending limit.');
- for(const key of ['calendarId','bookingLink','question','qualifyingAnswer','crmField','stage','price','terms','nextStep','destination','paymentSource','successEvent']){
-  const goals:Record<string,string[]>={book:['calendarId','bookingLink'],qualify:['question','qualifyingAnswer','crmField','stage','nextStep'],guide:['price','nextStep','destination'],close:['price','terms','destination','paymentSource','successEvent']};
+ for(const key of ['calendarId','bookingLink','question','qualifyingAnswer','crmField','qualifyPositiveValues','qualifyDisqualifyingValues','stage','price','terms','nextStep','destination','paymentSource','successEvent']){
+  const goals:Record<string,string[]>={book:['calendarId','bookingLink'],qualify:['question','qualifyingAnswer','crmField','qualifyPositiveValues','qualifyDisqualifyingValues','stage','nextStep'],guide:['price','nextStep','destination'],close:['price','terms','destination','paymentSource','successEvent']};
   if(!goals[a.goal].includes(key))delete a[key];
  }
  const collision=db.prepare("SELECT 1 FROM ats_run r JOIN ats_campaign c ON c.id=r.campaign WHERE c.id<>? AND lower(json_extract(r.job,'$.answers.domain'))=lower(?) AND (r.id=c.live OR c.runId=r.id) AND lower(json_extract(r.job,'$.answers.path'))=lower(?)").get(c.id,p.domain,a.path);
@@ -256,7 +298,7 @@ export async function stageSubmission(db:DB,p:Profile,c:Campaign,b:Body,owner:{s
  const createdAt=now,expiresAt=Math.min(now+86400000,window.candidateExpiresAt*1000);
  const pilotDigest=pilotContactDigest(p);
  requireThat(pilotDigest!==undefined,'Choose approved pilot contacts first.',403);
- const job:Body={version:'ad-to-text.v1',tenantId:p.tenantId,commandOrigin:p.commandOrigin,installationId:p.installationId,permissionRevision:p.permissionRevision,pilotOnly:p.pilotOnly===true,companyName:p.companyName,companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,revision:c.revision,prefix:c.prefix,goal:prepared.a.goal,number:prepared.a.line,answers:prepared.a,publicBase:p.publicBase,visitScope,approvals:prepared.approvals,capCents:prepared.capCents,requireRegisteredVisit:true,approvedAt:createdAt,expires:expiresAt,ownerRef,bindings:{}};
+ const job:Body={version:'ad-to-text.v1',tenantId:p.tenantId,commandOrigin:p.commandOrigin,installationId:p.installationId,permissionRevision:p.permissionRevision,pilotOnly:p.pilotOnly===true,companyName:p.companyName,companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,revision:c.revision,prefix:c.prefix,goal:prepared.a.goal,number:prepared.a.line,answers:prepared.a,publicBase:p.publicBase,visitScope,approvals:prepared.approvals,capCents:prepared.capCents,requireRegisteredVisit:true,approvedAt:createdAt,expires:expiresAt,ownerRef,bindings:installationBindings(db,c,p,prepared.a)};
  if(pilotDigest)job.pilotContactDigest=pilotDigest;
  Object.assign(job,responderBinding(p));
  if(prepared.a.reentry==='pilot-every-message'&&p.pilotOnly===true&&p.pilotEveryMessage===true)job.pilotEveryMessage=true;
@@ -460,12 +502,13 @@ export function progress(db:DB,p:Profile,b:Body){
  requireThat(b.bindings===undefined||(b.bindings&&typeof b.bindings==='object'&&!Array.isArray(b.bindings)),'Invalid resource update.');
  const saved=JSON.parse(r.bindings);
  const patch=(b.bindings||{}) as Body;
- for(const k of ['pageTaskId','transferId','imported','adoptionId','adoptionOnly']){
+ for(const k of ['pageTaskId','transferId','imported','adoptionId','adoptionOnly','templateSourceRevision','rollbackHeldDigest']){
   requireThat(!Object.hasOwn(patch,k)||saved[k]===patch[k],'Protected installation binding changed.',409);
  }
  const bindings={...saved,...patch};
  if(b.bindings!==undefined){
   requireWorkflowDriver(bindings);
+  requireTemplateBinding(job,bindings,status==='Published'||status==='Built');
   verifyResponderBindings(job,bindings,false);
   requireOwnedResources(db,c,bindings);
  }
@@ -520,7 +563,8 @@ export function certify(db:DB,p:Profile,b:Body){
  const refs=b.evidence as Record<string,string>;
  requireThat(refs && ['folder','page','workflow',external(job.conversationResponder)?'responderBinding':'nativeTranslation','firstTurn','secondTurn','device','goal','isolation','recovery','reviewer'].every(k=>typeof refs[k]==='string'&&refs[k].trim()),'Missing evidence.');
  requireThat(!locked(db,c.id),'Finish your transfer first.',409);
- requireThat(kit.length===4 && ['A','B','C','D'].every((v,i)=>kit.some((k:Record<string,string|number>)=>k.variant===v&&k.width===1080&&k.height===(i<2?1920:1080)&&k.headline&&k.body&&safeHttps(String(k.imageUrl))&&safeHttps(String(k.url))&&new URL(String(k.url)).searchParams.get('creative')===v&&new URL(String(k.url)).origin==='https://'+p.domain&&new URL(String(k.url)).searchParams.getAll('creative').length===1&&new URL(String(k.url)).searchParams.getAll('revision').length===1&&new URL(String(k.url)).pathname===job.answers.path&&new URL(String(k.url)).searchParams.get('revision')===String(job.revision))),'Finish your four ads first.');
+ const hasCopy=(k:Record<string,unknown>)=>typeof k.headline==='string'&&typeof k.body==='string'&&k.headline.trim().length>0&&k.body.trim().length>0;
+ requireThat(kit.length===4 && ['A','B','C','D'].every((v,i)=>kit.some((k:Record<string,string|number>)=>k.variant===v&&k.width===1080&&k.height===(i<2?1920:1080)&&hasCopy(k)&&safeHttps(String(k.imageUrl))&&safeHttps(String(k.url))&&new URL(String(k.url)).searchParams.get('creative')===v&&new URL(String(k.url)).origin==='https://'+p.domain&&new URL(String(k.url)).searchParams.getAll('creative').length===1&&new URL(String(k.url)).searchParams.getAll('revision').length===1&&new URL(String(k.url)).pathname===job.answers.path&&new URL(String(k.url)).searchParams.get('revision')===String(job.revision))),'Finish your four ads first.');
  requireThat(new Set(kit.map((k:{imageUrl:string})=>k.imageUrl)).size===4,'Four distinct images are needed.');
  const certification='certified:'+(JSON.parse(r.bindings).transferId||'original');
  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,certification,JSON.stringify(b),Date.now());

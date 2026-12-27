@@ -56,14 +56,19 @@ export async function uploadPart(req:NextRequest,s:Session,id:string,part:string
  finally{client.release()}
 }
 async function assemble(s:Session,data:Buffer){
- const {uploadId,campaignId,count,mime,variant,purpose}=JSON.parse(data.toString())
+ let control:any=null
+ try{control=JSON.parse(data.toString())}catch{}
+ check(control&&typeof control==='object'&&!Array.isArray(control),400)
+ const {uploadId,campaignId,count,mime,variant,purpose}=control
  check(uuid.test(uploadId)&&uuid.test(campaignId)&&Number.isInteger(count)&&count>=2&&count<=5&&
-  ['image/jpeg','image/png','image/webp'].includes(mime)&&['photo','mockup','art'].includes(purpose)&&(!variant||/^[ABCD]$/.test(variant)),400)
+  ['image/jpeg','image/png','image/webp'].includes(mime)&&['photo','mockup','art'].includes(purpose)&&
+  (purpose==='art'?typeof variant==='string'&&/^[ABCD]$/.test(variant):variant==null||variant===''),400)
  const {rows}=await db().query('SELECT part,sealed FROM upload_parts WHERE session=$1 AND upload=$2 AND expires>now() ORDER BY part',[s.token_hash,uploadId])
  check(rows.length===count,409)
  const file=rows.map((row,i)=>{
+  check(row.part===i,409)
   const part=open([s.token_hash,uploadId,i].join('/'),row.sealed)
-  check(row.part===i&&(i===count-1||part.length===chunk),409)
+  check(i===count-1||part.length===chunk,409)
   return new Uint8Array(part)
  })
  const form=new FormData()

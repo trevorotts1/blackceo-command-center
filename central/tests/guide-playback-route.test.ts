@@ -7,6 +7,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Pool } from 'pg';
+import { seal } from '../src/lib/core';
+import { connect } from '../src/lib/connector';
 import {
   createGuideHarness, buildSyntheticGuide, BLOCK_BYTES, ORIGIN, OWNER_TOKEN, sha,
 } from './guide-fixture';
@@ -261,4 +264,93 @@ test('guide responses never expose the storage URL, index, manifest or transcrip
   const jpg = await h.call('guides/offer.jpg');
   assert.equal(jpg.status, 200);
   assert.equal(jpg.headers.get('content-type'), 'image/jpeg');
+});
+
+test('connector rejects malformed JSON and out-of-order chunks with client errors and preserves valid uploads', async () => {
+  const previousQuery = (Pool.prototype as any).query;
+  const previousFetch = globalThis.fetch;
+  const previousVault = process.env.ATS_VAULT_KEY;
+  process.env.ATS_VAULT_KEY = 'd'.repeat(64);
+  const token_hash = sha('connector-session-token');
+  const installationId = 'inst-connector';
+  const uploadId = '00000000-0000-4000-8000-000000000010';
+  const campaignId = '00000000-0000-4000-8000-000000000011';
+  const chunk = 2 * 1024 * 1024;
+  const session: any = {
+    id: installationId,
+    scope: { origin: 'https://command.example', installationId, tenantId: 'tenant-connector',
+      companyId: 'company-connector', locationId: 'loc-connector', workspaceId: 'ws-connector',
+      permissionRevision: 'perm-1' },
+    business: 'Synthetic Co', owner_hash: sha('owner'), epoch: '1', release_hash: sha('release'), media_hash: '',
+    key_box: seal('portal/' + installationId, 'f'.repeat(64)),
+    token_hash, tab_hash: sha('tab'), sealed: seal('grant/' + installationId + '/' + token_hash, 'grant-fixture'),
+  };
+  const { NextRequest } = await import('next/server');
+  const request = (payload: string, type = 'application/json') =>
+    new NextRequest('https://central.example/api/ad-to-text/assets', {
+      method: 'POST', headers: { 'content-type': type }, body: payload,
+    });
+  const control = () => JSON.stringify({ uploadId, campaignId, count: 2, mime: 'image/png', purpose: 'photo' });
+  const expectation = (status: number) => (error: any) => {
+    assert.equal(error?.status, status);
+    return true;
+  };
+  try {
+    (Pool.prototype as any).query = async () => { throw new Error('unexpected database query'); };
+    await assert.rejects(connect(request('{bad'), session, 'assets'), expectation(400));
+    await assert.rejects(connect(request('null'), session, 'assets'), expectation(400));
+    const gapRows = [
+      { part: 0, sealed: seal([token_hash, uploadId, 0].join('/'), Buffer.alloc(chunk)) },
+      { part: 2, sealed: seal([token_hash, uploadId, 2].join('/'), Buffer.from('tail')) },
+    ];
+    (Pool.prototype as any).query = async (sql: any) => {
+      if (String(sql).includes('FROM upload_parts') && String(sql).includes('ORDER BY part')) return { rows: gapRows };
+      throw new Error('unexpected database query: ' + String(sql));
+    };
+    await assert.rejects(connect(request(control()), session, 'assets'), expectation(409));
+
+    const first = Buffer.alloc(chunk, 7), second = Buffer.from('final-chunk');
+    const validRows = [
+      { part: 0, sealed: seal([token_hash, uploadId, 0].join('/'), first) },
+      { part: 1, sealed: seal([token_hash, uploadId, 1].join('/'), second) },
+    ];
+    const queries: Array<{ sql: string; params: any[] }> = [];
+    (Pool.prototype as any).query = async (sql: any, params: any[] = []) => {
+      queries.push({ sql: String(sql), params });
+      if (String(sql).includes('FROM upload_parts') && String(sql).includes('ORDER BY part')) return { rows: validRows };
+      if (String(sql).startsWith('INSERT INTO operations')) return { rows: [], rowCount: 1 };
+      if (String(sql).startsWith('DELETE FROM upload_parts')) return { rows: [], rowCount: 1 };
+      throw new Error('unexpected database query: ' + String(sql));
+    };
+    let captured: any = null;
+    globalThis.fetch = (async (url: any, init: any) => {
+      captured = { url: String(url), init };
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as any;
+    const result = await connect(request(control()), session, 'assets');
+    assert.equal(result.res.status, 200);
+    assert.equal(captured.url, 'https://command.example/api/ad-to-text/portal');
+    const envelope = JSON.parse(captured.init.body);
+    assert.equal(envelope.path, 'assets');
+    assert.equal(envelope.method, 'POST');
+    assert.match(envelope.contentType, /^multipart\/form-data; boundary=/);
+    const assembled = Buffer.from(envelope.payload, 'base64');
+    assert.ok(assembled.includes(first.subarray(0, 64)));
+    assert.ok(assembled.includes(second));
+    assert.ok(queries.some(q => q.sql.startsWith('DELETE FROM upload_parts') &&
+      q.params[0] === token_hash && q.params[1] === uploadId));
+
+    const multipart = '--b\r\nContent-Disposition: form-data; name="campaignId"\r\n\r\n' + campaignId +
+      '\r\n--b--\r\n';
+    queries.length = 0;
+    captured = null;
+    const direct = await connect(request(multipart, 'multipart/form-data; boundary=b'), session, 'assets');
+    assert.equal(direct.res.status, 200);
+    const directEnvelope = JSON.parse(captured.init.body);
+    assert.equal(Buffer.from(directEnvelope.payload, 'base64').toString(), multipart);
+  } finally {
+    (Pool.prototype as any).query = previousQuery;
+    globalThis.fetch = previousFetch;
+    if (previousVault === undefined) delete process.env.ATS_VAULT_KEY; else process.env.ATS_VAULT_KEY = previousVault;
+  }
 });

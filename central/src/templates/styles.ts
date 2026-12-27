@@ -34,7 +34,7 @@ export const styles = String.raw`.ats-frame{container-type:inline-size;width:100
 .ats-10 ul{padding:0;margin:7cqw 0 0;list-style:none;font-size:5cqw}
 .ats-10 li{border-top:1px solid #263d2b40;padding:2.8cqw 0}
 .ats-10 li:before{content:'✓';padding-right:3cqw;font-weight:bold}
-@media(forced-colors:active){.ats-link{border:2px solid ButtonText}}
+@media(forced-colors:active){.ats-hero .ats-link{border:2px solid ButtonText}}
 .ats-frame{max-width:520px;margin-inline:auto;height:auto;overflow-wrap:anywhere}
 .ats-hero{min-height:100svh;padding-block:max(6cqw,env(safe-area-inset-top)) max(6cqw,env(safe-area-inset-bottom))}
 .ats-hero .ats-portrait{object-fit:cover}.ats-hero .ats-product{width:50%;max-height:56cqw;object-fit:contain;margin:0 auto 4cqw}

@@ -1,7 +1,7 @@
 import {external,requireResponder,verifyResponderBindings} from './responder-binding';
 import {requireRoute} from './receiver';
 import { type Profile,type DB,campaign,run,requireThat } from './store';
-import {type Body,jobAuthorized,requireManagedApproval,locked,gateKey,bindingDigest,requireOwnedResources} from './jobs';
+import {type Body,jobAuthorized,requireManagedApproval,requireTemplateBinding,locked,gateKey,bindingDigest,requireOwnedResources} from './jobs';
 import { field } from './events';
 
 export function deployment(db:DB,p:Profile,b:Body){
@@ -22,6 +22,7 @@ export function deployment(db:DB,p:Profile,b:Body){
  if(b.mode==='mutate'&&(job.command==='install'||job.command==='resume'))requireResponder(p,job);
  const bindings=b.bindings as Body;
  requireThat(bindings && typeof bindings==='object'&&!Array.isArray(bindings),'Missing resource evidence.');
+ requireTemplateBinding(job,bindings,true);
  verifyResponderBindings(job,bindings);
  const fingerprint=bindingDigest(bindings);
  requireOwnedResources(db,c,bindings);

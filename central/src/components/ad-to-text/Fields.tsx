@@ -36,15 +36,15 @@ function TextField({ answers, update, name, label, placeholder, multi }: {
 }
 
 const goalDetails: Record<string, [string, string][]> = {
-  qualify: [['question', 'The qualifying question'], ['qualifyingAnswer', 'Which answers qualify or disqualify?'], ['crmField', 'CRM field for the answer'], ['stage', 'Pipeline stage for qualified leads'], ['nextStep', 'What happens after a lead qualifies?']],
+  qualify: [['question', 'The qualifying question'], ['qualifyingAnswer', 'Which answers qualify or disqualify?'], ['crmField', 'CRM field for the answer'], ['qualifyPositiveValues', 'Exact CRM values that qualify'], ['qualifyDisqualifyingValues', 'Exact CRM values that disqualify (optional)'], ['stage', 'Pipeline stage for qualified leads'], ['nextStep', 'What happens after a lead qualifies?']],
   guide: [['price', 'Approved price'], ['nextStep', 'What makes a recommendation appropriate, and what is the next step?'], ['destination', 'HTTPS offer or quote link']],
   close: [['price', 'Approved price'], ['terms', 'Approved terms and limitations'], ['destination', 'HTTPS checkout or closer’s link'], ['paymentSource', 'Payment record'], ['successEvent', 'Event that confirms payment']],
 };
 
 const success: Record<string, string> = {
   book: 'A matching confirmed appointment counts as a booking.',
-  qualify: 'A qualifying answer counts once it is saved to the correct contact.',
-  guide: 'An agreed next step counts as sales assistance.',
+  qualify: 'Qualification counts only when an exact approved positive value is saved on the correct contact. The owner stays separate.',
+  guide: 'Assistance counts only from an observed outbound approved next step.',
   close: 'A matching paid order or settled payment counts as a sale.',
 };
 
@@ -81,7 +81,7 @@ export function Fields({ step, prompt, answers, session, update, upload, busy }:
     </>;
     case 6: return prompt === 'custom' ? field('custom', 'Your voice', 'Short, personable replies with no slang.', true) : <>
       {choices('voice', (steps[step].choices || []).map(value => [value, value]))}
-      {answers.voice && <p className={s.note}>Sample reply · {answers.voice === 'Energetic' ? 'Let’s find the right next step for you!' : answers.voice === 'Calm and professional' ? 'I can help you review your options.' : answers.voice === 'Custom' ? 'Describe your own style in the follow-up question.' : 'Happy to help you figure out what fits.'}</p>}
+      {answers.voice && <p className={s.note}>Sample reply · {answers.voice === 'Energetic' ? 'Let’s find the right next step for you!' : answers.voice === 'Calm and professional' ? 'I can help you review your options.' : (answers.voice || '').toLowerCase() === 'custom' ? 'Describe your own style in the follow-up question.' : 'Happy to help you figure out what fits.'}</p>}
     </>;
     case 7: return <>
       {choices('objection', (steps[step].choices || []).map(value => [value, value]))}
@@ -118,7 +118,10 @@ export function Fields({ step, prompt, answers, session, update, upload, busy }:
       if (prompt === 'owner') return field('owner', 'Primary owner', 'Name or team');
       if (prompt === 'backupOwner') return field('backupOwner', 'Backup owner', 'Name or team');
       const label = goalDetails[answers.goal]?.find(([name]) => prompt === name)?.[1];
-      return label ? field(prompt, label, prompt === 'destination' ? 'https://' : undefined, ['qualifyingAnswer', 'nextStep', 'terms'].includes(prompt)) : null;
+      const placeholder = prompt === 'destination' ? 'https://'
+        : prompt === 'qualifyPositiveValues' ? 'One exact value per line.'
+        : prompt === 'qualifyDisqualifyingValues' ? 'One exact value per line. Optional.' : undefined;
+      return label ? field(prompt, label, placeholder, ['qualifyingAnswer', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'nextStep', 'terms'].includes(prompt)) : null;
     }
     case 9: {
       const company = session.companyName;
@@ -215,7 +218,7 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
     ['Audience', answers.audience], ['Goal', goalNames[answers.goal]],
     ['Receiving line', answers.line], ['Spokesperson', answers.founder], ['Design', designName(answers.style)], ['Page address', page],
     ['Primary owner', answers.owner], ['Backup owner', answers.backupOwner], ['Time zone', answers.timeZone],
-    ['Personality', answers.voice === 'Custom' ? answers.custom : answers.voice],
+    ['Personality', (answers.voice || '').toLowerCase() === 'custom' ? answers.custom : answers.voice],
     ['Objections', answers.objection], ['Approved facts', answers.facts],
   ];
   const design = answers.style === 'custom' ? customDesign(answers) : undefined;
@@ -226,7 +229,10 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
   );
   if (answers.goal === 'book') {
     summary.push(['Calendar', session.calendars.find(item => item.id === answers.calendarId)?.name], ['Fallback link', answers.bookingLink]);
-  } else for (const [name, label] of goalDetails[answers.goal] || []) summary.push([label, answers[name]]);
+  } else for (const [name, label] of goalDetails[answers.goal] || []) {
+    const blankExclusions = name === 'qualifyDisqualifyingValues' && !answers[name]?.trim();
+    summary.push([label, blankExclusions ? 'None listed' : answers[name]]);
+  }
   return <>
     <dl className={s.summary}>{summary.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || 'To complete'}</dd></div>)}</dl>
     <div className={s.split}>
