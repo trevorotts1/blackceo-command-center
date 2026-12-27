@@ -373,17 +373,48 @@ test('valid EMPTY map ({}) → ok, skills stay unscoped; opts.onResolution sees 
   const box = makeBox({ map: 'empty' });
   box.writeSkill('video-editor', 'video-editor', 'Edit and render video clips, timelines and captions.');
 
-  let seen: Resolution | null = null;
+  const observed: { result?: Resolution } = {};
   const matches = await matchSkillsForTask(VIDEO_TASK, {
     onResolution: (r: Resolution) => {
-      seen = r;
+      observed.result = r;
     },
   });
   assert.ok(matches.length > 0, 'an empty-but-valid map must not over-block the handoff');
   assert.equal(matches[0].name, 'video-editor');
+  const seen = observed.result;
   assert.equal(seen?.status, 'ok', `onResolution must see ok, got ${seen?.status} (${seen?.detail})`);
 
   const r = await resolution();
   assert.equal(r.status, 'ok', `expected ok, got ${r.status} (${r.detail})`);
   assert.deepEqual(r.missingPaths, []);
+});
+
+test('numbered Skill 23 catalog scopes products, hides internal skills and honors explicit overrides', async () => {
+  const box = makeBox({ map: 'none' });
+  const dir = path.join(box.skillsDir, '23-ai-workforce-blueprint');
+  fs.mkdirSync(dir);
+  const title = 'Facebook Instagram variation creatives';
+  const product = 'facebook-ad-generator';
+  const internal = 'teach-yourself-protocol';
+  // Both files match the same keywords so only the department policy can separate them.
+  box.writeSkill('48-' + product, product, title);
+  box.writeSkill('01-' + internal, internal, title);
+  fs.writeFileSync(path.join(dir, 'skill-department-map.json'), JSON.stringify({
+    artifact: 'skill-department-map',
+    skills: [
+      { slug: product, client_facing: true, departments: ['paid-advertisement'] },
+      { slug: internal, client_facing: false, dept_owner: 'openclaw-maintenance' },
+    ],
+  }));
+  const names = async (department: string) =>
+    (await matchSkillsForTask({ title, department })).map((skill) => skill.name);
+  assert.equal((await resolution()).status, 'ok');
+  assert.deepEqual(await names('paid-advertisement'), [product]);
+  assert.deepEqual(await names('openclaw-maintenance'), []);
+  assert.deepEqual(await names('legal'), []);
+
+  fs.writeFileSync(box.mapPath, JSON.stringify({ [product]: ['legal'], [internal]: ['media'] }));
+  process.env.CC_SKILL_DEPARTMENT_MAP = box.mapPath;
+  assert.deepEqual(await names('paid-advertisement'), []);
+  assert.deepEqual(await names('legal'), [product]);
 });
