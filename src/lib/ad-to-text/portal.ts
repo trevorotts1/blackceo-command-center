@@ -1,7 +1,7 @@
 import {createHash,createHmac,randomBytes} from 'node:crypto'
 import {type DB,type Profile,campaign,digest,requireThat,safeHttps} from './store'
 import {secretFor,scope} from './service-auth'
-import {launchTicket} from './launch'
+import {launchForPortal,launchTicket} from './launch'
 import {NextRequest} from 'next/server'
 const random=()=>randomBytes(32).toString('hex')
 const release=()=>digest(process.env.AD_TO_TEXT_RELEASE||'')
@@ -59,19 +59,35 @@ export async function start(db:DB,p:Profile,b:Record<string,unknown>,actor?:Owne
   selected=claim.campaignId
  }
  if(selected)campaign(db,p,selected)
+ const owner=actor?.sessionKind==='owner'
+ // Signed owner dashboard opens without a ticket: pick the unambiguous sole
+ // available scoped campaign. Zero or multiple leave the selection empty.
+ if(owner&&!ticket&&!selected){
+  const sole=db.prepare(
+   "SELECT MAX(id) AS id FROM ats_campaign WHERE company=? AND location=? AND workspace=? AND status!='Archived' HAVING COUNT(*)=1"
+  ).get(p.companyId,p.locationId,p.workspaceId) as {id:string}|undefined
+  if(sole?.id)selected=sole.id
+ }
  const grant=random()
  grants(db)
  db.prepare('INSERT INTO ats_portal_grant VALUES(?,?,?)').run(digest(grant),release(),Date.now()+31*60000)
+ let minted=''
  try{
   if(actor&&actor.sessionKind&&actor.sessionKind!=='owner')requireThat(false,denied,403)
   const at=Date.now()
-  const data:Record<string,unknown>={grant,campaignId:selected,ticket}
+  // An authenticated owner with no incoming ticket gets a fresh real one-time
+  // launch ticket for the selected existing campaign, delivered only inside the
+  // sealed authorize envelope (never in the response, logs or helpers).
+  if(owner&&!ticket&&selected)minted=launchForPortal(db,p,selected).ticket
+  const data:Record<string,unknown>={grant,campaignId:selected,ticket:minted||ticket}
   if(actor)data.ownerLaunchAssertion=ownerLaunchAssertionFor(p,actor,grant,at)
   const {code}=await send(p,'authorize',data,at)
   requireThat(typeof code==='string'&&/^[a-f0-9]{64}$/.test(code),denied,503)
   return {endpoint:central()+'/api/enter',code}
  }catch(e){
   db.prepare('DELETE FROM ats_portal_grant WHERE id=?').run(digest(grant))
+  // A failed handoff must not leave a pending command on the paired device.
+  if(minted)db.prepare('DELETE FROM ats_launch WHERE company=? AND hash=? AND used IS NULL').run(p.companyId,digest(minted))
   throw e
  }
 }

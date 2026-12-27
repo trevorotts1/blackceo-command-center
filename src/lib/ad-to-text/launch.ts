@@ -26,6 +26,16 @@ export function launchTicket(db:DB,p:Profile,ticket:string){
  return {campaignId:t.campaign,paired:!!t.device,used:t.used!==null};
 }
 
+// Insert a signed launch row. Shared by stock launch and portal-start so signing,
+// hashing and stored fields stay identical.
+function recordLaunch(db:DB,p:Profile,owner:string,secret:string,origin:string,t:Ticket){
+ const signed=ticketSignature(secret,p,origin,owner,t);
+ t.hash=digest(signed);
+ db.prepare('INSERT INTO ats_launch(company,eventId,campaign,hash,expires,owner,nonce,device) VALUES(?,?,?,?,?,?,?,?)')
+  .run(t.company,t.eventId,t.campaign,t.hash,t.expires,owner,t.nonce,t.device);
+ return signed;
+}
+
 export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
  const now=Date.now(),owner=digest(JSON.stringify([scope(p),p.ownerSubject,p.ownerChatId]));
  // Never mint or redeem a ticket for an origin other than the registered Command Center.
@@ -80,9 +90,26 @@ export function launch(db:DB,p:Profile,action:string,b:Body,origin:string){
   if(b.resumeLatest===true&&!b.campaignId&&!latest)return {url:origin+'/ad-to-text',opened:false,paired:false};
   const c=b.campaignId?campaign(db,p,field(b.campaignId)):latest?campaign(db,p,latest.id):create(db,p);
   t={company:p.companyId,owner,eventId:event,campaign:c.id,device:pair?.device||'',expires:now+120000,used:null,ack:null,nonce:uid(),hash:'',redeemer:null};
-  t.hash=digest(sign(t));
-  db.prepare('INSERT INTO ats_launch(company,eventId,campaign,hash,expires,owner,nonce,device) VALUES(?,?,?,?,?,?,?,?)').run(t.company,event,c.id,t.hash,t.expires,owner,t.nonce,t.device);
+  recordLaunch(db,p,owner,secret,origin,t);
  }
  const fallback=origin+'/ad-to-text?campaignId='+encodeURIComponent(t.campaign);
  return {url:t.used||t.expires<=now||t.device?fallback:origin+'/ad-to-text#ticket='+sign(t),campaignId:t.campaign,opened:!!t.ack,paired:!!t.device};
+}
+
+// Internal server-only helper for portal-start: mint a fresh stock signed one-time
+// ticket for an existing scoped campaign (never create) with a server-generated
+// event id, the existing device pairing binding and the same expired-row cleanup.
+export function launchForPortal(db:DB,p:Profile,campaignId:string){
+ const now=Date.now(),owner=digest(JSON.stringify([scope(p),p.ownerSubject,p.ownerChatId]));
+ const origin=p.commandOrigin;
+ requireThat(typeof origin==='string'&&origin.length>0,'Use your connected Command Center.',403);
+ const secret=secretFor(p,'LAUNCH');
+ requireThat(secret && secret.length>=32,'Ask your assistant to connect private links.',409);
+ const c=campaign(db,p,campaignId);
+ db.prepare('DELETE FROM ats_pair WHERE company=? AND owner=? AND expires<=?').run(p.companyId,owner,now);
+ db.prepare('DELETE FROM ats_launch WHERE company=? AND owner=? AND expires<?').run(p.companyId,owner,now-7*86400000);
+ const pair=db.prepare('SELECT device FROM ats_pair WHERE company=? AND owner=? AND expires>?').get(p.companyId,owner,now) as {device:string}|undefined;
+ const t:Ticket={company:p.companyId,owner,eventId:digest(JSON.stringify([owner,'portal',uid()])),campaign:c.id,device:pair?.device||'',expires:now+120000,used:null,ack:null,nonce:uid(),hash:'',redeemer:null};
+ const ticket=recordLaunch(db,p,owner,secret,origin,t);
+ return {ticket,campaignId:c.id,paired:!!t.device};
 }
