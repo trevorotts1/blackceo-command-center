@@ -65,6 +65,21 @@ export function gateKey(r:Run,name:string){
  return 'gate:'+(JSON.parse(r.bindings).transferId||'')+':'+name;
 }
 
+// workflowApproval binds the immutable owner decision to this exact draft.
+// Re-read the revocable grant in the same transaction as each activation step.
+export function requireManagedApproval(db:DB,p:Profile,r:Run,job:Body){
+ if(job.command!=='install'||!external(job.conversationResponder))return;
+ const grant=db.prepare(`SELECT a.expires_at FROM ats_events e
+   JOIN ats_events w ON w.runId=e.runId AND w.eventId='workflow-request'
+    AND json_extract(w.data,'$.hash')=json_extract(e.data,'$.hash')
+   JOIN launch_approvals a ON a.approval_id=json_extract(e.data,'$.approvalId') AND a.approval_id<>''
+    AND a.plan_hash='sha256:'||json_extract(w.data,'$.hash')
+   WHERE e.runId=? AND e.eventId='external-approved' AND json_extract(e.data,'$.responderDigest')=?
+    AND a.tenant_id=? AND a.client_identity_ref=? AND a.kind='automation_write' AND a.revoked=0`)
+   .get(r.id,job.responderDigest,p.tenantId,p.ownerSubject) as {expires_at:string}|undefined;
+ requireThat(grant && Date.parse(grant.expires_at)>Date.now(),'Review the managed workflow before activation.',409);
+}
+
 function requireWorkflowDriver(bindings:Body){
  // Older deployments have no driver. Never infer one from the API alone.
  requireThat(!Object.hasOwn(bindings,'workflowDriver') ||
@@ -478,6 +493,7 @@ export function progress(db:DB,p:Profile,b:Body){
  }
  if(status==='Published'){
   requireRoute(db,p,job);
+  requireManagedApproval(db,p,r,job);
   const opened=db.prepare('SELECT data FROM ats_events WHERE runId=? AND eventId=?').get(r.id,gateKey(r,'deployment-open')) as {data:string}|undefined;
   requireThat(!c.live && opened && JSON.parse(opened.data).bindingDigest===bindingDigest(bindings),
     'Enrollment is closed or resources changed.',409);

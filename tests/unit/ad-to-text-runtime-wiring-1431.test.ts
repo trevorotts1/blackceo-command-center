@@ -12,7 +12,7 @@ import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {recordHandoff,reminders} from '../../src/lib/ad-to-text/handoff';
 import {schema} from '../../src/lib/db/schema';
-import {runMigrations} from '../../src/lib/db/migrations';
+import {migrations,runMigrations} from '../../src/lib/db/migrations';
 import {register,incoming,outcome} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
 import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, signedInboundServerTimePayload, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
@@ -38,7 +38,7 @@ function fixture() {
   return {db, c, request:{revision:c.revision, approvals, capCents:0}};
 }
 
-function publish(db: ReturnType<typeof setup>, target=p) {
+function publish(db: ReturnType<typeof setup>, target=p, stopAt?:'expired'|'deployment-prepare'|'deployment-open'|'replay'|'publish') {
   const {job, fence} = lease(db, target);
   const refs = {runId:job.runId, fence};
   db.prepare('DELETE FROM ats_routes').run();
@@ -53,19 +53,33 @@ function publish(db: ReturnType<typeof setup>, target=p) {
     url:'https://' + p.domain + job.answers.path};
   const prepare = job.command === 'install' ? 'deployment-prepare' : 'deployment-resume-ready';
   if(job.conversationResponder){
+    migrations.find(m=>m.id==='177')!.up(db);
     const gate = {...refs,operation:prepare,mode:'mutate',key:prepare,bindings};
     assert.throws(() => deployment(db,target,gate),/Review the managed workflow/);
     // Represent the already-approved operator record in the isolated database.
     const hash=digest('fictional intent');
     const receipt=db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)');
-    receipt.run(job.runId,'workflow-request',JSON.stringify({hash}),Date.now());
+    receipt.run(job.runId,'workflow-request',JSON.stringify({id:'request',hash}),Date.now());
+    db.prepare(`INSERT INTO launch_approvals(approval_id,tenant_id,client_identity_ref,kind,plan_hash,scope,expires_at,source_message_ref,created_at)
+      VALUES('fixture',?,?,'automation_write',?,?,?,'approval-request:request',?)`).run(target.tenantId,target.ownerSubject,'sha256:'+hash,
+      JSON.stringify({location_id:target.locationId,action:'workflow-create',object_key:'demo'}),
+      new Date(Date.now()+(stopAt==='expired'?-1000:60000)).toISOString(),new Date().toISOString());
     receipt.run(job.runId,'external-approved',JSON.stringify({hash,responderDigest:job.responderDigest,approvalId:'fixture'}),Date.now());
     for(const change of [{agentId:'other'},{translationReceipt:'other'},{responderDigest:digest('wrong')}])
       assert.throws(() => deployment(db,target,{...gate,bindings:{...bindings,...change}}));
   }
+  const revoke = () => db.prepare("UPDATE launch_approvals SET revoked=1 WHERE approval_id='fixture'").run();
   for (const operation of [prepare, 'deployment-open']) {
-    deployment(db, target, {...refs, operation, mode:'mutate', key:operation, bindings});
+    if(stopAt===operation)revoke();
+    const gate = {...refs, operation, mode:'mutate', key:operation, bindings};
+    deployment(db,target,gate);
+    if(stopAt==='replay' && operation==='deployment-open'){
+      revoke();
+      deployment(db,target,{...gate,mode:'observe'});
+      assert.fail('Revoked approval replayed an open receipt');
+    }
   }
+  if(stopAt==='publish')revoke();
   progress(db, target, {...refs, eventId:'publish', bindings:{...bindings, published:true}, final:'Published'});
   return job;
 }
@@ -404,6 +418,18 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     db.close();
   }
 });
+
+for(const stopAt of ['expired','deployment-prepare','deployment-open','replay','publish'] as const){
+  test('managed workflow approval must remain current at '+stopAt, () => {
+    const {db,c,request}=fixture();
+    const target:Profile={...p,conversationResponder:'openclaw'};
+    submit(db,c,target,{...request,approvals:{...approvals,nativeTranslation:false}});
+    assert.throws(()=>publish(db,target,stopAt),/Review the managed workflow/);
+    const expectedGates = stopAt==='deployment-open' ? 1 : (stopAt==='replay'||stopAt==='publish') ? 2 : 0;
+    assert.deepEqual(db.prepare("SELECT COUNT(*) AS n FROM ats_events WHERE eventId LIKE 'gate:%'").get(),{n:expectedGates});
+    assert.deepEqual(db.prepare('SELECT live FROM ats_campaign WHERE id=?').get(c.id),{live:null});
+  });
+}
 
 test('managed CRM Sender Pro can publish a guard-only campaign without a bot or second dispatcher', () => {
   const {db,c,request} = fixture();
