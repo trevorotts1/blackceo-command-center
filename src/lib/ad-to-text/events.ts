@@ -12,6 +12,14 @@ export function field(v:unknown){
  requireThat(typeof v==='string' && v.length>0 && v===v.trim() && v.length<256 && !/[\x00-\x1f]/.test(v),'Missing reference.');
  return v;
 }
+// Match only the reviewed code-like grammar (sms.mjs candidate). A broad
+// four-character-plus-hyphen match misreads ordinary replies such as
+// "same-day" or "free-form" as campaign references and drops continuations.
+const CODE_REFERENCE=/(?<![\p{L}\p{N}_-])[a-z0-9]{4}-(?:[a-z0-9]-[a-z0-9_-]*|[abcdu]?(?![\p{L}\p{N}_]))/giu;
+export function codeReferencePrefixes(body:unknown){
+ if(typeof body!=='string')return [];
+ return Array.from(body.matchAll(CODE_REFERENCE),match=>match[0].slice(0,4).toUpperCase());
+}
 const DAY = 86_400_000;
 const ATTRIBUTION_WINDOW = 30 * DAY;
 const VARIANTS = ['A','B','C','D','U'] as const;
@@ -100,6 +108,14 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  if(!historical && signedUntil>now && (!sameOperator(p,b)||b.replyPermitted!==true||b.suppressed||b.optOut)){
   revokeHandoff(db,p,contact);
  }
+ // Persist an observed human takeover on this exact owned thread so a later
+ // observed release can clear it and re-entry can follow. Never insert a new hold.
+ if(!historical && b.observationOnly!==true && b.owner==='human'){
+  db.prepare(`UPDATE ats_owner SET
+   owner=CASE WHEN owner IN ('suppressed','human-suppressed') THEN 'human-suppressed' ELSE 'human' END,
+   acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
+   .run(at,location,contact,target.id,thread,at);
+ }
  if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
   if(!historical){
    // A new STOP must persist even before enrollment. A human hold survives opt-in.
@@ -131,7 +147,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    p.conversationResponder==='openclaw' && signedUntil>now && !historical && b.observationOnly!==true &&
    b.replyPermitted===true && b.suppressed===false && b.optOut===false && original.id===target.live &&
    responderMatches(p,plan) && continuedThread(db,p,original,b,at);
- const references=Array.from(b.body.matchAll(/\b([A-Z0-9]{4})-/gi),m=>m[1].toUpperCase());
+ const references=codeReferencePrefixes(b.body);
  const matches=[...new Set(references)].map(prefix=>active(db,p,'c.prefix',prefix)).filter((x):x is Run=>!!x);
  const r = historical && references.length ? original : (matches.length === 1 ? matches[0] : undefined);
  const saveInbound = (run: Run, variant: string, decision: string, code: string | null, attribution: string) =>
@@ -272,8 +288,9 @@ export function outcome(db:DB,p:Profile,b:Input){
    'Conflicting review event.',409);
 
  const entry=db.prepare(`SELECT revision,atMs,variant,decision FROM ats_message
-   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND decision IN ('claimed','handoff') AND pilot=?
-   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot) as {revision:number;atMs:number;variant:string;decision:string}|undefined;
+   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND pilot=?
+    AND (decision IN ('claimed','handoff') OR (?=1 AND decision='record-only' AND attribution='registered'))
+   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot,lifecycle?0:1) as {revision:number;atMs:number;variant:string;decision:string}|undefined;
  const prior = db.prepare(`SELECT revision,variant,contact,campaign,thread,currency FROM ats_outcome
    WHERE location=? AND provider=? AND objectType=? AND objectId=? AND pilot=?
    ORDER BY atMs,event LIMIT 1`).get(location,provider,objectType,object,pilot) as {revision:number|null;variant:string;contact:string;campaign:string;thread:string;currency:string}|undefined;
@@ -291,15 +308,28 @@ export function outcome(db:DB,p:Profile,b:Input){
  }
  if ([prior,relatedPayment].some(o=>o && (o.campaign!==c.id || o.contact!==contact || o.thread!==thread ||
     (amount>0&&o.currency!==currency)))) return review('conflicting-object');
- if (lifecycle && entry && !b.historical && !b.recordOnly && !b.reconciled){
+ if (lifecycle && entry && entry.decision!=='record-only' && !b.historical && !b.recordOnly && !b.reconciled){
   const deployment=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(c.id,entry.revision) as Run|undefined;
   if(!deployment||!jobAuthorized(p,c,deployment))return review('account-changed');
   if(kind==='handoff' && entry.decision==='handoff' &&
       (c.live!==deployment.id || p.conversationResponder!=='openclaw' ||
        !responderMatches(p,JSON.parse(deployment.job)) || !ownsEscalation(db,p,deployment,contact,thread,at)))
    return review('unmatched-conversation');
+  if(kind==='handoff-accepted'||kind==='handoff-resolved'){
+   const handoff=db.prepare('SELECT state,contact,thread,changed FROM ats_handoff WHERE campaign=? AND id=?')
+     .get(c.id,object) as {state:string;contact:string;thread:string;changed:number}|undefined;
+   if(!handoff||handoff.contact!==contact||handoff.thread!==thread||handoff.changed>at||
+      (kind==='handoff-accepted'?handoff.state!=='open'&&handoff.state!=='accepted':handoff.state==='resolved'))
+    return review('unmatched-conversation');
+  }
+  if(kind==='handoff'){
+   const handoff=db.prepare('SELECT state,contact,thread FROM ats_handoff WHERE campaign=? AND id=?')
+     .get(c.id,object) as {state:string;contact:string;thread:string}|undefined;
+   if(handoff&&handoff.contact===contact&&handoff.thread===thread&&handoff.state==='resolved')
+    return review('unmatched-conversation');
+  }
  }
- if (lifecycle && (!entry || (b.revision!==undefined&&b.revision!==entry.revision)))return review('unmatched-conversation');
+ if (lifecycle && (!entry || entry.decision==='record-only' || (b.revision!==undefined&&b.revision!==entry.revision)))return review('unmatched-conversation');
  if(kind==='refunded'&&!relatedObjectId)return review('payment-pending');
  if (!entry && !owned) return review('unmatched-conversation');
  if (kind==='refunded' && relatedObjectId && !relatedPayment) return review('payment-pending');
@@ -412,7 +442,7 @@ export function results(db:DB,c:Campaign,q:URLSearchParams){
  // Keep payment and refund objects separate, and deduplicate within a provider.
  const currentOutcomes=`WITH history AS (
    SELECT *,ROW_NUMBER() OVER (PARTITION BY provider,objectType,objectId
-     ORDER BY eventVersion DESC,atMs DESC,event DESC) AS latest
+     ORDER BY atMs DESC,eventVersion DESC,event DESC) AS latest
    FROM ats_outcome WHERE location=@location AND campaign=@campaign AND pilot=@pilot AND atMs<@to
  ), windowed AS (
    SELECT * FROM history WHERE latest=1 AND atMs>=@from AND (@revision IS NULL OR revision=@revision)

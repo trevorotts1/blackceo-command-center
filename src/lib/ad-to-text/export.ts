@@ -5,7 +5,7 @@ import {designKeys,cleanLayout} from './custom';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
-import {permitsNativeResponder} from './store';
+import {Issue,permitsNativeResponder} from './store';
 import type { Answers, Campaign, DB, Profile, Run } from './store';
 import { PLAYBOOK_TEMPLATE } from './playbook-template';
 
@@ -133,15 +133,20 @@ function draftPage(answers: Answers, media?: string): string {
 }
 
 function goalActions(a: Answers): string {
+  const price = a.price ? `State the approved price ${a.price}.`
+    : 'Pricing is unavailable. Do not quote a price. Offer to connect the lead with the owner.';
   switch (a.goal) {
     case 'book':
-      return `Book on calendar ${a.calendarId || PENDING} using ${a.bookingLink || PENDING}. Confirm the approved time zone ${a.timeZone || PENDING}. Count a provider-confirmed appointment once.`;
+      return `Book on calendar ${a.calendarId || PENDING} using ${a.bookingLink || PENDING}. Confirm the approved time zone ${a.timeZone || PENDING}. A sent booking link is pending, not a booked appointment. Offer two actual available times with timezone, recheck availability before booking, reconcile an uncertain reservation before retrying, avoid duplicate confirmations when the calendar already sends them, and count only a matching provider-confirmed appointment once.`;
     case 'qualify':
       return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. Record the decision in ${a.crmField || PENDING}; move confirmed qualified contacts to ${a.stage || PENDING}. Continue with ${a.nextStep || PENDING}. A qualifying answer counts once it is saved to the correct contact.`;
     case 'guide':
-      return `State the approved price ${a.price || PENDING}. Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record the approved next step as assistance. Only a confirmed payment is a sale.`;
-    case 'close':
-      return `State approved price ${a.price || PENDING} and terms ${a.terms || PENDING}. Use ${a.destination || PENDING}. Count a confirmed paid event ${a.successEvent || PENDING} from ${a.paymentSource || PENDING}; reconcile refunds separately.`;
+      return `${price} Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record the approved next step as assistance. Only a confirmed payment is a sale.`;
+    case 'close': {
+      const sale = a.price && a.terms ? `State approved price ${a.price} and terms ${a.terms}.`
+        : `${price} ${a.terms ? `State approved terms ${a.terms}.` : 'Refer questions about terms to the owner.'}`;
+      return `${sale} Use ${a.destination || PENDING}. Count a confirmed paid event ${a.successEvent || PENDING} from ${a.paymentSource || PENDING}; reconcile refunds separately.`;
+    }
     default:
       return 'Choose an outcome with the registered owner before building.';
   }
@@ -160,6 +165,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     if (value) answers[key] = value;
   }
 
+  if (answers.price === PENDING) delete answers.price;
   const activeGoalFields = Object.hasOwn(GOAL_FIELDS, answers.goal) ? GOAL_FIELDS[answers.goal] : [];
   for (const key of GOAL_BINDINGS) if (!activeGoalFields.includes(key)) delete answers[key];
   if (String(answers.voice || '').toLowerCase() !== 'custom') delete answers.custom;
@@ -205,10 +211,12 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
   const goals = goalActions(answers);
 
   const entries: Entry[] = [];
-  const asset = answers.assetId && ['3','6','7'].includes(answers.style) ? db.prepare('SELECT mime, data FROM ats_asset WHERE id=? AND campaign=?')
+  const photoStyle = ['3','6','7'].includes(answers.style) && !!answers.assetId;
+  const asset = photoStyle ? db.prepare("SELECT a.mime, a.data FROM ats_asset a JOIN ats_asset_purpose m ON m.asset=a.id AND m.purpose='photo' WHERE a.id=? AND a.campaign=?")
     .get(answers.assetId, c.id) as { mime: string; data: Buffer } | undefined : undefined;
   const extensions = new Map([['image/png','png'], ['image/jpeg','jpg'], ['image/webp','webp']]);
   const extension = asset && extensions.get(asset.mime);
+  if (photoStyle && !extension) throw new Issue('Approved page image unavailable.',409);
   const imageName = extension ? 'campaign-image.' + extension : undefined;
   if (asset && imageName) entries.push(['page/' + imageName, asset.data]);
 
@@ -264,7 +272,16 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     };
   });
 
-  const firstTurn = 'Read the first incoming text, answer the question using approved facts, and ask naturally for a first name only if missing. If the lead declines or opts out, stop the campaign follow-up. If a person takes the conversation, keep the bot inactive until that person intentionally releases ownership.';
+  const firstTurn = [
+    'Use only facts the owner approved for this revision. Never invent facts, price, availability or payment status.',
+    'Read the first incoming text, answer the question using approved facts, and ask naturally for a first name only if missing.',
+    'Adapt the suggested reply to the contact and history. Use a known or preferred name without asking. Otherwise ask once after giving value.',
+    'If they decline to share a name, continue without asking again. If a booking requires it, explain why and offer human help.',
+    'If a requested price or service is unknown or unavailable, say so and offer to connect the lead with the owner.',
+    'Only a refusal of the offer counts as a decline. If the lead declines or opts out, stop the campaign follow-up.',
+    'Stop selling at clear refusal, opt-out or success. If the lead declines twice or six turns stay unresolved, pause and hand over to the owner.',
+    'If a person takes the conversation, keep the bot inactive until that person intentionally releases ownership.',
+  ].join(' ');
   const eligibility = 'Use the exact inbound line and SMS channel. Claim one complete registered campaign code for the active deployment. Honor suppression, time limits, previous claims, re-entry choice and human ownership. Holds and ambiguous codes require review without proceeding to activation.';
   const tracking = 'Record variant and contact only from an accepted inbound message. Deduplicate provider message and outcome IDs. Reconcile missed deliveries within the location. Log repeat and ambiguous claims separately. Never send a reply from the reporting worker.';
   const recovery = [

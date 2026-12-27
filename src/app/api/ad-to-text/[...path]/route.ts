@@ -97,7 +97,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     }).immediate());
    }
    if(path.length===2 && path[0]==='assets'){
-    const asset=db.prepare('SELECT data,mime,campaign FROM ats_asset WHERE id=?').get(path[1]) as {data:Buffer;mime:string;campaign:string}|undefined;
+    const asset=db.prepare("SELECT a.data,a.mime,a.campaign FROM ats_asset a JOIN ats_asset_purpose m ON m.asset=a.id AND m.purpose IN ('photo','art') WHERE a.id=?").get(path[1]) as {data:Buffer;mime:string;campaign:string}|undefined;
     requireThat(asset,'Image unavailable.',404);
     campaign(db,p,asset.campaign);
     return new Response(new Uint8Array(asset.data),{headers:{...headers,'Content-Type':asset.mime}});
@@ -114,7 +114,8 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   }
   if(action==='assets'){
    const raw=await body(req,10*1024*1024+65536);
-   const data=await new Response(new Uint8Array(raw),{headers:{'Content-Type':req.headers.get('content-type')||''}}).formData();
+   const data=await new Response(new Uint8Array(raw),{headers:{'Content-Type':req.headers.get('content-type')||''}}).formData()
+     .catch(()=>{throw new Issue('Use a single JPG, PNG or WebP image.',400);});
    const file=data.get('file'),id=field(data.get('campaignId'));
    campaign(db,p,id);
    requireThat(file && typeof file!=='string'&&file.size<=10*1024*1024,'Choose a photo under 10 MB.');

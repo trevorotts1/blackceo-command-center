@@ -35,10 +35,18 @@ export function customDesign(answers: Answers) {
 }
 
 
-export function questionAt(step: number, goal: string) {
+// The destination prompts depend on the goal. Preserve the rest of the
+// interview history, including cursors saved by older clients.
+export function sameBranch(step: number, from?: string, to?: string) {
+  return step !== goalsAt || from === to;
+}
+
+export function questionAt(step: number, goal?: string) {
   const question = steps[step];
-  if (step !== goalsAt || goal === 'book') return question;
-  const alternate = source.alternateDestination[goal === 'qualify' ? 0 : 1];
+  if (step !== goalsAt) return question;
+  const alternate = goal === 'qualify' ? source.alternateDestination[0]
+    : goal === 'guide' || goal === 'close' ? source.alternateDestination[1] : undefined;
+  if (!alternate) return question;
   return {
     ...question, ...alternate,
     title: goal === 'close' ? 'How should your AI help someone buy?' : alternate.title,
@@ -162,6 +170,21 @@ export function promptIssue(step: number, key: string, a: Answers, session: Sess
 
 export function firstMissing(step: number, answers: Answers, session: Session) {
   return promptsAt(step, answers).find(key => promptIssue(step, key, answers, session));
+}
+
+/**
+ * Where a saved draft resumes when this browser has no valid field cursor:
+ * the first unanswered prompt at or after the saved step, never an already
+ * answered prompt in a completed step. Once every prompt is fulfilled, resume
+ * at the review step.
+ */
+export function firstMissingPosition(step: number, answers: Answers, session: Session) {
+  const start = Math.min(reviewStep, Math.max(0, Number.isInteger(step) ? step : 0));
+  for (let target = start; target <= reviewStep; target++) {
+    const key = firstMissing(target, answers, session);
+    if (key) return { step: target, key };
+  }
+  return { step: reviewStep, key: promptsAt(reviewStep, answers)[0] };
 }
 
 export function issueAt(step: number, answers: Answers, session: Session): string | undefined {

@@ -944,8 +944,14 @@ function parseSkillMeta(skillPath: string): { name: string; description: string 
 // Null is an internal skill excluded from intent matching. Empty arrays
 // retain their existing meaning for legacy maps (globally available).
 type SkillDeptMap = Map<string, string[] | null>;
+interface ProductTrigger {
+  slug: string;
+  client_facing: boolean;
+  intent_triggers?: unknown;
+  roles?: unknown;
+}
 type DeptMapResolution =
-  | { kind: 'ok'; path: string; map: SkillDeptMap }
+  | { kind: 'ok'; path: string; map: SkillDeptMap; catalog?: ProductTrigger[] }
   | { kind: 'absent'; searched: string[] }
   | { kind: 'unresolvable'; path: string; reason: string };
 
@@ -996,7 +1002,9 @@ function resolveSkillDeptMap(): DeptMapResolution {
   if (!map) {
     return { kind: 'unresolvable', path: target, reason: 'dept map has no usable skill→department entries' };
   }
-  return { kind: 'ok', path: target, map };
+  const data = raw as { artifact?: unknown; skills?: unknown };
+  const catalog = data.artifact === 'skill-department-map' && Array.isArray(data.skills) ? data.skills : undefined;
+  return { kind: 'ok', path: target, map, catalog };
 }
 
 /**
@@ -1181,10 +1189,10 @@ function skillCorrespondsToBound(c: { name: string; location: string }, bound: B
 
 /**
  * Query the assigned agent's skill bindings (agent_skills ⋈ skills, enabled only).
- * Returns [] on any DB error — the binding filter is additive and must never
+ * Except during strict routing, return [] on DB error. The filter must never
  * break the dispatch hot path (mirrors matchSkillsForTask's degrade-to-[] ethos).
  */
-function queryBoundSkillsForAgent(agentId: string | null | undefined): BoundSkill[] {
+function queryBoundSkillsForAgent(agentId: string | null | undefined, strict = false): BoundSkill[] {
   if (!agentId) return [];
   try {
     return queryAll<{ id: string; slug: string; name: string; source_path: string | null }>(
@@ -1195,6 +1203,7 @@ function queryBoundSkillsForAgent(agentId: string | null | undefined): BoundSkil
       [agentId],
     ).map((r) => ({ id: r.id, slug: r.slug, name: r.name, sourcePath: r.source_path }));
   } catch (err) {
+    if (strict) throw err;
     // The skills tables may not exist yet on an un-migrated box (pre-114). That is
     // fine — bindings simply don't constrain the search there.
     console.debug('[context-pack] queryBoundSkillsForAgent degraded:', (err as Error).message);
@@ -1236,6 +1245,7 @@ function applySkillBindings(
 }
 
 interface SkillDependencyAnalysis {
+  numberedCatalog: boolean;
   files: string[];
   brokenLinks: string[];
   map: SkillDeptMap | null;
@@ -1262,12 +1272,12 @@ function skillResolutionAllowsHandoff(r: SkillResolution): boolean {
  *   6. roots exist but hold no SKILL.md               → no_skills_installed
  *   7. otherwise                                      → ok
  */
-function analyzeSkillDependencies(agentId?: string | null): SkillDependencyAnalysis {
+function analyzeSkillDependencies(agentId?: string | null, strict = false): SkillDependencyAnalysis {
   const roots = skillSearchRoots();
   const { files, brokenLinks } = findSkillFiles(roots);
   const mapState = resolveSkillDeptMap();
   const map = mapState.kind === 'ok' ? mapState.map : null;
-  const bound = queryBoundSkillsForAgent(agentId);
+  const bound = queryBoundSkillsForAgent(agentId, strict);
 
   const metas = files
     .map((file) => ({ file, meta: parseSkillMeta(file) }))
@@ -1337,7 +1347,37 @@ function analyzeSkillDependencies(agentId?: string | null): SkillDependencyAnaly
     resolution = { status: 'ok', detail: '', missingPaths: [] };
   }
 
-  return { files, brokenLinks, map, bound, resolution };
+  return { files, brokenLinks, map, bound, resolution, numberedCatalog: mapState.kind === 'ok' && !!mapState.catalog };
+}
+
+/** A verbatim task-mode request, never a title substring or an inferred skill. */
+export function exactFunnelFallback(title: string, description: string) {
+  const phrase = title.trim().toLowerCase();
+  if (!phrase || phrase !== description.trim().toLowerCase()) return null;
+  const state = resolveSkillDeptMap();
+  if (state.kind !== 'ok' || !state.catalog) return null;
+  const hits = state.catalog.filter(row => Array.isArray(row.intent_triggers) &&
+    row.intent_triggers.some(t => typeof t === 'string' && t.trim().toLowerCase() === phrase));
+  if (hits.length !== 1) return null;
+  const row = hits[0];
+  if (!row.client_facing || !['signature-funnel', 'ultimate-funnel-ai'].includes(row.slug) ||
+      !Array.isArray(row.roles)) return null;
+  const primary = row.roles.filter(r => r?.primary === true);
+  if (primary.length !== 1 || typeof primary[0].dept !== 'string') return null;
+  const department = canonicalDeptSlug(primary[0].dept);
+  if (!department || !state.map.get(row.slug)?.includes(department)) return null;
+  return {
+    department,
+    availableTo(agentId: string) {
+      let analysis: SkillDependencyAnalysis;
+      try { analysis = analyzeSkillDependencies(agentId, true); } catch { return false; }
+      const { files, bound, resolution, map } = analysis;
+      if (resolution.status !== 'ok' || !map?.get(row.slug)?.includes(department)) return false;
+      const installed = files.filter(file => parseSkillMeta(file)?.name === row.slug);
+      return installed.length === 1 && (!bound.length || bound.some(skill =>
+        skillCorrespondsToBound({ name: row.slug, location: installed[0] }, skill)));
+    },
+  };
 }
 
 /**
@@ -1408,7 +1448,19 @@ export async function matchSkillsForTask(
     }
     if (files.length === 0) return [];
 
-    const deptCanon = task.department ? canonicalDeptSlug(task.department) : null;
+    let deptCanon = task.department ? canonicalDeptSlug(task.department) : null;
+    // Auto-routing can persist a workspace display name instead of its slug.
+    // Resolve only the selected agent's own active workspace, never a guessed label.
+    if (analysis.numberedCatalog && opts?.agentId && deptCanon?.includes(' ')) {
+      const workspace = queryOne<{ name: string; slug: string }>(
+        'SELECT w.name, w.slug FROM agents a JOIN workspaces w ON w.id = a.workspace_id WHERE a.id = ? AND w.archived_at IS NULL',
+        [opts.agentId],
+      );
+      if (workspace && workspace.name.trim().toLowerCase() === deptCanon &&
+          workspace.slug === deptCanon.replace(/ /g, '-')) {
+        deptCanon = canonicalDeptSlug(workspace.slug);
+      }
+    }
 
     let candidates: SkillCandidate[] = [];
     for (const file of files) {

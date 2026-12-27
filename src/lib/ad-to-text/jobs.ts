@@ -128,10 +128,11 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  if(!rows.length)rows.push(c);
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
+ const liveJob=live&&JSON.parse(live.job);
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:live?.revision,inboundIssue:live ? inboundIssue(db,p,c.id,live.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
+  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
  requireThat(raw && typeof raw==='object' && !Array.isArray(raw) && Object.keys(raw).length<100,'Please shorten your answers.');
@@ -520,7 +521,8 @@ export function certify(db:DB,p:Profile,b:Body){
  const refs=b.evidence as Record<string,string>;
  requireThat(refs && ['folder','page','workflow',external(job.conversationResponder)?'responderBinding':'nativeTranslation','firstTurn','secondTurn','device','goal','isolation','recovery','reviewer'].every(k=>typeof refs[k]==='string'&&refs[k].trim()),'Missing evidence.');
  requireThat(!locked(db,c.id),'Finish your transfer first.',409);
- requireThat(kit.length===4 && ['A','B','C','D'].every((v,i)=>kit.some((k:Record<string,string|number>)=>k.variant===v&&k.width===1080&&k.height===(i<2?1920:1080)&&k.headline&&k.body&&safeHttps(String(k.imageUrl))&&safeHttps(String(k.url))&&new URL(String(k.url)).searchParams.get('creative')===v&&new URL(String(k.url)).origin==='https://'+p.domain&&new URL(String(k.url)).searchParams.getAll('creative').length===1&&new URL(String(k.url)).searchParams.getAll('revision').length===1&&new URL(String(k.url)).pathname===job.answers.path&&new URL(String(k.url)).searchParams.get('revision')===String(job.revision))),'Finish your four ads first.');
+ const hasCopy=(k:Record<string,unknown>)=>typeof k.headline==='string'&&typeof k.body==='string'&&k.headline.trim().length>0&&k.body.trim().length>0;
+ requireThat(kit.length===4 && ['A','B','C','D'].every((v,i)=>kit.some((k:Record<string,string|number>)=>k.variant===v&&k.width===1080&&k.height===(i<2?1920:1080)&&hasCopy(k)&&safeHttps(String(k.imageUrl))&&safeHttps(String(k.url))&&new URL(String(k.url)).searchParams.get('creative')===v&&new URL(String(k.url)).origin==='https://'+p.domain&&new URL(String(k.url)).searchParams.getAll('creative').length===1&&new URL(String(k.url)).searchParams.getAll('revision').length===1&&new URL(String(k.url)).pathname===job.answers.path&&new URL(String(k.url)).searchParams.get('revision')===String(job.revision))),'Finish your four ads first.');
  requireThat(new Set(kit.map((k:{imageUrl:string})=>k.imageUrl)).size===4,'Four distinct images are needed.');
  const certification='certified:'+(JSON.parse(r.bindings).transferId||'original');
  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,certification,JSON.stringify(b),Date.now());

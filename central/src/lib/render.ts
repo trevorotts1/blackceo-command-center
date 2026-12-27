@@ -6,7 +6,7 @@ import { browser, draftIssue } from '../templates/browser';
 
 const pageKeys = new Set(['visitScope', 'prefix', 'number', 'publicBase', 'revision', 'companyName', 'answers']);
 const answerKeys = new Set([
-  'style', 'offer', 'founder', 'facts', 'draft', 'domain', 'path', 'quote', 'attribution',
+  'style', 'offer', 'founder', 'facts', 'draft', 'domain', 'path', 'quote', 'attribution', 'quoteRights',
   'customLayout', 'customAlign', 'customHierarchy', 'customSpacing', 'customCtaShape', 'customCtaPosition',
   'customBackground', 'customButton', 'customHeadline', 'customSupporting',
 ]);

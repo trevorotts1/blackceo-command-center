@@ -1,9 +1,10 @@
 import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign, createHash } from 'node:crypto';
+import { generateKeyPairSync, sign, createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { POST, DELETE } from '../../src/app/api/ad-to-text/stage/route';
+import { POST as routePOST } from '../../src/app/api/ad-to-text/[...path]/route';
 import { getDb } from '../../src/lib/db';
 import { setup, create, campaign, campaign as getCampaign } from '../../src/lib/ad-to-text/store';
 import { signTenantGrant, TENANT_SESSION_COOKIE } from '../../src/lib/auth/tenant-context';
@@ -54,4 +55,107 @@ test('route DELETE is an audited abandoned state with retained row; bad auth sti
  const ok=await DELETE(req(null,{method:'DELETE',query:'?campaignId='+CAMPAIGN+'&revision=3'})); assert.equal(ok.status,200); const j=await ok.json(); assert.equal(j.abandoned,true); assert.equal(j.state,'abandoned');
  const row:any=db.prepare('SELECT state,abandonedAt,abandonedBy FROM ats_stage WHERE stagingId=?').get(j.stagingId); assert.equal(row.state,'abandoned'); assert.ok(Number.isInteger(row.abandonedAt)); assert.equal(row.abandonedBy,OWNER_SUBJECT);
  assert.equal((db.prepare('SELECT count(*) c FROM ats_run').get() as any).c,0);
+});
+
+test('delegated malformed multipart upload is a 400 client refusal, not a 500', async () => {
+ const previous = Object.fromEntries(['AD_TO_TEXT_LOCATIONS', 'AD_TO_TEXT_RELEASE', 'AD_TO_TEXT_RELEASE_PUBLIC_KEY',
+   'AD_TO_TEXT_RELEASE_SIGNATURE', 'AD_TO_TEXT_SERVICE_KEYS', 'AD_TO_TEXT_ENABLED'].map(k => [k, process.env[k]]));
+ try {
+  Object.assign(process.env, {
+   AD_TO_TEXT_LOCATIONS: loc, AD_TO_TEXT_RELEASE: releaseRaw, AD_TO_TEXT_SERVICE_KEYS: svc,
+   AD_TO_TEXT_RELEASE_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+   AD_TO_TEXT_RELEASE_SIGNATURE: releaseSig, AD_TO_TEXT_ENABLED: '1',
+  });
+  db.exec('CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE)');
+  db.exec('CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, company_id TEXT, archived_at TEXT)');
+  db.prepare('INSERT OR IGNORE INTO companies (id,name,slug) VALUES (?,?,?)').run(p.companyId, p.companyName, p.companyId);
+  db.prepare('INSERT OR IGNORE INTO workspaces (id,name,slug,company_id,archived_at) VALUES (?,?,?,?,NULL)')
+    .run(p.workspaceId, 'Marketing', p.workspaceId, p.companyId);
+  db.prepare('UPDATE workspaces SET company_id=?, archived_at=NULL WHERE id=?').run(p.companyId, p.workspaceId);
+  const grant = 'browser-grant-fixture';
+  db.exec('CREATE TABLE IF NOT EXISTS ats_portal_grant (id TEXT PRIMARY KEY, release TEXT NOT NULL, expires INTEGER NOT NULL)');
+  db.prepare('INSERT OR REPLACE INTO ats_portal_grant VALUES (?,?,?)')
+    .run(sha(grant), sha(releaseRaw), Date.now() + 60000);
+  const raw = JSON.stringify({
+   grant, method: 'POST', path: 'assets', query: '', contentType: 'multipart/form-data; boundary=bad',
+   payload: Buffer.from('--bad\r\n').toString('base64'), serviceScope: scope,
+   requestNonce: '0123456789abcdef0123456789abcdef',
+  });
+  const stamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', keys.PORTAL).update(['ats.v2', 'portal', stamp, raw].join('\n')).digest('hex');
+  const url = new URL('https://' + HOST + '/api/ad-to-text/portal');
+  const headers = new Headers({ host: HOST, 'content-type': 'application/json', 'x-ats-time': stamp, 'x-ats-signature': signature });
+  const req: any = {
+   method: 'POST', url: url.href, nextUrl: { searchParams: url.searchParams }, headers,
+   body: new Request(url.href, { method: 'POST', body: raw }).body, cookies: { get: () => undefined },
+  };
+  const res = await routePOST(req, { params: Promise.resolve({ path: ['portal'] }) });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'Use a single JPG, PNG or WebP image.' });
+ } finally {
+  for (const [key, value] of Object.entries(previous)) {
+   if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+ }
+});
+
+test('delegated asset GET serves only photo and art assets, never a private mockup', async () => {
+ const previous = Object.fromEntries(['AD_TO_TEXT_LOCATIONS', 'AD_TO_TEXT_RELEASE', 'AD_TO_TEXT_RELEASE_PUBLIC_KEY',
+   'AD_TO_TEXT_RELEASE_SIGNATURE', 'AD_TO_TEXT_SERVICE_KEYS', 'AD_TO_TEXT_ENABLED'].map(k => [k, process.env[k]]));
+ try {
+  Object.assign(process.env, {
+   AD_TO_TEXT_LOCATIONS: loc, AD_TO_TEXT_RELEASE: releaseRaw, AD_TO_TEXT_SERVICE_KEYS: svc,
+   AD_TO_TEXT_RELEASE_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+   AD_TO_TEXT_RELEASE_SIGNATURE: releaseSig, AD_TO_TEXT_ENABLED: '1',
+  });
+  db.exec('CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE)');
+  db.exec('CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, company_id TEXT, archived_at TEXT)');
+  db.prepare('INSERT OR IGNORE INTO companies (id,name,slug) VALUES (?,?,?)').run(p.companyId, p.companyName, p.companyId);
+  db.prepare('INSERT OR IGNORE INTO workspaces (id,name,slug,company_id,archived_at) VALUES (?,?,?,?,NULL)')
+    .run(p.workspaceId, 'Marketing', p.workspaceId, p.companyId);
+  db.prepare('UPDATE workspaces SET company_id=?, archived_at=NULL WHERE id=?').run(p.companyId, p.workspaceId);
+  const grant = 'browser-grant-assets-fixture';
+  db.exec('CREATE TABLE IF NOT EXISTS ats_portal_grant (id TEXT PRIMARY KEY, release TEXT NOT NULL, expires INTEGER NOT NULL)');
+  db.prepare('INSERT OR REPLACE INTO ats_portal_grant VALUES (?,?,?)')
+    .run(sha(grant), sha(releaseRaw), Date.now() + 60000);
+  const assets = [
+   { id: '00000000-0000-4000-8000-0000000000a1', purpose: 'photo', data: 'photo-bytes' },
+   { id: '00000000-0000-4000-8000-0000000000a2', purpose: 'art', data: 'art-bytes' },
+   { id: '00000000-0000-4000-8000-0000000000a3', purpose: 'mockup', data: 'private-mockup-bytes' },
+  ];
+  for (const asset of assets) {
+   db.prepare('INSERT OR REPLACE INTO ats_asset VALUES (?,?,?,?)')
+     .run(asset.id, CAMPAIGN, 'image/webp', Buffer.from(asset.data));
+   db.prepare('INSERT OR REPLACE INTO ats_asset_purpose VALUES (?,?)').run(asset.id, asset.purpose);
+  }
+  const getAsset = async (id: string, nonce: string) => {
+   const raw = JSON.stringify({
+    grant, method: 'GET', path: 'assets/' + id, query: '', contentType: '', payload: '',
+    serviceScope: scope, requestNonce: nonce,
+   });
+   const stamp = String(Math.floor(Date.now() / 1000));
+   const signature = createHmac('sha256', keys.PORTAL).update(['ats.v2', 'portal', stamp, raw].join('\n')).digest('hex');
+   const url = new URL('https://' + HOST + '/api/ad-to-text/portal');
+   const headers = new Headers({ host: HOST, 'content-type': 'application/json', 'x-ats-time': stamp, 'x-ats-signature': signature });
+   const req: any = {
+    method: 'POST', url: url.href, nextUrl: { searchParams: url.searchParams }, headers,
+    body: new Request(url.href, { method: 'POST', body: raw }).body, cookies: { get: () => undefined },
+   };
+   return await routePOST(req, { params: Promise.resolve({ path: ['portal'] }) });
+  };
+  const photo = await getAsset(assets[0].id, 'a'.repeat(31) + '1');
+  assert.equal(photo.status, 200);
+  assert.equal(photo.headers.get('content-type'), 'image/webp');
+  assert.equal(await photo.text(), 'photo-bytes');
+  const art = await getAsset(assets[1].id, 'a'.repeat(31) + '2');
+  assert.equal(art.status, 200);
+  assert.equal(await art.text(), 'art-bytes');
+  const mockup = await getAsset(assets[2].id, 'a'.repeat(31) + '3');
+  assert.equal(mockup.status, 404);
+  assert.deepEqual(await mockup.json(), { error: 'Image unavailable.' });
+ } finally {
+  for (const [key, value] of Object.entries(previous)) {
+   if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+ }
 });

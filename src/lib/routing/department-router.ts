@@ -1418,8 +1418,20 @@ export async function comDispatch(
   if (pickFrom.length === 0) {
     return catchAllAssignment(agents, departments, 'The cleared department has no eligible team', task.source_reference ?? null);
   }
-  const { pick, observation: enginePick } = await pickDepartmentInternal(task, pickFrom, { tiebreakSeam, agentHint: task.agent_hint });
+  const { pick: original, observation: enginePick } = await pickDepartmentInternal(task, pickFrom, { tiebreakSeam, agentHint: task.agent_hint });
   if (observationOut) observationOut.observation = enginePick;
+  // Only a last-resort, unscoped task may use a unique registered funnel trigger.
+  // An explicit General Task request or a model decision to use it stays final.
+  let pick = original;
+  const fallback = original.generalBy === 'last-resort' && !task.workspace_id && !task.department_teams?.length &&
+    description.trim() && title.trim().toLowerCase() === description.trim().toLowerCase()
+    ? (await import('@/lib/context-pack')).exactFunnelFallback(title, description) : null;
+  if (fallback) {
+    const owners = pickFrom.filter(d => canonicalDeptSlug(d.slug || d.id) === fallback.department);
+    if (owners.length === 1 && !isCatchAllWorkspace({ slug: fallback.department, name: owners[0].name })) {
+      pick = { department: owners[0], method: 'keyword', confidence: 1, note: 'Exact installed funnel trigger' };
+    }
+  }
   if (!pick.department) {
     console.log(`[DepartmentRouter] ${pick.note} — routing to General Task catch-all`);
     const why = pick.generalBy === 'decision' ? 'Model pick chose General Task: the task fits no listed department' : 'No eligible department match';
@@ -1442,12 +1454,12 @@ export async function comDispatch(
     if (observationOut) observationOut.hold = hold;
     return null;
   }
-  if (agent) {
+  if (agent && (!fallback || fallback.availableTo(agent.id))) {
     const base = pick.method === 'keyword' ? keywordScore(`${title} ${description}`, bestDept.keywords, bestDept.name) : pick.confidence;
     return withEngineReceipt(pick.method, enginePick, {
       agentId: agent.id,
       agentName: agent.name,
-      department: bestDept.name,
+      department: fallback?.department ?? bestDept.name,
       method: pick.method === 'sop' || pick.method === 'model' ? 'semantic' : pick.method, confidence: pick.confidence, workspaceId: agent.workspace_id, ...(specialty ? { specialty } : {}),
       score: base * urgencyMultiplier(priority) * (bestDept.priority / 10),
       reason: `${pick.note} → ${specialty ? 'live department head' : 'least-loaded role-fit agent'} selected (load: ${agent.active_tasks} tasks)`,

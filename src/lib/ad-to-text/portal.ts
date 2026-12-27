@@ -114,7 +114,7 @@ export function delegate(db:DB,base:URL,b:Record<string,unknown>){
 }
 export async function renderPage(p:Profile,job:Record<string,any>,photoUrl:unknown){
  requireThat(job.command==='install'&&!job.adoptionOnly&&typeof photoUrl==='string'&&(!photoUrl||safeHttps(photoUrl)),denied,409)
- const fields=['style','offer','founder','facts','draft','domain','path','quote','attribution','customLayout','customAlign',
+ const fields=['style','offer','founder','facts','draft','domain','path','quote','attribution','quoteRights','customLayout','customAlign',
   'customHierarchy','customSpacing','customCtaShape','customCtaPosition','customBackground','customButton','customHeadline','customSupporting']
  const {visitScope,prefix,number,publicBase,revision}=job
  const answers=Object.fromEntries(fields.map(k=>[k,job.answers[k]??'']))
