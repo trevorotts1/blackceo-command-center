@@ -4,6 +4,7 @@ export type Answers = Record<string, string>;
 export type Draft = { id: string; revision: number; step: number; answers: Answers; status: string; prefix: string; runId?: string };
 export type KitItem = { variant: string; headline: string; body: string; url: string; imageUrl: string; width: number; height: number };
 export type Session = {
+  requiresNativeTranslation?: boolean;
   pilotEveryMessage?: boolean;
   inboundIssue?: {reason: 'delivery_readback_missing'; observed: number};
   liveRevision?: number;
