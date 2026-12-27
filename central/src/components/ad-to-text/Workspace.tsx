@@ -388,8 +388,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     await editAction(async () => {
       const missing = steps.map((_, i) => issueAt(i, answerRef.current, session)).find(Boolean);
       if (missing) { setError(missing); return; }
-      if (!approval.plan || !approval.nativeTranslation || !approval.crmWrites || !approval.publish) {
-        setError('Approve the plan, AI instructions, CRM changes and publication first.');
+      if (!approval.plan || (session.requiresNativeTranslation!==false && !approval.nativeTranslation) || !approval.crmWrites || !approval.publish) {
+        setError('Review and approve the campaign actions shown first.');
         return;
       }
       const art = artVariants.map(variant => answerRef.current['art' + variant]).filter(Boolean);
@@ -403,7 +403,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       }
       if (approval.paidGeneration && (!capCents || capCents > 10000000)) { setError('Enter a creative spending cap between $0.01 and $100,000.'); return; }
       if (!await save(reviewStep, { force: true, prune: true })) return;
-      const { runId } = await write<{ runId: string }>('/submit', csrf, { campaignId: id, revision: draftRef.current.revision, approvals: approval, capCents });
+      const { runId } = await write<{ runId: string }>('/submit', csrf, { campaignId: id, revision: draftRef.current.revision, approvals: { ...approval, nativeTranslation:session.requiresNativeTranslation!==false && approval.nativeTranslation }, capCents });
       const staged = { ...draftRef.current, status: 'Building', runId };
       previousApproval.current = emptyApprovals;
       setApproval(emptyApprovals);

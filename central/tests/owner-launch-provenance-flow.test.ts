@@ -247,6 +247,13 @@ test('full signed CC portal-start → authorize → enter gives guideBase and gu
   const g = await h.call('guides/offer.mp4', {token, range: 'bytes=0-1023'});
   assert.equal(g.status, 206);
   assert.deepEqual(Buffer.from(await g.arrayBuffer()), guide.assetBytes.get('offer.mp4')!.subarray(0, 1024));
+  const calls = h.fetchCalls.length;
+  const invalid = await h.call('guides/offer.mp4', {token, range: 'bytes=999999999999-'});
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('content-range'), 'bytes */' + guide.assetBytes.get('offer.mp4')!.length);
+  assert.equal((await h.call('guides/not-a-real-guide.mp4', {token})).status, 404);
+  assert.equal((await h.call('session', {token})).status, 403, 'workspace header still required');
+  assert.equal(h.fetchCalls.length, calls, 'rejected requests must not fetch media');
 });
 
 test('legacy unmarked session is text-only: no assertion → no guideBase and guide GET 404', async () => {

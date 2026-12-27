@@ -141,11 +141,11 @@ test('unknown clip returns 404 with the written-guide message', async () => {
   assert.equal(h.fetchCalls.length, 0);
 });
 
-test('names outside the native lowercase guide grammar never serve media: 403 without x-ats-workspace, 404 with it', async () => {
-  for (const name of ['guides/Offer.mp4', 'guides/offer.txt', 'guides/index.json']) {
+test('invalid guide names return 404 with or without a workspace header and never serve media', async () => {
+  for (const name of ['guides/not-a-real-guide.mp4', 'guides/Offer.mp4', 'guides/offer.txt', 'guides/index.json']) {
     h.fetchCalls.length = 0;
     const noWorkspace = await h.call(name);
-    assert.equal(noWorkspace.status, 403, name + ' without x-ats-workspace');
+    assert.equal(noWorkspace.status, 404, name + ' without x-ats-workspace');
     assert.notEqual((noWorkspace.headers.get('content-type') || '').slice(0, 6), 'video/');
     const withWorkspace = await h.call(name, { headers: { 'x-ats-workspace': 'tab' } });
     assert.equal(withWorkspace.status, 404, name + ' with x-ats-workspace');

@@ -26,7 +26,10 @@ export async function session(req:NextRequest,path:string){
  const site=req.headers.get('sec-fetch-site')
  check(!site||site==='same-origin'||(site==='none'&&req.method==='GET'))
  const native=req.method==='GET'&&/^(guides\/[a-z]+\.(jpg|mp4|vtt)|assets\/[a-f0-9-]{36}|campaigns\/[a-f0-9-]{36}\/export)$/.test(path)
- if(!native)check(hash(req.headers.get('x-ats-workspace')||'')===s.tab_hash)
+ // Invalid guide names are unavailable even to a signed-in player. Keep the
+ // workspace check and never treat these requests as native media reads.
+ if(!native)check(hash(req.headers.get('x-ats-workspace')||'')===s.tab_hash,
+  req.method==='GET'&&path.startsWith('guides/')?404:403)
  if(req.method!=='GET'){
   check(req.headers.get('origin')===origin())
   if(path!=='exchange')check(req.headers.get('x-ats-csrf')===csrf(s))
