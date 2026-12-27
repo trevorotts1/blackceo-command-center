@@ -25,7 +25,7 @@ import json
 import os
 import time
 from datetime import datetime
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import quote, unquote, unquote_plus, urlsplit, urlunsplit
 
 import owner_only_pilot_observation_decision as observation_decision
 
@@ -351,6 +351,51 @@ def _parse_expected_target(value):
     return u.hostname, int(port), db
 
 
+def _is_neon_direct_host(host):
+    if not isinstance(host, str) or host != host.strip():
+        return False
+    name = host.lower()
+    if name.endswith("."):
+        name = name[:-1]
+    if not name.endswith(".neon.tech") or len(name) <= len(".neon.tech"):
+        return False
+    import re
+    labels = name.split(".")
+    if not re.fullmatch(r"ep-[a-z0-9-]*[a-z0-9]", labels[0]):
+        return False
+    if any(not label or any(ch.isspace() for ch in label) for label in labels):
+        return False
+    for label in labels:
+        if (label in ("pooler", "-pooler") or label.endswith("-pooler")
+                or label.startswith("pooler-") or "-pooler-" in label):
+            return False
+    return True
+
+
+def _is_existing_file(path):
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        return os.path.isfile(path)
+    except Exception:
+        return False
+
+
+def _raw_query_items(query):
+    items = []
+    if not query:
+        return items
+    for segment in query.split("&"):
+        if segment == "":
+            continue
+        if "=" in segment:
+            raw_key, raw_value = segment.split("=", 1)
+        else:
+            raw_key, raw_value = segment, ""
+        items.append((raw_key, raw_value, segment))
+    return items
+
+
 def _validate_operator_url(url, expected_target, allow_local_insecure=False):
     _need(isinstance(url, str) and url.strip() == url and url, "operator database URL is missing")
     p = urlsplit(url)
@@ -363,20 +408,51 @@ def _validate_operator_url(url, expected_target, allow_local_insecure=False):
     eh, ep, ed = _parse_expected_target(expected_target)
     _need(p.hostname.lower() == eh.lower() and port == ep and db == ed,
           "operator URL target does not equal OWNER_ONLY_PILOT_OPERATOR_EXPECTED_TARGET")
-    q = parse_qsl(p.query, keep_blank_values=True)
-    qd = dict(q)
-    _need(len(qd) == len(q), "duplicate operator URL option")
+    items = _raw_query_items(p.query)
+    qd = {}
+    for raw_key, raw_value, _segment in items:
+        key = unquote_plus(raw_key)
+        _need(key not in qd, "duplicate operator URL option")
+        qd[key] = raw_value
     _need(set(qd) <= {"sslmode", "sslrootcert", "channel_binding"},
           "operator URL may only carry sslmode, sslrootcert and channel_binding")
     local = bool(allow_local_insecure) and p.hostname in ("127.0.0.1", "localhost", "::1")
+    neon_direct = _is_neon_direct_host(p.hostname)
+    sslmode = unquote_plus(qd["sslmode"]) if "sslmode" in qd else None
+    selected_cert = None
+    if "sslrootcert" in qd:
+        raw_cert = qd["sslrootcert"]
+        literal_plus_path = unquote(raw_cert)
+        form_space_path = unquote_plus(raw_cert)
+        if literal_plus_path != form_space_path and _is_existing_file(literal_plus_path) and _is_existing_file(form_space_path):
+            raise OperatorError("ambiguous sslrootcert path, encode plus as %2B and space as %20")
+        if _is_existing_file(literal_plus_path):
+            selected_cert = literal_plus_path
+        elif _is_existing_file(form_space_path):
+            selected_cert = form_space_path
     if not local:
-        _need(qd.get("sslmode") in ("verify-full", "verify-ca"),
-              "operator URL must set sslmode=verify-full or verify-ca")
-        cert = qd.get("sslrootcert", "")
-        _need(isinstance(cert, str) and cert and os.path.isfile(cert),
+        if neon_direct:
+            _need(sslmode == "verify-full",
+                  "Neon direct operator URL must set sslmode=verify-full")
+        else:
+            _need(sslmode in ("verify-full", "verify-ca"),
+                  "operator URL must set sslmode=verify-full or verify-ca")
+        _need(selected_cert is not None,
               "operator URL requires an existing sslrootcert path")
-    return {"url": url, "host": p.hostname, "port": port, "database": db,
-            "allow_local_insecure": local}
+    rewritten_url = url
+    if selected_cert is not None and "sslrootcert" in qd:
+        encoded_cert = quote(selected_cert, safe="/")
+        parts = []
+        for raw_key, _raw_value, segment in items:
+            if unquote_plus(raw_key) == "sslrootcert":
+                parts.append(raw_key + "=" + encoded_cert)
+            else:
+                parts.append(segment)
+        rewritten_url = urlunsplit(
+            (p.scheme, p.netloc, p.path, "&".join(parts), p.fragment))
+    return {"url": rewritten_url, "host": p.hostname, "port": port, "database": db,
+            "allow_local_insecure": local, "neon_direct": neon_direct,
+            "sslmode": sslmode, "sslrootcert": selected_cert}
 
 
 def _operator_connection_config(env=None):
@@ -390,12 +466,111 @@ def _operator_connection_config(env=None):
     return _validate_operator_url(url.strip(), expected, allow)
 
 
-def _address_matches(host, port, actual):
-    import socket, ipaddress
+def _parse_ip(value):
+    import ipaddress
+    if value is None:
+        return None
     try:
-        want = {ipaddress.ip_address(ai[4][0]).compressed for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
-        got = ipaddress.ip_address(str(actual)).compressed
-        return got in want
+        text = str(value).strip()
+    except Exception:
+        return None
+    if not text:
+        return None
+    if "%" in text:
+        text = text.split("%", 1)[0]
+    try:
+        if "/" in text:
+            return ipaddress.ip_interface(text).ip
+        return ipaddress.ip_address(text)
+    except Exception:
+        return None
+
+
+def _resolve_host_endpoints(host, port):
+    import socket
+    candidates = []
+    for kwargs in ({"type": socket.SOCK_STREAM}, {}):
+        try:
+            infos = socket.getaddrinfo(host, port, **kwargs)
+        except Exception:
+            infos = None
+        if infos:
+            candidates = list(infos)
+            break
+    endpoints = []
+    for info in candidates:
+        try:
+            sockaddr = info[4]
+            ip = _parse_ip(sockaddr[0])
+            if ip is None:
+                continue
+            got_port = int(sockaddr[1]) if len(sockaddr) > 1 and sockaddr[1] is not None else int(port)
+        except Exception:
+            continue
+        if (ip.compressed, got_port) not in {(e[0].compressed, e[1]) for e in endpoints}:
+            endpoints.append((ip, got_port))
+    return endpoints
+
+
+def _address_matches(host, port, actual):
+    got = _parse_ip(actual)
+    if got is None:
+        return False
+    try:
+        endpoints = _resolve_host_endpoints(host, port)
+    except Exception:
+        return False
+    return any(got.compressed == ip.compressed for ip, _ in endpoints)
+
+
+def _live_socket_peer(conn):
+    import socket
+    dup_fd = None
+    sock = None
+    try:
+        fd = conn.fileno()
+        if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0:
+            raise OSError("invalid operator connection file descriptor")
+        dup_fd = os.dup(fd)
+        if isinstance(dup_fd, bool) or not isinstance(dup_fd, int) or dup_fd < 0:
+            raise OSError("could not duplicate operator connection file descriptor")
+        sock = socket.socket(fileno=dup_fd)
+        peer = sock.getpeername()
+    except Exception:
+        raise OperatorError("operator connection peer could not be verified") from None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        elif dup_fd is not None:
+            try:
+                os.close(dup_fd)
+            except Exception:
+                pass
+    if not isinstance(peer, tuple) or len(peer) < 2:
+        raise OperatorError("operator connection peer could not be verified")
+    peer_ip = _parse_ip(peer[0])
+    peer_port = peer[1]
+    if peer_ip is None or isinstance(peer_port, bool) or not isinstance(peer_port, int):
+        raise OperatorError("operator connection peer could not be verified")
+    return peer_ip, peer_port
+
+
+def _tls_in_use(conn):
+    try:
+        info = getattr(conn, "info", None)
+        if info is None:
+            return False
+        return bool(getattr(info, "ssl_in_use", False))
+    except Exception:
+        return False
+
+
+def _port_matches(value, expected):
+    try:
+        return value is not None and int(value) == expected
     except Exception:
         return False
 
@@ -406,12 +581,35 @@ def _verify_connected_target(conn, cfg):
         row = cur.fetchone()
     _need(row is not None, "operator connection target could not be read")
     _need(row[0] == cfg["database"], "operator connection database differs from pinned target")
-    if cfg.get("allow_local_insecure"):
+    neon_direct = bool(cfg.get("neon_direct")) or _is_neon_direct_host(cfg.get("host"))
+    if cfg.get("allow_local_insecure") and not neon_direct:
+        return
+    if neon_direct:
+        _need(_tls_in_use(conn), "operator connection is not TLS")
+        if "sslmode" in cfg:
+            _need(cfg.get("sslmode") == "verify-full",
+                  "Neon direct operator connection requires sslmode=verify-full")
+        if "sslrootcert" in cfg:
+            _need(_is_existing_file(cfg.get("sslrootcert")),
+                  "Neon direct operator connection requires an existing sslrootcert CA path")
+        _need(_port_matches(row[2], cfg["port"]), "operator server port differs from pinned target")
+        endpoints = _resolve_host_endpoints(cfg.get("host"), cfg["port"])
+        _need(bool(endpoints), "operator server address differs from pinned target")
+        actual_ip = _parse_ip(row[1])
+        _need(actual_ip is not None, "operator server address differs from pinned target")
+        resolved_ips = {ip.compressed for ip, _ in endpoints}
+        if actual_ip.compressed not in resolved_ips:
+            _need(actual_ip.is_link_local, "operator server address differs from pinned target")
+        peer_ip, peer_port = _live_socket_peer(conn)
+        _need(peer_port == cfg["port"], "operator connection peer differs from pinned target")
+        _need(any(peer_ip.compressed == ip.compressed and peer_port == ep_port
+                  for ip, ep_port in endpoints),
+              "operator connection peer differs from pinned target")
         return
     _need(row[1] is not None and _address_matches(cfg["host"], cfg["port"], row[1]),
           "operator server address differs from pinned target")
-    _need(row[2] is not None and int(row[2]) == cfg["port"], "operator server port differs from pinned target")
-    _need(bool(getattr(conn.info, "ssl_in_use", False)), "operator connection is not TLS")
+    _need(_port_matches(row[2], cfg["port"]), "operator server port differs from pinned target")
+    _need(_tls_in_use(conn), "operator connection is not TLS")
 
 
 def _conn_for(conn):
