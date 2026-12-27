@@ -10,7 +10,10 @@ import {create, setup, digest, profile, type Profile, Issue} from '../../src/lib
 import {lease, submit, progress} from '../../src/lib/ad-to-text/jobs';
 import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {reportRoutes, requireRoute} from '../../src/lib/ad-to-text/receiver';
-import {register,incoming} from '../../src/lib/ad-to-text/events';
+import {recordHandoff,reminders} from '../../src/lib/ad-to-text/handoff';
+import {schema} from '../../src/lib/db/schema';
+import {runMigrations} from '../../src/lib/db/migrations';
+import {register,incoming,outcome} from '../../src/lib/ad-to-text/events';
 import {smsMessageTypeId} from '../../src/lib/ad-to-text/sms-trigger';
 import {acceptSignedInbound, classifySignedInboundBody, mergeInboundAuthority, resolveSignedInboundRoute, signedInboundServerTimePayload, SIGNED_INBOUND_ENVELOPE_SCHEMA} from '../../src/lib/ad-to-text/signed-inbound';
 import {validateExternalWorkflow,validateWorkflowRuntimeDraft} from '../../src/lib/ad-to-text/workflow-approval';
@@ -244,6 +247,11 @@ test('production envelope ignores caller nowMs (server time authoritative); acce
 
 test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeover or STOP', () => {
   const {db, c, request:plan} = fixture();
+  db.exec(schema);
+  runMigrations(db);
+  db.prepare('INSERT INTO companies(id,name,slug) VALUES(?,?,?)').run(p.companyId,p.companyName,p.companyId);
+  db.prepare('INSERT INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)')
+    .run(p.workspaceId,'Sales',p.workspaceId,p.companyId);
   const keys = Object.fromEntries(Object.keys(actions).map(k => [k, randomBytes(32).toString('hex')]));
   const locations = JSON.stringify([{...p, guideBase:'/api/ad-to-text/guides', conversationResponder:'openclaw',openclawAgentId:'signed-worker'}]);
   const services = JSON.stringify([{scope:scope(p), keys}]);
@@ -306,6 +314,7 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
       return {result,event:JSON.parse(next.payload.rawBody)};
     }
     assert.equal(follow('before','Are you there?').result.decision,'ignore');
+    assert.equal(transfer().accepted,false); // A pending claim does not establish an accepted thread.
     const proof = send('handoff');
     assert.equal(proof.schema,'ats.responder-handoff.v1');
     assert.equal(proof.releaseDigest,digest(rawGrant));
@@ -321,6 +330,7 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     withKeyring(withdrawn.keyring, () => {
       const check = db.transaction(() => {
         acceptSignedInbound(db,current,withdrawn.payload as never);
+        assert.equal(transfer().accepted,false);
         assert.throws(() => send('handoff-check'));
         throw new Error('rollback fixture');
       });
@@ -356,8 +366,38 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
         throw new Error('rollback-owned');
       }).immediate(),/rollback-owned/);
     }
+    // The authenticated EVENT route processes both records atomically.
+    function transfer(selected=current, extra={}) {
+      const body={kind:'handoff',eventId:randomBytes(12).toString('hex'),objectId:'request',contactId:event.contactId,
+        conversationId:event.conversationId,campaignId:c.id,locationId:current.locationId,provider:'ghl',
+        confirmed:true,atMs:Date.now(),pilot:false,revision:job.revision,...extra};
+      return db.transaction(()=>{
+        const receipt=outcome(db,selected,body);
+        if(receipt.accepted)recordHandoff(db,c,body);
+        return receipt;
+      }).immediate();
+    }
+    assert.throws(()=>db.transaction(()=>{
+      assert.equal(transfer().accepted,true);
+      assert.throws(()=>send('handoff-check',repeatRequest));
+      const task=db.prepare("SELECT result_location FROM tasks WHERE id LIKE 'ats-handoff-%'").get() as {result_location:string};
+      assert.equal(new URL(task.result_location,'https://private.example').searchParams.get('revision'),String(job.revision));
+      assert.equal(reminders(db,current,{}).notices.length,0);
+      const {due}=db.prepare('SELECT due FROM ats_handoff WHERE campaign=?').get(c.id) as {due:number};
+      assert.ok(due>Date.now()+29*60_000);
+      db.prepare('UPDATE ats_handoff SET due=0 WHERE campaign=?').run(c.id);
+      assert.equal(reminders(db,{...current,pilotOnly:true},{}).notices.length,0);
+      assert.deepEqual(reminders(db,current,{}).notices.map(n=>[n.role,n.assignee]),[['backup','Support']]);
+      assert.equal(reminders(db,current,{}).notices.length,0);
+      throw new Error('rollback transfer');
+    }).immediate(),/rollback transfer/);
+    assert.throws(()=>transfer(current,{pilot:true}));
+    assert.throws(()=>transfer(current,{provider:'other'}));
+    assert.equal(transfer({...current,conversationResponder:'crm_sender_pro'}).accepted,false);
     const stop = signedInboundFixture({event:{body:'STOP',messageId:'stop-2'}});
     withKeyring(stop.keyring, () => acceptSignedInbound(db,current,stop.payload as never));
+    assert.equal(transfer().accepted,false);
+    assert.equal(db.prepare('SELECT 1 FROM ats_handoff').get(),undefined);
     assert.throws(() => send('handoff-check'));
   } finally {
     for(const [k,v] of previous)if(v===undefined)delete process.env[k];else process.env[k]=v;
