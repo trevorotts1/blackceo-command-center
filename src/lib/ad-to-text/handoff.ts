@@ -43,7 +43,7 @@ function handoffTask(db: DB, c: Campaign, h: Handoff, role: Role) {
  requireThat(workspace,'Handoff workspace is unavailable.',409);
  const department = workspace.slug;
  const entry = db.prepare(`SELECT revision FROM ats_message WHERE location=? AND campaign=? AND contact=? AND thread=?
-   AND decision='claimed' AND pilot=0 AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1`)
+   AND decision IN ('claimed','handoff') AND pilot=0 AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1`)
    .get(c.location,c.id,h.contact,h.thread,h.opened) as {revision:number}|undefined;
  const revision = entry?.revision;
  const board = revision ? adToTextBoardIds(c.company,c.id,revision) : undefined;
@@ -137,7 +137,7 @@ export function recordHandoff(db:DB,c:Campaign,b:Body){
    }
    const plan=db.prepare(`SELECT job FROM ats_run WHERE campaign=? AND revision=(
     SELECT revision FROM ats_message WHERE location=? AND campaign=? AND contact=? AND thread=?
-       AND decision='claimed' AND pilot=0 AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1
+       AND decision IN ('claimed','handoff') AND pilot=0 AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1
    )`).get(c.id,c.location,c.id,contact,thread,time) as {job:string}|undefined;
    requireThat(plan,'Missing original conversation.');
    const job=JSON.parse(plan.job);
