@@ -254,7 +254,7 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
     </select></label>
     <p className={s.muted}>Replies continue the current conversation. Repeat entry applies to a new eligible text after the previous conversation ends and the cooldown passes.</p>
     <h3>Campaign workflow</h3>
-    <p>A customer taps Text Me Now, then sends the message from their phone. The workflow checks the Priority Code, records the inbound text and routes eligible replies to one native AI responder.</p>
+    <p>A customer taps Text Me Now, then sends the message from their phone. The workflow checks the Priority Code, records the inbound text and keeps your existing conversation responder in control.</p>
     {success[answers.goal] && <p>{success[answers.goal]}</p>}
     <p className={s.muted}>The assistant uses your approved facts, asks for a missing first name when useful, honors opt-outs, and hands the conversation to your team when needed.</p>
     <h3>Four ad concepts</h3>
@@ -305,7 +305,7 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
       {supplied.length > 0 && !fullArt && <p className={s.note}>Add the remaining images or remove this set before you build.</p>}
     </section>
     <fieldset className={s.approvals}><legend>Owner approvals</legend>
-      {scopes.map(([key, label]) => <label className={s.check} key={key}><input type="checkbox" checked={approval[key]} onChange={e => approve(key, e.target.checked)} />{label}</label>)}
+      {scopes.filter(([key]) => key!=='nativeTranslation'||session.requiresNativeTranslation!==false).map(([key, label]) => <label className={s.check} key={key}><input type="checkbox" checked={approval[key]} onChange={e => approve(key, e.target.checked)} />{label}</label>)}
       {supplied.length > 0 ? <label className={s.check}>
         <input type="checkbox" disabled={!fullArt} checked={approval.suppliedArt} onChange={e => approve('suppliedArt', e.target.checked)} />
         I have permission to publish these four images. Use this exact set in my ad kit at $0 generation cost.
