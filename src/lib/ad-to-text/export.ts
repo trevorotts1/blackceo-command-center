@@ -1,9 +1,11 @@
+import {responderMatches} from './responder-binding';
 import {jobAuthorized} from './jobs';
 import {artHash} from './art';
 import {designKeys,cleanLayout} from './custom';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
+import {permitsNativeResponder} from './store';
 import type { Answers, Campaign, DB, Profile, Run } from './store';
 import { PLAYBOOK_TEMPLATE } from './playbook-template';
 
@@ -183,7 +185,8 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
   const planDigest = /^[0-9a-f]{64}$/i.test(text(job.planDigest))
     ? text(job.planDigest)
     : null;
-  const transfer = planDigest ? db.prepare(`
+  const native = permitsNativeResponder(p) && responderMatches(p,job);
+  const transfer = native && planDigest ? db.prepare(`
     SELECT id, expires FROM ats_transfer
     WHERE campaign = ? AND revision = ? AND digest = ? AND state = 'open' AND expires > ?
     ORDER BY expires DESC LIMIT 1
@@ -270,7 +273,8 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     'Refusal: Understood. I will stop here.',
     'Human request: I can ask the team to take over this conversation.',
   ];
-  const agent = [
+  const preserve = 'Reference only. Keep the existing conversation responder and leave automation inactive. Never assign a bot or send a reply from this package.';
+  const agent = !native ? preserve : [
     '# Conversation AI', '',
     `Configuration state: ${approvalSummary?.nativeTranslation ? 'Owner authorized native translation' : 'Draft pending owner approval'}`,
     `Knowledge version: ${bindings.knowledgeVersion || 'Pending approved knowledge version'}`, '',
@@ -332,7 +336,10 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     aiPromptAndExamples: agent,
     returnReceiptFormat: 'the provided return.json envelope',
   };
-  const playbook = PLAYBOOK_TEMPLATE.replace(/\{\{(\w+)\}\}/g, (_, field: string) => {
+  const playbook = !native
+    ? [label, 'Use the existing Convert and Flow Go High Level messaging setup, including CRM Sender Pro where configured.',
+       'Never request a provider choice or change phone settings.', preserve, tracking].join('\n')
+    : PLAYBOOK_TEMPLATE.replace(/\{\{(\w+)\}\}/g, (_, field: string) => {
     if (!Object.hasOwn(values, field)) throw new Error('An export template field is unresolved');
     return values[field];
   });
@@ -340,11 +347,11 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     ['Other-AI-Playbook.md', playbook + '\n## Recover interrupted work\n\n' + recovery.map(line => '- ' + line).join('\n') + '\n'],
     ['brief.json', json({
       schema: 'ad-to-text.v1', company: p.companyName, companyId: c.company, workspaceId:c.workspace, locationId: c.location,
-      campaignId: c.id, revision, deployment: r?.id ?? null, status, planDigest, answers, approvals: approvalSummary,
+      campaignId: c.id, revision, deployment: r?.id ?? null, status, planDigest, answers, approvals: native ? approvalSummary : null,
     })],
     ['agent/conversation.md', agent],
     ['automation/bindings.json', json({ status, resourceBindings: returnBindings, folders, publish: published, url: verified ? pageUrl || null : null })],
-    ['automation/workflow.md', [
+    ['automation/workflow.md', !native ? preserve : [
       '# SMS workflow', '', 'Use Customer Replied with inbound SMS and a message body containing ' + prefix + '-.',
       `Receiving line: ${answers.line || PENDING}.`, eligibility,
       'Require the page to register the visit against the active campaign and variant before presenting a code.',

@@ -4,6 +4,7 @@ import {getLaunchApproval} from '@/lib/launch-approvals';
 import {parseSavedSmsReplyTrigger} from './sms-trigger';
 import {validateClaimedBranch,validateSavedActionOutput,hasPilotContactEmailCondition,type ClaimExpectation,type Guard4PilotContext} from './workflow-runtime-output';
 import {resolveTenantContext, type TenantContext} from '@/lib/auth/tenant-context';
+import {external,requireResponder} from './responder-binding';
 import {digest, requireThat, type DB, type Profile, type Run} from './store';
 import type {Body} from './jobs';
 
@@ -77,11 +78,43 @@ export async function guard4PilotAuthority(
   }catch{return undefined;}
 }
 
+// Only the managed guard and terminal are allowed in an external approval.
+// Skill 44 independently verifies the connection and the saved graph on readback.
+export function validateExternalWorkflow(intent:any,job:any){
+  try{
+    const nodes=intent.draft.templates;
+    if(!Array.isArray(nodes)||nodes.length!==2||!external(job.conversationResponder)||
+       intent.conversationResponder!==job.conversationResponder||intent.responderDigest!==job.responderDigest||
+       !/^[a-f0-9]{64}$/.test(job.responderDigest)||Object.hasOwn(intent,'translationReceipt')||
+       Object.hasOwn(intent,'agentId')||job.approvals.nativeTranslation!==false)return false;
+    const [guard,end]=nodes, attr=guard.attributes;
+    if(guard.type!=='custom_webhook'||end.type!=='end'||guard.order!==0||end.order!==1||
+       ![guard.id,end.id].every(v=>typeof v==='string'&&v.trim())||guard.id===end.id||
+       guard.parentKey!==null||guard.next!==end.id||end.parentKey!==guard.id||
+       guard.branches||end.branches||end.next||attr.method!=='POST'||
+       Object.keys(end.attributes||{}).some(k=>!['type','__customInputs__'].includes(k))||
+       (attr.headers?.length||attr.parameters?.length||attr.body?.keyValueData?.length)||
+       attr.authorization?.data!=null)return false;
+    const url=new URL(attr.url);
+    if(url.protocol!=='https:'||url.origin+'/v1/guard'!==attr.url||url.port||
+       (process.env.AD_TO_TEXT_GUARD_URL && attr.url!==process.env.AD_TO_TEXT_GUARD_URL))return false;
+    const raw=attr.body?.rawData??attr.body;
+    const body=typeof raw==='string'?JSON.parse(raw):raw;
+    return !!body && body.to===job.number && body.locationId===job.locationId &&
+      body.campaignId===job.campaignId && body.revision===job.revision && body.pilot===job.pilotOnly &&
+      Object.keys(body).length===8 && ['messageId','contactId','conversationId'].every(
+        k=>typeof body[k]==='string' && body[k].trim()) &&
+      new Set([body.messageId,body.contactId,body.conversationId]).size===3;
+  }catch{return false;}
+}
+
 // Called inside the same immediate transaction as signed WRITER nonce
 // consumption and the live lease, controller and plan checks.
 export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantContext,pilot?:Guard4PilotContext) {
   const denied='Review this workflow in Command Center before installing it.';
   const job=JSON.parse(r.job);
+  requireResponder(p,job);
+  const managed=external(job.conversationResponder);
   requireThat(job.command==='install' && !job.adoptionOnly && job.approvals?.crmWrites===true &&
     job.expires>Date.now() && job.number===job.answers.line &&
     JSON.parse(r.stages).workflow==='running' && operator.tenantId===p.tenantId &&
@@ -98,23 +131,29 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
   requireThat(intent?.installationId===p.installationId && intent.permissionRevision===p.permissionRevision &&
     scope?.companyId===p.companyId && scope.workspaceId===p.workspaceId && scope.locationId===p.locationId &&
     scope.campaignId===r.campaign && scope.revision===r.revision && intent.line===job.number &&
-    intent.translationReceipt && draft?.name===name && draft.folderId &&
+    draft?.name===name && draft.folderId &&
     draft.allowMultiple=== (job.answers.reentry==='repeat' || (job.answers.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true)) &&
     smsTrigger!==null && smsTrigger.bodyContainsAnyOf.length===1 && smsTrigger.bodyContainsAnyOf[0]===prefix &&
-    Array.isArray(draft.templates) && draft.templates.length===6 &&
-    draft.templates[3]?.type==='update_conversation_ai_status' &&
-    draft.templates[3].attributes?.status==='active' &&
-    draft.templates[3].attributes.assignedEmployeeId,denied,403);
-  // Saved workflow runtime output (item 8): the claimed branch and the saved
-  // guard reply must agree exactly with the campaign/revision being approved.
-  const runtimeCheck=validateWorkflowRuntimeDraft(intent,pilot);
-  requireThat(runtimeCheck.ok,denied+(runtimeCheck.ok?'':' ('+runtimeCheck.reason+')'),403);
+    Array.isArray(draft.templates),denied,403);
+  if(managed){
+    requireThat(validateExternalWorkflow(intent,job),denied,403);
+  }else{
+    requireThat(!Object.hasOwn(intent,'conversationResponder') && !Object.hasOwn(intent,'responderDigest') &&
+      intent.translationReceipt && draft.templates.length===6 &&
+      draft.templates[3]?.type==='update_conversation_ai_status' &&
+      draft.templates[3].attributes?.status==='active' &&
+      draft.templates[3].attributes.assignedEmployeeId,denied,403);
+    const runtimeCheck=validateWorkflowRuntimeDraft(intent,pilot);
+    requireThat(runtimeCheck.ok,denied+(runtimeCheck.ok?'':' ('+runtimeCheck.reason+')'),403);
+  }
   const hash=digest(b.intent);
   const saved=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='workflow-request'")
     .get(r.id) as {data:string}|undefined;
   const identity={kind:'automation_write',location_id:p.locationId,action:'workflow-create',object_key:name,plan_sha256:hash};
   const summary='Create one inactive workflow for '+offer+'. Match incoming texts to the number ending in '+
-    job.number.slice(-4)+' that contain Priority Code '+prefix+'. Check permission and conversation ownership before assigning the approved AI agent. '+
+    job.number.slice(-4)+' that contain Priority Code '+prefix+'. '+
+    (managed?'Keep the existing conversation responder. End after the eligibility check. ':
+      'Check permission and conversation ownership before assigning the approved AI agent. ')+
     (draft.allowMultiple?'Allow eligible repeat entries.':'Allow one entry per customer.')+
     ' This approval only creates a draft. It cannot publish the workflow or send texts.';
   const prior=saved ? JSON.parse(saved.data) : null;
@@ -137,6 +176,11 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
     a.tenant_id===operator.tenantId && a.client_identity_ref===p.ownerSubject &&
     a.approver===p.ownerSubject && a.verification_class==='authenticated_platform_record' &&
     a.plan_hash==='sha256:'+hash && Object.entries(identity).every(([k,v])=>a[k]===v),denied,403);
+  if(managed){
+    const data=JSON.stringify({hash,responderDigest:job.responderDigest,approvalId:a.approval_id});
+    db.prepare("INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)").run(r.id,'external-approved',data,Date.now());
+    requireThat(db.prepare("SELECT 1 FROM ats_events WHERE runId=? AND eventId='external-approved' AND data=?").get(r.id,data),denied,409);
+  }
   return {status:'approved',approval:a};
 }
 

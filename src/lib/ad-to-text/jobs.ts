@@ -1,9 +1,10 @@
+import {external,responderBinding,responderMatches,requireResponder,verifyResponderBindings} from './responder-binding';
 import {requireRoute,inboundIssue} from './receiver';
 import {artSelections,variants} from './art';
 import {cleanLayout} from './custom';
 import {pendingHandoffs} from './handoff';
 import { randomBytes } from 'node:crypto';
-import { type DB,type Profile,type Campaign,type Run,type Answers,Issue,digest,requireThat,validPlan,campaign,create,run,uid,safeHttps } from './store';
+import { type DB,type Profile,type Campaign,type Run,type Answers,Issue,digest,requireThat,requireNativeResponder,permitsNativeResponder,validPlan,campaign,create,run,uid,safeHttps } from './store';
 import { STAGING_SCHEMA, stagingAnswersDigest, stagingCandidateWindow, signStagingAuthorization, verifyStagingAuthorization, type StagingAuthorizationFields } from './staging';
 
 export type Body=Record<string,unknown>;
@@ -23,7 +24,8 @@ function planDigest(job:Body){
   job.ownerRef,job.controller,job.campaignId,job.runId,job.revision,job.commandRevision,
   job.command,job.commandAt,job.sourceRunId,job.prefix,job.number,job.goal,job.publicBase,
   job.pilotOnly,...(job.pilotOnly===true?[job.pilotContactDigest]:[]),...(job.pilotEveryMessage===true?[true]:[]),job.visitScope,job.requireRegisteredVisit,job.answers,job.approvals,
-  job.capCents,job.approvedAt,job.originalExpiry??job.expires,job.bindings
+  job.capCents,job.approvedAt,job.originalExpiry??job.expires,job.bindings,
+  ...(Object.hasOwn(job,'conversationResponder')?[job.conversationResponder,job.responderDigest]:[])
  ]));
 }
 
@@ -45,7 +47,10 @@ export function jobAuthorized(p:Profile,c:Campaign,r:Run):boolean{
   job.number===job.answers?.line && p.lines.includes(job.number) && job.answers?.domain===p.domain &&
   job.goal===job.answers?.goal && (job.goal!=='book'||p.calendars.some(item=>
     item.id===job.answers.calendarId && item.url===job.answers.bookingLink)) &&
-  job.requireRegisteredVisit===true && ['plan','nativeTranslation','crmWrites','publish'].every(k=>job.approvals?.[k]===true) &&
+  job.requireRegisteredVisit===true && ['plan','crmWrites','publish'].every(k=>job.approvals?.[k]===true) &&
+  (external(job.conversationResponder)
+    ? job.approvals.nativeTranslation===false && typeof job.responderDigest==='string' && /^[a-f0-9]{64}$/.test(job.responderDigest)
+    : job.approvals.nativeTranslation===true && !Object.hasOwn(job,'conversationResponder') && !Object.hasOwn(job,'responderDigest')) &&
   job.planDigest===planDigest(job));
 }
 
@@ -69,7 +74,12 @@ function requireWorkflowDriver(bindings:Body){
 
 export function bindingDigest(bindings:Body){
  requireWorkflowDriver(bindings);
- const keys=['funnelId','funnelFolderId','pageId','stepId','agentId','workflowId','url',
+ const mode=bindings.conversationResponder;
+ if(Object.hasOwn(bindings,'conversationResponder')){
+  requireThat(external(mode)&&typeof bindings.responderDigest==='string'&&/^[a-f0-9]{64}$/.test(bindings.responderDigest),'Confirm the saved responder.',409);
+  verifyResponderBindings(bindings,bindings);
+ }
+ const keys=['funnelId','funnelFolderId','pageId','stepId',...(external(mode)?['conversationResponder','responderDigest']:['agentId']),'workflowId','url',
   'pageContentDigest','workflowDigest','skill44Receipt'];
  // Preserve the original gate digest for installations without a driver.
  if(Object.hasOwn(bindings,'workflowDriver'))keys.push('workflowApi','workflowDriver');
@@ -104,7 +114,7 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
-  locationName:p.locationName,pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
+  locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
   liveRevision:live?.revision,inboundIssue:live ? inboundIssue(db,p,c.id,live.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
 }
@@ -135,6 +145,7 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
  if(previous){
   // Only a newly approved installation can carry forward old identities
   // after a permission refresh. Never renew the previous worker's grant.
+  if(cmd==='install'||cmd==='resume')requireResponder(p,JSON.parse(previous.job));
   const priorGrant=JSON.parse(previous.job).permissionRevision;
   const authority=original?p:{...p,permissionRevision:priorGrant};
   requireThat(jobAuthorized(authority,c,previous),'The saved installation requires a new account review.',409);
@@ -144,7 +155,7 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
  // A transfer, page approval, saved HTML or published flag never carries over.
  const previousBindings=previous?JSON.parse(previous.bindings):{};
  requireWorkflowDriver(previousBindings);
- const inherited=Object.fromEntries(['funnelId','funnelFolderId','mediaFolderId','workflowFolderId','stepId','pageId','agentId','workflowId','workflowDigest','workflowApi','workflowDriver','agentName','responderDigest']
+ const inherited=Object.fromEntries(['funnelId','funnelFolderId','mediaFolderId','workflowFolderId','stepId','pageId','agentId','workflowId','workflowDigest','workflowApi','workflowDriver','agentName','responderDigest','conversationResponder']
   .filter(k=>typeof previousBindings[k]==='string').map(k=>[k,previousBindings[k]]));
  const job=orig?{...orig,commandRevision:c.revision,sourceRunId:original!.id,bindings:JSON.parse(original!.bindings)}:{
   version:'ad-to-text.v1',tenantId:p.tenantId,commandOrigin:p.commandOrigin,installationId:p.installationId,permissionRevision:p.permissionRevision,pilotOnly:p.pilotOnly===true,companyName:p.companyName,companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,revision:c.revision,
@@ -153,6 +164,7 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
   ownerRef:digest(p.ownerSubject),bindings:inherited
  };
  if(pilotDigest)job.pilotContactDigest=pilotDigest;
+ if(!orig)Object.assign(job,responderBinding(p));
  if(a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true)job.pilotEveryMessage=true;
  job.command=cmd;job.runId=id;job.controller=digest(p.ownerSubject);job.commandAt=now;
  delete job.bindings.pageTaskId;
@@ -169,6 +181,9 @@ export function locked(db:DB,id:string){
 }
 export function prepareSubmission(db:DB,c:Campaign,p:Profile,b:Body){
  const a:Answers=JSON.parse(c.answers);
+ const fixed=['conversationResponder','responderDigest'];
+ requireThat(!fixed.some(key=>Object.hasOwn(b,key)||Object.hasOwn(a,key)||Object.hasOwn(p.prefill||{},key)),
+  'Keep the existing conversation responder.',403);
  if(a.voice?.toLowerCase()!=='custom')delete a.custom;
  if(a.style!=='8'){delete a.quote;delete a.attribution;delete a.quoteRights;}
  if(!['3','6','7','custom'].includes(a.style))delete a.assetId;
@@ -177,7 +192,10 @@ export function prepareSubmission(db:DB,c:Campaign,p:Profile,b:Body){
  if(a.assetId)requireThat(db.prepare('SELECT 1 FROM ats_asset WHERE campaign=? AND id=?').get(c.id,a.assetId),'Select your own image.');
  delete a.assetUrl;
  const auth=b.approvals as Record<string,boolean>;
- requireThat(auth && ['plan','nativeTranslation','crmWrites','publish'].every(k=>auth[k]===true),'Review all requested actions first.',403);
+ // An old pre-activation profile can preview an explicitly approved plan.
+ // It cannot be installed until the signed active profile matches that plan.
+ const nativeTranslation=permitsNativeResponder(p)||(!Object.hasOwn(p,'conversationResponder')&&auth?.nativeTranslation===true);
+ requireThat(auth && ['plan','crmWrites','publish'].every(k=>auth[k]===true)&&auth.nativeTranslation===nativeTranslation,'Review all requested actions first.',403);
  const cap=b.capCents;
  requireThat(typeof cap==='number'&&Number.isSafeInteger(cap)&&cap>=0&&cap<=10000000&&(!cap||auth.paidGeneration===true),'Choose a spending limit.');
  for(const key of ['calendarId','bookingLink','question','qualifyingAnswer','crmField','stage','price','terms','nextStep','destination','paymentSource','successEvent']){
@@ -188,7 +206,7 @@ export function prepareSubmission(db:DB,c:Campaign,p:Profile,b:Body){
  requireThat(!collision,'Another campaign uses this page address.',409);
  const count=artSelections(db,c.id,a);
  requireThat(!count||(count===4&&auth.suppliedArt===true&&auth.paidGeneration!==true&&cap===0),'Approve all four uploaded images with paid generation off.');
- const approvals={plan:true,suppliedArt:count===4,approvedLayout:a.style==='custom'&&auth.plan===true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:auth.paidGeneration===true};
+ const approvals={plan:true,suppliedArt:count===4,approvedLayout:a.style==='custom'&&auth.plan===true,nativeTranslation,crmWrites:true,publish:true,paidGeneration:auth.paidGeneration===true};
  return {a,approvals,capCents:cap};
 }
 export type StagingView={schema:string;stagingId:string;campaignId:string;revision:number;state:string;reservedRunId:string;visitScope:string;planDigest:string;fragmentDigest:string;answersDigest:string;createdAt:number;expiresAt:number;candidatePointerRef:string;candidateGrantSha256:string;candidateExpiresAt:number;stagingAuthorizationRef:string;stagingAuthorizationSignature:string};
@@ -209,7 +227,9 @@ export async function stageSubmission(db:DB,p:Profile,c:Campaign,b:Body,owner:{s
  if(existing){
   if(existing.state==='consumed')throw new Issue('staging_already_consumed',409);
   const same=existing.ownerRef===ownerRef&&existing.ownerSessionSubject===owner.subject&&existing.answersDigest===answersDigest&&existing.approvals===JSON.stringify(prepared.approvals)&&existing.capCents===prepared.capCents&&existing.candidatePointerRef===window.candidatePointerRef&&existing.candidateGrantSha256===window.candidateGrantSha256&&existing.candidateExpiresAt===window.candidateExpiresAt&&existing.permissionRevision===p.permissionRevision&&existing.installationId===p.installationId;
-  if(same)return {stage:stagingView(existing),created:false};
+  const prior=JSON.parse(existing.job);
+  const legacyView=!Object.hasOwn(p,'conversationResponder')&&!Object.hasOwn(prior,'conversationResponder');
+  if(same&&(legacyView||responderMatches(p,prior)))return {stage:stagingView(existing),created:false};
   throw new Issue('staging_conflict',409);
  }
  const stagingId=uid(),reservedRunId=uid(),visitScope=randomBytes(24).toString('hex');
@@ -218,6 +238,7 @@ export async function stageSubmission(db:DB,p:Profile,c:Campaign,b:Body,owner:{s
  requireThat(pilotDigest!==undefined,'Choose approved pilot contacts first.',403);
  const job:Body={version:'ad-to-text.v1',tenantId:p.tenantId,commandOrigin:p.commandOrigin,installationId:p.installationId,permissionRevision:p.permissionRevision,pilotOnly:p.pilotOnly===true,companyName:p.companyName,companyId:p.companyId,workspaceId:p.workspaceId,locationId:p.locationId,campaignId:c.id,revision:c.revision,prefix:c.prefix,goal:prepared.a.goal,number:prepared.a.line,answers:prepared.a,publicBase:p.publicBase,visitScope,approvals:prepared.approvals,capCents:prepared.capCents,requireRegisteredVisit:true,approvedAt:createdAt,expires:expiresAt,ownerRef,bindings:{}};
  if(pilotDigest)job.pilotContactDigest=pilotDigest;
+ Object.assign(job,responderBinding(p));
  if(prepared.a.reentry==='pilot-every-message'&&p.pilotOnly===true&&p.pilotEveryMessage===true)job.pilotEveryMessage=true;
  job.command='install';job.runId=reservedRunId;job.controller=digest(p.ownerSubject);job.commandAt=createdAt;
  job.planDigest=planDigest(job);
@@ -253,6 +274,7 @@ function consumeStagingSubmission(db:DB,c:Campaign,p:Profile,prepared:{a:Answers
  requireThat(row.answersDigest===stagingAnswersDigest(prepared.a)&&row.approvals===JSON.stringify(prepared.approvals)&&row.capCents===prepared.capCents,'Review the staged plan again.',409);
  requireThat(verifyStagingAuthorization(stagingAuthFields(row),row.stagingAuthorizationRef,row.stagingAuthorizationSignature),'The staged authorization is invalid.',409);
  const job=JSON.parse(row.job);
+ requireResponder(p,job);
  requireThat(job.command==='install'&&job.runId===row.reservedRunId&&job.campaignId===c.id&&job.revision===c.revision&&job.visitScope===row.visitScope&&job.planDigest===row.planDigest&&planDigest(job)===row.planDigest,'Review the staged plan again.',409);
  requireThat(stagingAnswersDigest(job.answers)===row.answersDigest,'Review the staged plan again.',409);
  const initial=Object.fromEntries(stages.map(s=>[s,'waiting']));
@@ -272,6 +294,7 @@ export function submit(db:DB,c:Campaign,p:Profile,b:Body){
   return {runId:r.id};
  }
  requireThat(c.revision===b.revision&&c.status==='Draft'&&!locked(db,c.id),'Reopen the current draft.',409);
+ if(!responderBinding(p))requireNativeResponder(p);
  const prepared=prepareSubmission(db,c,p,b);
  const stage=db.prepare("SELECT * FROM ats_stage WHERE campaign=? AND revision=? AND state='staged' ORDER BY createdAt DESC LIMIT 1").get(c.id,c.revision) as any;
  if(stage)return consumeStagingSubmission(db,c,p,prepared,stage,Date.now());
@@ -295,7 +318,7 @@ export function command(db:DB,p:Profile,b:Body){
   // A revoked worker must not reopen intake on automatic retry. Keep the
   // old lease's timeout so no replacement can overlap an in-flight write.
   db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(c.id);
-  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner='native_ghl'").run(Date.now(),c.id);
+  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
   db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?")
    .run('New entries are paused. Ask your assistant to reconcile work already in progress.',Date.now(),r.id);
   db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused','{}',Date.now());
@@ -318,6 +341,7 @@ export function command(db:DB,p:Profile,b:Body){
    db.prepare("UPDATE ats_run SET issue=? WHERE id=?").run('Ask for a fresh review of the returned installation.',r.id);
    return {campaignId:c.id};
   }
+  if(orig.command==='install'||orig.command==='resume')requireResponder(p,orig);
   requireThat(orig.expires>Date.now()||orig.command!=='install','Review and approve your campaign again.',409);
   db.prepare("UPDATE ats_run SET status='Building',fence=NULL,issue=NULL,dirty=1,updated=? WHERE id=?").run(Date.now(),r.id);
   db.prepare("UPDATE ats_campaign SET status='Building' WHERE id=?").run(c.id);
@@ -338,7 +362,7 @@ export function command(db:DB,p:Profile,b:Body){
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
   if(['pause','archive','restore','rollback'].includes(cmd)){
    db.prepare("UPDATE ats_campaign SET live=NULL WHERE id=?").run(c.id);
-   db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner='native_ghl'").run(Date.now(),c.id);
+   db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
   }
   return enqueue(db,{...c,revision:c.revision+1},p,b,cmd,source);
  }
@@ -346,17 +370,22 @@ export function command(db:DB,p:Profile,b:Body){
 }
 export function lease(db:DB,p:Profile){
  const now=Date.now();
+ const selected=responderBinding(p);
  const r=db.prepare(`SELECT r.* FROM ats_run r JOIN ats_campaign c ON c.runId=r.id AND c.id=r.campaign AND c.revision=r.revision AND c.status='Building'
  WHERE c.company=? AND c.workspace=? AND c.location=? AND r.status='Building' AND r.untilMs<? AND (?=0 OR json_extract(r.job,'$.command') IN ('pause','archive','restore'))
+ AND (json_extract(r.job,'$.command') NOT IN ('install','resume') OR
+  (?=1 AND json_type(r.job,'$.conversationResponder') IS NULL) OR
+  (json_extract(r.job,'$.conversationResponder')=? AND json_extract(r.job,'$.responderDigest')=?))
  AND NOT EXISTS (SELECT 1 FROM ats_run busy JOIN ats_campaign other ON other.id=busy.campaign
    WHERE other.location=c.location AND busy.untilMs>=?)
  AND NOT EXISTS (SELECT 1 FROM ats_transfer t WHERE t.campaign=c.id AND t.state IN ('open','reconcile','reviewed'))
- ORDER BY r.updated LIMIT 1`).get(p.companyId,p.workspaceId,p.locationId,now,process.env.AD_TO_TEXT_STOP_BUILDS==='1'?1:0,now) as Run|undefined;
+ ORDER BY r.updated LIMIT 1`).get(p.companyId,p.workspaceId,p.locationId,now,process.env.AD_TO_TEXT_STOP_BUILDS==='1'?1:0,permitsNativeResponder(p)?1:0,selected?.conversationResponder??null,selected?.responderDigest??null,now) as Run|undefined;
  if(!r)return {job:null};
  const job=JSON.parse(r.job);
  const c=campaign(db,p,r.campaign);
  try{
   requireThat(jobAuthorized(p,c,r)&&(job.command!=='install'||job.expires>now),'Review this plan again before it goes live.',409);
+  if(job.command==='install'||job.command==='resume')requireResponder(p,job);
   if(job.command==='install'&&job.adoptionOnly){
    job.bindings=JSON.parse(r.bindings);
    requireThat(job.bindings.imported&&job.bindings.transferId===job.adoptionId&&
@@ -391,6 +420,7 @@ export function progress(db:DB,p:Profile,b:Body){
   return {ok:true};
  }
  const job=JSON.parse(r.job),parts=JSON.parse(r.stages);
+ if((job.command==='install'||job.command==='resume') && !(b.final==='Needs attention'&&b.bindings===undefined&&b.kit===undefined))requireResponder(p,job);
 
  if(job.command==='install'&&!(job.expires>now)){
   requireThat(b.final==='Needs attention'&&b.bindings===undefined&&b.kit===undefined,'This approval expired.',409);
@@ -416,6 +446,7 @@ export function progress(db:DB,p:Profile,b:Body){
  const bindings={...saved,...patch};
  if(b.bindings!==undefined){
   requireWorkflowDriver(bindings);
+  verifyResponderBindings(job,bindings,false);
   requireOwnedResources(db,c,bindings);
  }
  if(job.command!=='install'){
@@ -437,7 +468,7 @@ export function progress(db:DB,p:Profile,b:Body){
     'Campaign hold is incomplete.',409);
  }
  if(job.command==='rollback'&&status==='Paused'){
-  requireThat(!c.live&&bindings.published===false&&['funnelId','pageId','stepId','agentId','workflowId','url','pageContentDigest','workflowDigest'].every(k=>bindings[k]&&bindings[k]===job.bindings[k]),'The restored revision needs an independent review.',409);
+  requireThat(!c.live&&bindings.published===false&&['funnelId','pageId','stepId',...(external(job.conversationResponder)?['conversationResponder','responderDigest']:['agentId']),'workflowId','url','pageContentDigest','workflowDigest'].every(k=>bindings[k]&&bindings[k]===job.bindings[k]),'The restored revision needs an independent review.',409);
   db.prepare('UPDATE ats_campaign SET answers=? WHERE id=?').run(JSON.stringify(job.answers),c.id);
  }
  if(status==='Published'){
@@ -445,7 +476,8 @@ export function progress(db:DB,p:Profile,b:Body){
   const opened=db.prepare('SELECT data FROM ats_events WHERE runId=? AND eventId=?').get(r.id,gateKey(r,'deployment-open')) as {data:string}|undefined;
   requireThat(!c.live && opened && JSON.parse(opened.data).bindingDigest===bindingDigest(bindings),
     'Enrollment is closed or resources changed.',409);
-  requireThat(job.approvals.publish && bindings.published===true&&['agentId','workflowId','funnelId','funnelFolderId','pageId','stepId','url'].every(k=>bindings[k]),'Missing saved resources.');
+  verifyResponderBindings(job,bindings);
+  requireThat(job.approvals.publish && bindings.published===true&&['workflowId','funnelId','funnelFolderId','pageId','stepId','url'].every(k=>bindings[k]),'Missing saved resources.');
   requireThat(safeHttps(bindings.url)&&bindings.url==='https://'+p.domain+job.answers.path,'Page address mismatch.');
   db.prepare('UPDATE ats_campaign SET live=? WHERE id=?').run(r.id,c.id);
  }
@@ -463,8 +495,9 @@ export function certify(db:DB,p:Profile,b:Body){
  requireThat(r && r.status==='Published','Publication pending.',409);
  const c=campaign(db,p,r.campaign),kit=JSON.parse(r.kit),job=JSON.parse(r.job);
  requireThat(jobAuthorized(p,c,r)&&c.revision===r.revision&&c.status==='Published'&&c.live===r.id&&c.runId===r.id&&b.planDigest===job.planDigest&&b.firstReplies===1&&typeof b.score==='number'&&b.score>=8.5&&b.score<=10,'More review is needed.');
+ requireResponder(p,job);
  const refs=b.evidence as Record<string,string>;
- requireThat(refs && ['folder','page','workflow','nativeTranslation','firstTurn','secondTurn','device','goal','isolation','recovery','reviewer'].every(k=>typeof refs[k]==='string'&&refs[k].trim()),'Missing evidence.');
+ requireThat(refs && ['folder','page','workflow',external(job.conversationResponder)?'responderBinding':'nativeTranslation','firstTurn','secondTurn','device','goal','isolation','recovery','reviewer'].every(k=>typeof refs[k]==='string'&&refs[k].trim()),'Missing evidence.');
  requireThat(!locked(db,c.id),'Finish your transfer first.',409);
  requireThat(kit.length===4 && ['A','B','C','D'].every((v,i)=>kit.some((k:Record<string,string|number>)=>k.variant===v&&k.width===1080&&k.height===(i<2?1920:1080)&&k.headline&&k.body&&safeHttps(String(k.imageUrl))&&safeHttps(String(k.url))&&new URL(String(k.url)).searchParams.get('creative')===v&&new URL(String(k.url)).origin==='https://'+p.domain&&new URL(String(k.url)).searchParams.getAll('creative').length===1&&new URL(String(k.url)).searchParams.getAll('revision').length===1&&new URL(String(k.url)).pathname===job.answers.path&&new URL(String(k.url)).searchParams.get('revision')===String(job.revision))),'Finish your four ads first.');
  requireThat(new Set(kit.map((k:{imageUrl:string})=>k.imageUrl)).size===4,'Four distinct images are needed.');
