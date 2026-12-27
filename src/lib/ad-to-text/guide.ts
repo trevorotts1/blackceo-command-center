@@ -7,6 +7,16 @@ import {Issue,digest,requireThat} from './store';
 import scripts from '@/components/ad-to-text/interview.json';
 
 const hashes=new Map<string,string>();
+function extent(range:string|null,size:number){
+ if(range===null)return {start:0,end:size-1};
+ const m=/^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+ if(!m||(!m[1]&&!m[2]))return null;
+ const left=Number(m[1]),right=Number(m[2]);
+ if(!Number.isSafeInteger(left)||!Number.isSafeInteger(right))return null;
+ if(!m[1])return right?{start:Math.max(0,size-right),end:size-1}:null;
+ const end=m[2]?Math.min(size-1,right):size-1;
+ return left<=end?{start:left,end}:null;
+}
 export async function guide(name:string,range:string|null){
  const root=process.env.AD_TO_TEXT_GUIDE_LIBRARY;
  const clips=[...scripts.steps,...scripts.alternateDestination];
@@ -32,13 +42,13 @@ export async function guide(name:string,range:string|null){
    hashes.set(key,hash.digest('hex'));
   }
   requireThat(hashes.get(key)===file.sha256,missing,404);
-  const m=range?/^bytes=(\d+)-(\d*)$/.exec(range):null;
-  const start=m?Number(m[1]):0,end=m?.[2]?Math.min(Number(m[2]),stat.size-1):stat.size-1;
-  if((range&&!m)||start>end)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+stat.size}});
+  const span=extent(range,stat.size);
+  if(!span)return new Response(null,{status:416,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Range':'bytes */'+stat.size}});
+  const {start,end}=span;
   const stream=Readable.toWeb(createReadStream(path,{start,end}));
   const headers=new Headers({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
    'Accept-Ranges':'bytes','Content-Length':String(end-start+1),'Content-Type':ext==='mp4'?'video/mp4':ext==='jpg'?'image/jpeg':'text/vtt; charset=utf-8'});
-  if(m)headers.set('Content-Range','bytes '+start+'-'+end+'/'+stat.size);
-  return new Response(stream as ReadableStream<Uint8Array>,{headers,status:m?206:200});
+  if(range!==null)headers.set('Content-Range','bytes '+start+'-'+end+'/'+stat.size);
+  return new Response(stream as ReadableStream<Uint8Array>,{headers,status:range!==null?206:200});
  }catch{throw new Issue(missing,404);}
 }

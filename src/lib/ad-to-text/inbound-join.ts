@@ -399,7 +399,10 @@ export function joinSignedInboundMessage(input: JoinSignedInboundInput): Inbound
       campaignId: input.route.campaignId,
       revision: input.route.revision,
       pilot: input.route.pilot,
-      ...(typeof record.status === 'string' ? {status: record.status} : {}),
+      // A signed callback opt-out must survive even when the readback status differs;
+      // either side reporting opt_out suppresses this inbound.
+      ...((original.status === 'opt_out' || record.status === 'opt_out') ? {status: 'opt_out'}
+        : (typeof record.status === 'string' ? {status: record.status} : {})),
       ...(typeof record.conversationProviderId === 'string' ? {conversationProviderId: record.conversationProviderId} : {}),
     },
     evidence: {

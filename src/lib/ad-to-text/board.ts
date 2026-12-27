@@ -72,6 +72,14 @@ type PageProof = {
   pageContentDigest?: unknown;
 };
 
+const PAGE_DIGEST = /^[a-f0-9]{64}$/;
+const RESOLVED_ID = /^[A-Za-z0-9_-]{1,256}$/;
+const UNRESOLVED_TEXT = /\{\{|\}\}|\$\{|<%=|%>|\$ATS\.|^(?:undefined|null|pending|unresolved|tbd|todo)$/i;
+
+function resolvedId(value: unknown): value is string {
+  return typeof value === 'string' && RESOLVED_ID.test(value) && !UNRESOLVED_TEXT.test(value);
+}
+
 function existingSkill6PageTask(
   db: Database.Database,
   companyId: string,
@@ -108,6 +116,13 @@ export function bindSkill6PageTask(db: Database.Database, p: Profile, run: Run, 
     (['pageId','funnelId','stepId','pageContentDigest'] as const).every(key =>
       typeof installed[key]==='string' && installed[key].length>0 && proof[key]===installed[key]);
   if (!matched) return { pageTaskId: null, reason: 'unproven-page-binding' } as const;
+  if (!PAGE_DIGEST.test(String(installed.pageContentDigest ?? '')) ||
+      !(['pageId','funnelId','stepId'] as const).every(key => resolvedId(installed[key])) ||
+      (Object.hasOwn(installed, 'fragment') && (
+        typeof installed.fragment !== 'string' || !installed.fragment ||
+        createHash('sha256').update(installed.fragment, 'utf8').digest('hex') !== installed.pageContentDigest))) {
+    return { pageTaskId: null, reason: 'unproven-page-binding' } as const;
+  }
 
   if (proof.taskId !== undefined && (typeof proof.taskId !== 'string' || !proof.taskId.trim() || proof.taskId.length>180)) {
     return { pageTaskId: null, reason: 'invalid-page-task' } as const;
