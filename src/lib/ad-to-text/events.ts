@@ -1,7 +1,9 @@
+import {responderMatches,external} from './responder-binding';
+import {reserveHandoff,revokeHandoff,sameOperator,continuedThread} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
-import { type DB, type Profile, type Run, type Campaign, campaign, requireThat } from './store';
+import { type DB, type Profile, type Run, type Campaign, campaign, permitsNativeResponder, requireThat } from './store';
 
 import {jobAuthorized,gateKey,bindingDigest} from './jobs';
 
@@ -72,7 +74,7 @@ export function requirePilotContact(p:Profile,b:Input){
  requireThat(b.pilot===true&&Array.isArray(p.pilotContactIds)&&p.pilotContactIds.includes(contact),
    'This contact is outside the approved pilot.',403);
 }
-export function incoming(db:DB,p:Profile,b:Input) {
+export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  requirePilotContact(p,b);
  const now=Date.now(),location=p.locationId, contact=field(b.contactId), thread=field(b.conversationId), id=field(b.messageId);
  requireThat(extractTriggerIdentity({messageId:id,conversationId:thread}).ok,'Invalid message identity.');
@@ -94,10 +96,17 @@ export function incoming(db:DB,p:Profile,b:Input) {
  const plan=JSON.parse(original.job);
  if(plan.command!=='install'||b.to!==plan.number)return ignore;
  if(b.direction!=='inbound'||b.channel!=='SMS'||!p.lines.includes(String(b.to)))return ignore;
+ // Signed readbacks can withdraw an outstanding claim even on a code-free follow-up.
+ if(!historical && signedUntil>now && (!sameOperator(p,b)||b.replyPermitted!==true||b.suppressed||b.optOut)){
+  revokeHandoff(db,p,contact);
+ }
  if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
   if (!historical) db.prepare("UPDATE ats_owner SET owner='suppressed',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?").run(at,location,contact,target.id,thread,at);
   return ignore;
  }
+ // External callbacks are observational. Only the joined, signed inbound can
+ // claim the message ID. A callback arriving first cannot starve that path.
+ if(!historical && external(p.conversationResponder) && !signedUntil && external(plan.conversationResponder))return {decision:'record-only'};
  const pilot = cohort(b.pilot);
  const duplicate = db.prepare('SELECT campaign,revision,contact,thread,pilot,atMs FROM ats_message WHERE location=? AND provider=? AND message=?')
    .get(location,provider,id) as {campaign:string;revision:number;contact:string;thread:string;pilot:number;atMs:number}|undefined;
@@ -108,6 +117,10 @@ export function incoming(db:DB,p:Profile,b:Input) {
   return {...ignore,accepted:false,duplicate:true};
  }
  const prior = db.prepare('SELECT * FROM ats_owner WHERE location=? AND contact=?').get(location,contact) as {owner:string;campaign:string;thread:string;acquired:number}|undefined;
+ const owned=prior?.owner==='openclaw_inbound' && prior.thread===thread && prior.campaign===target.id &&
+   p.conversationResponder==='openclaw' && signedUntil>now && !historical && b.observationOnly!==true &&
+   b.replyPermitted===true && b.suppressed===false && b.optOut===false && original.id===target.live &&
+   responderMatches(p,plan) && continuedThread(db,p,original,b,at);
  const references=Array.from(b.body.matchAll(/\b([A-Z0-9]{4})-/gi),m=>m[1].toUpperCase());
  const matches=[...new Set(references)].map(prefix=>active(db,p,'c.prefix',prefix)).filter((x):x is Run=>!!x);
  const r = historical && references.length ? original : (matches.length === 1 ? matches[0] : undefined);
@@ -126,10 +139,19 @@ export function incoming(db:DB,p:Profile,b:Input) {
   // A code-free continuation is counted independently of acquisition.
   if (!references.length && prior?.thread === thread && prior.campaign===target.id && prior.owner !== 'suppressed') {
    const entry = db.prepare(`SELECT revision FROM ats_message
-     WHERE location=? AND campaign=? AND contact=? AND thread=? AND pilot=? AND decision='claimed'
+     WHERE location=? AND campaign=? AND contact=? AND thread=? AND pilot=? AND decision IN ('claimed','handoff')
        AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1`)
      .get(location,prior.campaign,contact,thread,pilot,at) as {revision:number}|undefined;
-   if(entry?.revision===original.revision)saveInbound(original,'U','follow-up',null,'none');
+   if(entry?.revision===original.revision){
+    if(owned && b.body.trim() && !/\bpriority\s+code\b/i.test(b.body)){
+     const assessment=evaluateInbound({...b,companyId:p.companyId},plan,
+       {authenticated:true,campaignActive:true,replyPermitted:true,suppressed:false,optOut:false,duplicate:false});
+     if(assessment.reason==='no-campaign-reference' && saveInbound(original,'U','follow-up',null,'none')){
+      return reserveHandoff(db,p,original,b,signedUntil,at,true);
+     }
+    }
+    saveInbound(original,'U','follow-up',null,'none');
+   }
   }
   return ignore;
  }
@@ -143,7 +165,7 @@ export function incoming(db:DB,p:Profile,b:Input) {
  const code=parseCode(b.body,job.prefix);
  const visit = code && db.prepare('SELECT created,contact FROM ats_visit WHERE campaign=? AND revision=? AND code=? AND pilot=?')
    .get(r.campaign,job.revision,code,pilot) as {created:number;contact:string|null}|undefined;
- const last=db.prepare("SELECT MAX(atMs) AS atMs FROM ats_message WHERE campaign=? AND contact=? AND decision='claimed' AND pilot=?")
+ const last=db.prepare("SELECT MAX(atMs) AS atMs FROM ats_message WHERE campaign=? AND contact=? AND decision IN ('claimed','handoff') AND pilot=?")
    .get(r.campaign,contact,pilot) as {atMs:number|null};
  // The approved deployment receipt binds the bot to this campaign. Never infer
  // the live bot identity from a generic native_ghl ownership label.
@@ -153,13 +175,16 @@ export function incoming(db:DB,p:Profile,b:Input) {
   const proof=opened && JSON.parse(opened.data);
   if(proof?.enrollmentOpen===true && proof.bindingDigest===bindingDigest(bindings) && typeof bindings.agentId==='string') approvedAgent=bindings.agentId;
  } catch { /* Missing or inconsistent deployment proof must never allow a restart. */ }
- const pilotRestart = p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true && job.answers.reentry==='pilot-every-message' &&
+ const native=permitsNativeResponder(p)&&responderMatches(p,job);
+ const handoff=responderMatches(p,job) && p.conversationResponder==='openclaw' && signedUntil>now && !historical &&
+   (owned||(!prior && b.owner==='none' && b.activeAgentId==null)) && !!visit && visit.created>=now-DAY && (!visit.contact||visit.contact===contact);
+ const pilotRestart = native && p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true && job.answers.reentry==='pilot-every-message' &&
    !!prior && prior.owner==='native_ghl' && prior.campaign===r.campaign && prior.thread===thread &&
    b.owner==='native_ghl' && typeof b.activeAgentId==='string' && !!approvedAgent && b.activeAgentId===approvedAgent && at>=prior.acquired;
  const state={
    authenticated:true,campaignActive:true,replyPermitted:historical||b.replyPermitted,suppressed:b.suppressed,optOut:b.optOut,duplicate:false,
-   owner:pilotRestart ? 'none' : prior?.owner||b.owner,
-   entryAllowed:!historical && (pilotRestart || (!prior && b.owner==='none' && (!last.atMs ||
+   owner:pilotRestart || (owned&&handoff) ? 'none' : prior?.owner||b.owner,
+   entryAllowed:(native||handoff) && !historical && (pilotRestart || (owned&&handoff) || (!prior && b.owner==='none' && b.activeAgentId==null && (!last.atMs ||
      (job.answers.reentry==='repeat' && at-last.atMs>=DAY) || (p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true && job.answers.reentry==='pilot-every-message')))),
    visitStatus:!visit?'absent':visit.created<(historical?at:now)-DAY?'expired':
      visit.created>at+30_000 || (visit.contact&&visit.contact!==contact)?'conflict':'matched'
@@ -171,13 +196,18 @@ export function incoming(db:DB,p:Profile,b:Input) {
  }
  const result=evaluateInbound({...b,companyId:p.companyId},job,state);
  if(result.decision==='ignore')return ignore;
- const decision=result.decision==='eligible'?'claimed':result.decision;
+ const decision=result.decision==='eligible'?(handoff?'handoff':'claimed'):result.decision;
  const matched=result.attribution==='registered' && (!prior || (prior.campaign===r.campaign && prior.thread===thread));
  const variant=matched ? result.variant || 'U' : 'U';
  const recorded = saveInbound(r,variant,decision,result.code,matched?'registered':result.attribution==='none'?'none':'unverified');
  if (!recorded) return ignore;
  if(matched && !historical)db.prepare('UPDATE ats_visit SET contact=? WHERE campaign=? AND revision=? AND code=? AND pilot=? AND contact IS NULL')
    .run(contact,r.campaign,job.revision,result.code,pilot);
+ if(decision==='handoff'){
+  requireThat(matched&&handoff&&db.inTransaction,'Unverified external conversation.',403);
+  if(!owned)db.prepare('INSERT INTO ats_owner VALUES(?,?,?,?,?,?)').run(location,contact,r.campaign,thread,'openclaw_inbound',at);
+  return reserveHandoff(db,p,r,b,signedUntil,at,!!owned);
+ }
  if(decision==='claimed' && pilotRestart)db.prepare("UPDATE ats_owner SET acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND owner='native_ghl'").run(at,location,contact,r.campaign,thread);
  else if(decision==='claimed')db.prepare('INSERT INTO ats_owner VALUES(?,?,?,?,?,?)').run(location,contact,r.campaign,thread,'native_ghl',at);
  return {decision,code:result.code,variant,reason:result.reason,campaignId:r.campaign,revision:job.revision,...(decision==='claimed' && pilotRestart?{pilotRestart:true,restartAgentId:approvedAgent}:{})};
@@ -232,7 +262,7 @@ export function outcome(db:DB,p:Profile,b:Input){
    'Conflicting review event.',409);
 
  const entry=db.prepare(`SELECT revision,atMs,variant FROM ats_message
-   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND decision='claimed' AND pilot=?
+   WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND decision IN ('claimed','handoff') AND pilot=?
    ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot) as {revision:number;atMs:number;variant:string}|undefined;
  const prior = db.prepare(`SELECT revision,variant,contact,campaign,thread,currency FROM ats_outcome
    WHERE location=? AND provider=? AND objectType=? AND objectId=? AND pilot=?
@@ -261,7 +291,7 @@ export function outcome(db:DB,p:Profile,b:Input){
  if (kind==='refunded' && relatedObjectId && !relatedPayment) return review('payment-pending');
  const latest=entry && db.prepare(`SELECT revision,variant FROM ats_message
    WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs BETWEEN ? AND ?
-     AND decision IN ('claimed','record-only') AND attribution='registered' AND pilot=? AND revision=?
+     AND decision IN ('claimed','handoff','record-only') AND attribution='registered' AND pilot=? AND revision=?
    ORDER BY atMs DESC,message DESC LIMIT 1`)
    .get(location,c.id,contact,thread,Math.max(entry.atMs,at-ATTRIBUTION_WINDOW),at,pilot,entry.revision) as {revision:number;variant:string}|undefined;
  const variant=owned?.variant ?? latest?.variant ?? 'U';
@@ -278,10 +308,13 @@ export function outcome(db:DB,p:Profile,b:Input){
  }
  if(inserted && pilot===(p.pilotOnly===true?1:0) && b.historical!==true && b.recordOnly!==true && b.reconciled!==true){
   const args=[location,contact,c.id,thread,at];
-  if(kind==='handoff')db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner!='suppressed'").run(at,...args);
+  if(kind==='handoff' && db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner!='suppressed'").run(at,...args).changes)
+   revokeHandoff(db,p,contact);
   const end:Record<string,string>={closed:'native_ghl',released:'human','opted-in':'suppressed'};
   const unresolved=db.prepare("SELECT 1 FROM ats_handoff WHERE campaign=? AND contact=? AND thread=? AND state!='resolved' AND (id<>? OR changed>?)")
     .get(c.id,contact,thread,object,at);
+  if(kind==='closed'&&!unresolved && db.prepare("DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='openclaw_inbound'").run(...args).changes)
+   revokeHandoff(db,p,contact);
   if(Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
  }
  return {accepted:!!inserted};
@@ -338,9 +371,9 @@ export function results(db:DB,c:Campaign,q:URLSearchParams){
 
  const args={campaign:c.id,location:c.location,revision,pilot,from,to,variant,outcome:selectedOutcome};
  const inbound=db.prepare(`SELECT
-   COUNT(CASE WHEN attribution='registered' AND decision IN ('claimed','record-only') THEN 1 END) texts,
-   COUNT(DISTINCT CASE WHEN attribution='registered' AND decision IN ('claimed','record-only') THEN contact END) leads,
-   COUNT(CASE WHEN decision IN ('claimed','record-only') AND attribution IS NOT 'registered' THEN 1 END) unverified,
+   COUNT(CASE WHEN attribution='registered' AND decision IN ('claimed','handoff','record-only') THEN 1 END) texts,
+   COUNT(DISTINCT CASE WHEN attribution='registered' AND decision IN ('claimed','handoff','record-only') THEN contact END) leads,
+   COUNT(CASE WHEN decision IN ('claimed','handoff','record-only') AND attribution IS NOT 'registered' THEN 1 END) unverified,
    COUNT(CASE WHEN decision='review' THEN 1 END) inboundReview,
    COUNT(CASE WHEN decision='follow-up' THEN 1 END) followUps,
    MAX(observedAtMs) lastReceived

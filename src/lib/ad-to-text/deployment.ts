@@ -1,3 +1,4 @@
+import {external,requireResponder,verifyResponderBindings} from './responder-binding';
 import {requireRoute} from './receiver';
 import { type Profile,type DB,campaign,run,requireThat } from './store';
 import {type Body,jobAuthorized,locked,gateKey,bindingDigest,requireOwnedResources} from './jobs';
@@ -18,8 +19,10 @@ export function deployment(db:DB,p:Profile,b:Body){
  };
  requireThat(possible[job.command]?.includes(name),'Wrong deployment action.',409);
  requireThat(b.mode==='observe'||b.mode==='mutate','Invalid mode.');
+ if(b.mode==='mutate'&&(job.command==='install'||job.command==='resume'))requireResponder(p,job);
  const bindings=b.bindings as Body;
  requireThat(bindings && typeof bindings==='object'&&!Array.isArray(bindings),'Missing resource evidence.');
+ verifyResponderBindings(job,bindings);
  const fingerprint=bindingDigest(bindings);
  requireOwnedResources(db,c,bindings);
  const saved=JSON.parse(r.bindings);
@@ -45,8 +48,15 @@ export function deployment(db:DB,p:Profile,b:Body){
  const approved=job.approvals.publish===true && p.lines.includes(job.number) &&
   p.domain===job.answers.domain && (job.command!=='install'||job.expires>now);
  if(name==='deployment-prepare'||name==='deployment-resume-ready'||name==='deployment-open'){
+  if(external(job.conversationResponder)&&job.command==='install'){
+   const approval=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='external-approved'").get(r.id) as {data:string}|undefined;
+   const record=approval && JSON.parse(approval.data);
+   requireThat(record?.approvalId && record.responderDigest===job.responderDigest && db.prepare(
+    "SELECT 1 FROM ats_events WHERE runId=? AND eventId='workflow-request' AND json_extract(data,'$.hash')=?").get(r.id,record.hash),
+    'Review the managed workflow before activation.',409);
+  }
   requireThat(approved && job.visitScope && job.publicBase===p.publicBase && bindings?.skill44Receipt &&
-    bindings.workflowId && bindings.workflowDigest && bindings.agentId && bindings.pageId &&
+    bindings.workflowId && bindings.workflowDigest && (external(job.conversationResponder)||bindings.agentId) && bindings.pageId &&
     bindings.url==='https://'+p.domain+job.answers.path,'Confirm workflow, page and line before activation.',409);
  }
  if(name==='deployment-open'){

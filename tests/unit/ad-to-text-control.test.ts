@@ -11,7 +11,7 @@ import {incoming,register,results,outcome} from '../../src/lib/ad-to-text/events
 import {deployment} from '../../src/lib/ad-to-text/deployment';
 import {sync} from '../../src/lib/ad-to-text/sync';
 
-const p:Profile={enabled:true,permissionRevision:'first',pilotOnly:false,tenantId:'sample-tenant',commandOrigin:'https://private.example',companyId:'example',ownerSubject:'owner',ownerChatId:'private',workspaceId:'sales',
+const p:Profile={conversationResponder:'native_ghl',enabled:true,permissionRevision:'first',pilotOnly:false,tenantId:'sample-tenant',commandOrigin:'https://private.example',companyId:'example',ownerSubject:'owner',ownerChatId:'private',workspaceId:'sales',
  locationId:'demo',installationId:'local',domain:'page.example',lines:['+12025550123'],calendars:[],
  companyName:'Example',locationName:'Demo',guideBase:'',publicBase:'https://visits.example/api/ad-to-text'};
 const approvals={plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false};
@@ -273,5 +273,58 @@ describe('Ad to Text control plane',()=>{
   const event={campaignId:c.id,locationId:c.location,pilot:true,contactId:'fixture-alpha',atMs:Date.now(),
    eventId:'e1',objectId:'o1',conversationId:'thread',kind:'qualified',confirmed:true};
   assert.deepEqual(outcome(db,pilot,event),{accepted:false,review:true});
+ });
+});
+
+describe('signed conversation responder is independent of SMS transport',()=>{
+ it('declines new assignments when unknown, malformed, external or a forged request, including pilot profiles',()=>{
+  const {db,c,request}=fixture();
+  for(const setting of [undefined,'openclaw','crm_sender_pro','unknown','NATIVE_GHL','native_ghl ',['native_ghl']]){
+   const profile={...p,conversationResponder:setting,pilotOnly:true,pilotContactIds:['person'],pilotEveryMessage:true} as Profile;
+   const body={...request,conversationResponder:'native_ghl',provider:'ghl'};
+   assert.throws(()=>submit(db,c,profile,body),/existing conversation responder/);
+  }
+  assert.equal(campaign(db,p,c.id).status,'Draft');
+  assert.equal(db.prepare('SELECT 1 FROM ats_run').get(),undefined);
+  assert.equal(db.prepare('SELECT 1 FROM ats_owner').get(),undefined);
+  db.close();
+ });
+ it('does not lease, transfer or publish an earlier native assignment under a changed profile',()=>{
+  const {db,c,request}=fixture();
+  const {runId}=submit(db,c,p,request);
+  const external:Profile={...p,conversationResponder:'openclaw'};
+  assert.equal(lease(db,external).job,null);
+  const {job,fence}=lease(db,p);
+  assert.equal(job.runId,runId);
+  assert.throws(()=>progress(db,external,{runId,fence,eventId:'attempt',final:'Published'}),/existing conversation responder/);
+  assert.throws(()=>deployment(db,external,{runId,fence,operation:'deployment-prepare',mode:'mutate',key:'attempt'}),/existing conversation responder/);
+  assert.throws(()=>transfer(db,external,c,'transfer',{revision:c.revision}),/existing conversation responder/);
+  assert.equal(campaign(db,p,c.id).live,null);
+  db.close();
+ });
+ it('keeps attribution without stealing replies and preserves suppression and pause',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db);
+  const code=c.prefix+'-A-6QX9T4K2MP';
+  register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+  const event={atMs:Date.now(),campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',conversationId:'thread',channel:'SMS',body:code,direction:'inbound',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:false,provider:'ghl'};
+  for(const conversationResponder of ['openclaw','crm_sender_pro',undefined] as const){
+   for(const messageTypeId of [2,20]){
+    const response=incoming(db,{...p,conversationResponder},{...event,messageTypeId,messageId:'test-'+conversationResponder+'-'+messageTypeId,conversationResponder:'native_ghl'});
+    assert.equal(response.decision,'record-only');
+   }
+  }
+  assert.equal(incoming(db,p,{...event,messageId:'conflict',activeAgentId:'other'}).decision,'record-only');
+  assert.equal(incoming(db,p,{...event,messageId:'owned',owner:'openclaw'}).decision,'record-only');
+  assert.equal(db.prepare('SELECT 1 FROM ats_owner').get(),undefined);
+  assert.equal(incoming(db,p,{...event,messageId:'allowed',messageTypeId:20}).decision,'claimed');
+  const external:Profile={...p,conversationResponder:'crm_sender_pro'};
+  incoming(db,external,{...event,body:'STOP',messageId:'optout'});
+  assert.equal((db.prepare('SELECT owner FROM ats_owner').get() as {owner:string}).owner,'suppressed');
+  command(db,external,{command:'pause',campaignId:c.id,revision:c.revision});
+  assert.equal(campaign(db,p,c.id).live,null);
+  assert.equal(lease(db,external).job.command,'pause');
+  db.close();
  });
 });
