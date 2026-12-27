@@ -6,6 +6,7 @@ import { projectAdToText, reconcileSkill6PageTasks } from './board';
 
 export type DB = Database.Database;
 export type Answers = Record<string,string>;
+export const NAME_POLICY_VERSION='2';
 // Same reference grammar as the interview, renderer and phone helper.
 const draftCode = /(?:^|[^\p{L}\p{N}_-])[a-z0-9]{4}-(?:[a-z0-9]-[a-z0-9_-]*|[abcdu]?(?![\p{L}\p{N}_]))/iu;
 export type Profile = {
@@ -179,7 +180,7 @@ export function create(db:DB,p:Profile,answers:Answers={}){
   const prefix=Array.from(randomBytes(4),b=>alphabet[b%32]).join('');
   const id=uid();
   const initial={...p.prefill,domain:p.domain,path:'/text-'+prefix.toLowerCase(),line:p.lines.length===1?p.lines[0]:'',
-    reentry:'once-per-campaign',...answers};
+    reentry:'once-per-campaign',...answers,namePolicyVersion:NAME_POLICY_VERSION};
   if(db.prepare("INSERT OR IGNORE INTO ats_campaign VALUES (?,?,?,?,?,1,0,?,'Draft',NULL,NULL,?)")
     .run(id,p.companyId,p.locationId,p.workspaceId,prefix,JSON.stringify(initial),Date.now()).changes) return campaign(db,p,id);
  }

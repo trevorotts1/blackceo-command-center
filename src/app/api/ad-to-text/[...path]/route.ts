@@ -192,7 +192,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     case 'deployment':return deployment(db,p,b);
     case 'claim':
      requireThat(b.contract==='ad-to-text.v1'&&b.locationId===p.locationId,'Update your installer.',409);
-     return lease(db,p);
+     return lease(db,p,b);
     case 'progress':return progress(db,p,b);
     case 'certify':return certify(db,p,b);
     case 'history/inbound':return incoming(db,p,b);

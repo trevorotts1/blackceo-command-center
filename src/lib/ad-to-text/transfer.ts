@@ -105,6 +105,9 @@ export function transfer(db:DB,p:Profile,c:Campaign,action:string,b:Body){
   requireThat(action==='accept'&&t.state==='reviewed'&&now-data.reviewed<3600000,'Ask for a fresh account review.',409);
   if(!data.canceled){
    requireNativeResponder(p);
+   const renewal=job.adoptionOnly&&job.adoptionId===id;
+   if(renewal)requireThat(!r.fence&&r.untilMs<now&&!c.live&&c.status==='Needs attention'&&
+     job.expires<=data.reviewed&&data.reviewed<=now,'Ask for a fresh account review.',409);
    requireOwnedResources(db,c,data.bindings);
    requireThat(JSON.parse(r.bindings).fragment,'The original approved page is missing. Reconcile it before adoption.',409);
    db.prepare("UPDATE ats_campaign SET live=NULL WHERE id=?").run(c.id);
@@ -116,7 +119,7 @@ export function transfer(db:DB,p:Profile,c:Campaign,action:string,b:Body){
    // Never renew the initial media or installation authorization.
    db.prepare('UPDATE ats_run SET job=? WHERE id=?').run(JSON.stringify({...job,
      originalExpiry:job.originalExpiry??job.expires,expires:now+3600000,adoptionOnly:true,
-     adoptionId:id,adoptedAt:now}),r.id);
+     ...(renewal?{adoptionCycle:uid()}:{}),adoptionId:id,adoptedAt:now}),r.id);
    db.prepare("UPDATE ats_run SET bindings=?,status='Needs attention',dirty=1,issue=? WHERE id=?").run(JSON.stringify({...previous,...data.bindings,transferId:id,imported:true,published:false}),'Retry within one hour to check the approved installation and reopen enrollment.',r.id);
    db.prepare("UPDATE ats_campaign SET status='Needs attention' WHERE id=?").run(c.id);
   }
