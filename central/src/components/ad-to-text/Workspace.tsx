@@ -109,12 +109,14 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     setGuideLoaded(true);
   }, [videoKey]);
 
+  // The launch receipt binds the saved step. Resume can display a later unanswered prompt.
+  const savedStep = session.draft.step;
   useEffect(() => {
-    if (acknowledged.current === id + ':' + step) return;
-    acknowledged.current = id + ':' + step;
+    if (acknowledged.current === id + ':' + savedStep) return;
+    acknowledged.current = id + ':' + savedStep;
     const receipt=history.state?.atsReceipt;
-    if(receipt)void write('/ack', csrf, { campaignId: id, step, receipt }).catch(() => undefined);
-  }, [csrf, draftMode, id, step]);
+    if(receipt)void write('/ack', csrf, { campaignId: id, step: savedStep, receipt }).catch(() => undefined);
+  }, [csrf, id, savedStep]);
 
   useEffect(() => {
     if (focusAfterStep.current) {
