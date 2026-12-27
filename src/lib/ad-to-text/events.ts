@@ -1,5 +1,5 @@
 import {responderMatches,external} from './responder-binding';
-import {reserveHandoff,revokeHandoff,sameOperator,continuedThread} from './responder-handoff';
+import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
@@ -261,9 +261,9 @@ export function outcome(db:DB,p:Profile,b:Input){
  requireThat(!pending||(pending.campaign===c.id&&pending.kind===kind&&pending.pilot===pilot&&pending.atMs===at),
    'Conflicting review event.',409);
 
- const entry=db.prepare(`SELECT revision,atMs,variant FROM ats_message
+ const entry=db.prepare(`SELECT revision,atMs,variant,decision FROM ats_message
    WHERE location=? AND campaign=? AND contact=? AND thread=? AND atMs<=? AND decision IN ('claimed','handoff') AND pilot=?
-   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot) as {revision:number;atMs:number;variant:string}|undefined;
+   ORDER BY atMs DESC,message DESC LIMIT 1`).get(location,c.id,contact,thread,at,pilot) as {revision:number;atMs:number;variant:string;decision:string}|undefined;
  const prior = db.prepare(`SELECT revision,variant,contact,campaign,thread,currency FROM ats_outcome
    WHERE location=? AND provider=? AND objectType=? AND objectId=? AND pilot=?
    ORDER BY atMs,event LIMIT 1`).get(location,provider,objectType,object,pilot) as {revision:number|null;variant:string;contact:string;campaign:string;thread:string;currency:string}|undefined;
@@ -284,6 +284,10 @@ export function outcome(db:DB,p:Profile,b:Input){
  if (lifecycle && entry && !b.historical && !b.recordOnly && !b.reconciled){
   const deployment=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(c.id,entry.revision) as Run|undefined;
   if(!deployment||!jobAuthorized(p,c,deployment))return review('account-changed');
+  if(kind==='handoff' && entry.decision==='handoff' &&
+      (c.live!==deployment.id || p.conversationResponder!=='openclaw' ||
+       !responderMatches(p,JSON.parse(deployment.job)) || !ownsEscalation(db,p,deployment,contact,thread,at)))
+   return review('unmatched-conversation');
  }
  if (lifecycle && (!entry || (b.revision!==undefined&&b.revision!==entry.revision)))return review('unmatched-conversation');
  if(kind==='refunded'&&!relatedObjectId)return review('payment-pending');

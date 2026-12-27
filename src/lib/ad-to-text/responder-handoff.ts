@@ -54,15 +54,23 @@ export function sameOperator(p:Profile,event:Data){
    (event.owner==='openclaw' && Object.hasOwn(p,'openclawAgentId') && typeof p.openclawAgentId==='string' &&
     /^[a-zA-Z0-9_.:-]{1,256}$/.test(p.openclawAgentId) && event.activeAgentId===p.openclawAgentId);
 }
-export function continuedThread(db:DB,p:Profile,r:Run,event:Data,at:number){
- return sameOperator(p,event) && !!db.prepare(`SELECT 1 FROM ats_responder_thread t
+const acceptedThread=`SELECT 1 FROM ats_responder_thread t
   JOIN ats_owner o ON o.location=? AND o.contact=? AND o.thread=? AND o.campaign=? AND o.owner='openclaw_inbound'
   JOIN ats_message m ON m.location=o.location AND m.contact=o.contact AND m.thread=o.thread
     AND m.campaign=o.campaign AND m.revision=? AND m.provider='ghl' AND m.pilot=? AND m.atMs=o.acquired
     AND m.decision='handoff' AND m.attribution='registered' AND m.code IS NOT NULL
-  WHERE t.subject=? AND t.binding=? AND t.accepted IS NOT NULL AND t.lastAt<=? AND o.acquired>=?`)
+  WHERE t.subject=? AND t.accepted IS NOT NULL AND t.lastAt BETWEEN o.acquired AND ? AND o.acquired>=?`;
+export function continuedThread(db:DB,p:Profile,r:Run,event:Data,at:number){
+ return sameOperator(p,event) && !!db.prepare(acceptedThread+' AND t.binding=?')
   .get(p.locationId,event.contactId,event.conversationId,r.campaign,r.revision,p.pilotOnly?1:0,
-    subject(p,event.contactId),threadBinding(p,r,event),at,r.updated);
+    subject(p,event.contactId),at,r.updated,threadBinding(p,r,event));
+}
+
+// Check ownership before the live outcome transfers the thread and revokes the claim.
+// Only an internal task is authorized here. A reply also requires the exact message binding.
+export function ownsEscalation(db:DB,p:Profile,r:Run,contact:string,thread:string,at:number){
+ return !!db.prepare(acceptedThread)
+  .get(p.locationId,contact,thread,r.campaign,r.revision,p.pilotOnly?1:0,subject(p,contact),at,r.updated);
 }
 
 export function revokeHandoff(db:DB,p:Profile,contact:string){
