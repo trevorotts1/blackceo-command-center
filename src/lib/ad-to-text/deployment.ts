@@ -64,7 +64,16 @@ export function deployment(db:DB,p:Profile,b:Body){
  }else{
   db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(c.id);
   receipt.enrollmentOpen=false;
-  if(name==='deployment-prepare')Object.assign(receipt,{eligibleRouteBound:true,trafficHeld:true,registrationReady:true});
+  if(name==='deployment-prepare'){
+   Object.assign(receipt,{eligibleRouteBound:true,trafficHeld:true,registrationReady:true});
+   // The worker can switch on the provider before its final progress report.
+   // Save only validated resource identifiers, never the submitted payload.
+   const keys=['funnelId','funnelFolderId','mediaFolderId','stepId','pageId','workflowId','workflowFolderId',
+    'url','pageContentDigest','workflowDigest','skill44Receipt','workflowApi','workflowDriver',
+    ...(external(job.conversationResponder)?['conversationResponder','responderDigest']:['agentId'])];
+   const target=Object.fromEntries(keys.filter(k=>typeof bindings[k]==='string').map(k=>[k,bindings[k]]));
+   db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,gateKey(r,'pause-target'),JSON.stringify(target),now);
+  }
   if(name==='deployment-resume-ready')Object.assign(receipt,{sameRevision:true,permissionCurrent:true});
   if(name==='deployment-archive'||name==='deployment-restore'){
    requireThat(db.prepare('SELECT 1 FROM ats_events WHERE runId=? AND eventId=?').get(r.id,gateKey(r,'deployment-hold')),

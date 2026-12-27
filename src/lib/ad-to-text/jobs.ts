@@ -61,8 +61,17 @@ function linked(db:DB,c:Campaign,id:string|null){
  return r;
 }
 
+// A refreshed adoption keeps the run and transfer IDs. Historical pause and
+// deployment receipts must remain intact without authorizing the new attempt.
+function adoptionSuffix(r:Run){
+ const job=JSON.parse(r.job);
+ return job.command==='install'&&job.adoptionCycle?':'+job.adoptionCycle:'';
+}
+function ownerPaused(db:DB,r:Run){
+ return db.prepare('SELECT 1 FROM ats_events WHERE runId=? AND eventId=?').get(r.id,'owner-paused'+adoptionSuffix(r));
+}
 export function gateKey(r:Run,name:string){
- return 'gate:'+(JSON.parse(r.bindings).transferId||'')+':'+name;
+ return 'gate:'+(JSON.parse(r.bindings).transferId||'')+adoptionSuffix(r)+':'+name;
 }
 
 // workflowApproval binds the immutable owner decision to this exact draft.
@@ -142,7 +151,13 @@ export function strings(raw:unknown):Answers{
 }
 export function draft(db:DB,c:Campaign,b:Body){
  requireThat(c.status==='Draft' && c.revision===b.revision,'A newer version is saved. Reopen it before continuing.',409);
- const a=strings(b.answers);
+ // Draft edits cannot add, change, or remove the server-selected renderer.
+ const raw=b.answers;
+ const editable=raw && typeof raw==='object'&&!Array.isArray(raw)
+   ? Object.fromEntries(Object.entries(raw).filter(([key])=>key!=='namePolicyVersion')) : raw;
+ const a=strings(editable);
+ const saved=JSON.parse(c.answers) as Answers;
+ if(Object.hasOwn(saved,'namePolicyVersion'))a.namePolicyVersion=saved.namePolicyVersion;
  artSelections(db,c.id,a);
  requireThat(Number.isInteger(b.step)&&Number(b.step)>=0&&Number(b.step)<=10,'Choose a question.');
  if(a.assetId)requireThat(db.prepare('SELECT 1 FROM ats_asset a JOIN ats_asset_purpose m ON a.id=m.asset WHERE a.campaign=? AND a.id=? AND m.purpose=?').get(c.id,a.assetId,a.style==='custom'?'mockup':'photo'),'Select your own image for this layout.');
@@ -362,6 +377,31 @@ export function submit(db:DB,c:Campaign,p:Profile,b:Body){
  if(stage)return consumeStagingSubmission(db,c,p,prepared,stage,Date.now());
  return enqueue(db,{...c,answers:JSON.stringify(prepared.a)},p,{approvals:prepared.approvals,capCents:prepared.capCents});
 }
+// A prepared activation may already have opened the workflow while live is null.
+// Only the current approved run and its exact, scoped prepare receipt can supply a hold.
+function preparedPause(db:DB,c:Campaign,r:Run):Run|undefined{
+ const job=JSON.parse(r.job);
+ if(!['install','resume'].includes(job.command))return;
+ const event=(name:string)=>db.prepare('SELECT data FROM ats_events WHERE runId=? AND eventId=?')
+  .get(r.id,gateKey(r,name)) as {data:string}|undefined;
+ const ready=event(job.command==='install'?'deployment-prepare':'deployment-resume-ready');
+ if(!ready)return;
+ const gate=JSON.parse(ready.data);
+ if(gate.campaignId!==c.id||gate.locationId!==c.location||gate.revision!==job.revision||gate.enrollmentOpen!==false)return;
+ const saved=JSON.parse(r.bindings),snapshot=job.command==='install'&&event('pause-target');
+ // Keep transfer and adoption metadata from the server-owned run, never from a snapshot.
+ const target=job.command==='resume'?job.bindings:snapshot?{...saved,...JSON.parse(snapshot.data)}:saved;
+ try{
+  if(bindingDigest(target)!==gate.bindingDigest)return;
+  verifyResponderBindings(job,target);
+  requireOwnedResources(db,c,target);
+ }catch(error){
+  if(error instanceof Issue)return;
+  throw error;
+ }
+ return {...r,bindings:JSON.stringify(target)};
+}
+
 export function command(db:DB,p:Profile,b:Body){
  requireThat(typeof b.command==='string','Choose an action.');
  const cmd=b.command;
@@ -376,6 +416,7 @@ export function command(db:DB,p:Profile,b:Body){
   return {campaignId:create(db,p,a).id};
  }
  if(cmd==='pause'&&r&&c.status==='Building'){
+  if(JSON.parse(r.job).command==='pause')return {campaignId:c.id,runId:r.id};
   const serving=linked(db,c,c.live);
   // A revoked worker must not reopen intake on automatic retry. Keep the
   // old lease's timeout so no replacement can overlap an in-flight write.
@@ -383,26 +424,29 @@ export function command(db:DB,p:Profile,b:Body){
   db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
   db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?")
    .run('New entries are paused. Ask your assistant to reconcile work already in progress.',Date.now(),r.id);
-  db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused','{}',Date.now());
+  db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused'+adoptionSuffix(r),'{}',Date.now());
   db.prepare("UPDATE ats_campaign SET status='Needs attention' WHERE id=?").run(c.id);
-  if(serving && serving.id!==r.id && jobAuthorized(p,c,serving)){
+  const source=serving&&serving.id!==r.id?serving:preparedPause(db,c,r);
+  if(source && jobAuthorized(p,c,source)){
    // Pause the actual native service too. The location queue waits for
    // the revoked writer to leave its previous mutation window.
-   return enqueue(db,{...c,revision:c.revision+1},p,b,'pause',serving);
+   return enqueue(db,{...c,revision:c.revision+1},p,b,'pause',source);
   }
  }else if(cmd==='retry'){
   requireThat(r && ['Needs attention','Built'].includes(c.status) && r.untilMs<Date.now(),'There is no stopped build to resume.',409);
   requireThat(jobAuthorized(p,c,r),'Review and approve the current account again.',409);
-  requireThat(!db.prepare("SELECT 1 FROM ats_events WHERE runId=? AND eventId='owner-paused'").get(r.id),
-    'This work was paused. Reconcile the existing installation before editing.',409);
   const orig=JSON.parse(r.job);
   if(orig.command==='install'&&orig.adoptionOnly&&orig.expires<=Date.now()){
-   const reopened=db.prepare("UPDATE ats_transfer SET state='reconcile' WHERE id=? AND campaign=? AND revision=? AND state='closed'")
-      .run(orig.adoptionId,c.id,c.revision);
+   // Reopen review only. A fresh, explicit owner acceptance must precede retry.
+   requireResponder(p,orig);
+   requireThat(!r.fence&&c.status==='Needs attention'&&r.status===c.status&&!c.live,'Finish the previous installation first.',409);
+   const reopened=db.prepare("UPDATE ats_transfer SET state='reconcile' WHERE id=? AND campaign=? AND revision=? AND digest=? AND state='closed' AND json_extract(receipt,'$.canceled') IS NULL")
+      .run(orig.adoptionId,c.id,c.revision,orig.planDigest);
    requireThat(reopened.changes===1,'Review the installation with your assistant.',409);
    db.prepare("UPDATE ats_run SET issue=? WHERE id=?").run('Ask for a fresh review of the returned installation.',r.id);
    return {campaignId:c.id};
   }
+  requireThat(!ownerPaused(db,r),'This work was paused. Reconcile the existing installation before editing.',409);
   if(orig.command==='install'||orig.command==='resume')requireResponder(p,orig);
   requireThat(orig.expires>Date.now()||orig.command!=='install','Review and approve your campaign again.',409);
   db.prepare("UPDATE ats_run SET status='Building',fence=NULL,issue=NULL,dirty=1,updated=? WHERE id=?").run(Date.now(),r.id);
@@ -421,6 +465,14 @@ export function command(db:DB,p:Profile,b:Body){
     return {campaignId:c.id};
   }
   requireThat(source,'No saved installation is available for this action.',409);
+  // Never use a canceled install's partial bindings as the fallback after its lease expires.
+  const sourceJob=JSON.parse(source.job);
+  const pendingAdoption=c.status==='Needs attention'&&!c.live&&sourceJob.command==='install'&&sourceJob.adoptionOnly;
+  if((cmd==='pause'||cmd==='archive')&&(pendingAdoption||ownerPaused(db,source))){
+   const prepared=cmd==='pause'&&preparedPause(db,c,source);
+   requireThat(prepared,'Reconcile the interrupted installation before changing this campaign.',409);
+   source=prepared;
+  }
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
   if(['pause','archive','restore','rollback'].includes(cmd)){
    db.prepare("UPDATE ats_campaign SET live=NULL WHERE id=?").run(c.id);
@@ -430,18 +482,25 @@ export function command(db:DB,p:Profile,b:Body){
  }
  return {campaignId:c.id};
 }
-export function lease(db:DB,p:Profile){
+export function lease(db:DB,p:Profile,b:Body={}){
+ // Only the authenticated writer claim advertises a renderer. Check compatibility
+ // before FIFO selection so an older writer leaves newer approvals untouched.
+ const v2=Object.hasOwn(b,'namePolicyVersion')&&b.namePolicyVersion==='2';
+ requireThat(!Object.hasOwn(b,'namePolicyVersion')||v2,'Update your installer.',409);
  const now=Date.now();
  const selected=responderBinding(p);
  const r=db.prepare(`SELECT r.* FROM ats_run r JOIN ats_campaign c ON c.runId=r.id AND c.id=r.campaign AND c.revision=r.revision AND c.status='Building'
  WHERE c.company=? AND c.workspace=? AND c.location=? AND r.status='Building' AND r.untilMs<? AND (?=0 OR json_extract(r.job,'$.command') IN ('pause','archive','restore','rollback'))
+ AND (json_type(r.job,'$.answers.namePolicyVersion') IS NULL OR
+   (json_type(r.job,'$.answers.namePolicyVersion')='text' AND json_extract(r.job,'$.answers.namePolicyVersion')='2'
+    AND (?=1 OR json_extract(r.job,'$.command') IN ('pause','archive','restore'))))
  AND (json_extract(r.job,'$.command') NOT IN ('install','resume') OR
   (?=1 AND json_type(r.job,'$.conversationResponder') IS NULL) OR
   (json_extract(r.job,'$.conversationResponder')=? AND json_extract(r.job,'$.responderDigest')=?))
  AND NOT EXISTS (SELECT 1 FROM ats_run busy JOIN ats_campaign other ON other.id=busy.campaign
    WHERE other.location=c.location AND busy.untilMs>=?)
  AND NOT EXISTS (SELECT 1 FROM ats_transfer t WHERE t.campaign=c.id AND t.state IN ('open','reconcile','reviewed'))
- ORDER BY r.updated LIMIT 1`).get(p.companyId,p.workspaceId,p.locationId,now,process.env.AD_TO_TEXT_STOP_BUILDS==='1'?1:0,permitsNativeResponder(p)?1:0,selected?.conversationResponder??null,selected?.responderDigest??null,now) as Run|undefined;
+ ORDER BY r.updated LIMIT 1`).get(p.companyId,p.workspaceId,p.locationId,now,process.env.AD_TO_TEXT_STOP_BUILDS==='1'?1:0,v2?1:0,permitsNativeResponder(p)?1:0,selected?.conversationResponder??null,selected?.responderDigest??null,now) as Run|undefined;
  if(!r)return {job:null};
  const job=JSON.parse(r.job);
  const c=campaign(db,p,r.campaign);
