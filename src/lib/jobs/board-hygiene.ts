@@ -366,7 +366,7 @@ async function processBlockedLane(result: BoardHygieneResult): Promise<void> {
               ask, last_progress_at, updated_at, department
          FROM tasks
         WHERE status = 'blocked' AND archived_at IS NULL
-          AND (source IS NULL OR source <> 'funnel-campaign')`,
+          AND COALESCE(source, '') NOT IN ('funnel-campaign', 'ad-to-text-system')`,
       [],
     );
   } catch (err) {
@@ -465,6 +465,7 @@ async function processReviewLane(result: BoardHygieneResult): Promise<void> {
          FROM tasks t
         WHERE t.status = 'review'
           AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> 'ad-to-text-system'
           AND NOT EXISTS (
             SELECT 1 FROM events e
              WHERE e.task_id = t.id AND e.type = 'qc_review'
@@ -526,6 +527,7 @@ async function processReviewLane(result: BoardHygieneResult): Promise<void> {
          FROM tasks t
         WHERE t.status = 'review'
           AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> 'ad-to-text-system'
           AND EXISTS (
             SELECT 1 FROM events e
              WHERE e.task_id = t.id AND e.type = 'qc_review'
@@ -575,6 +577,7 @@ async function processReviewLane(result: BoardHygieneResult): Promise<void> {
          FROM tasks t
         WHERE t.status = 'review'
           AND t.archived_at IS NULL
+          AND COALESCE(t.source, '') <> 'ad-to-text-system'
           AND EXISTS (
             SELECT 1 FROM events e
              WHERE e.task_id = t.id AND e.type = 'qc_review'
@@ -628,7 +631,8 @@ function processDoneLane(result: BoardHygieneResult): void {
   try {
     rows = queryAll<DoneTaskRow>(
       `SELECT id, completed_at, updated_at, department FROM tasks
-        WHERE status = 'done' AND archived_at IS NULL`,
+        WHERE status = 'done' AND archived_at IS NULL
+          AND COALESCE(source, '') <> 'ad-to-text-system'`,
       [],
     );
   } catch (err) {
@@ -681,7 +685,7 @@ function processStaleBacklogLane(result: BoardHygieneResult): void {
     rows = queryAll<StaleTaskRow>(
       `SELECT ${selectCols} FROM tasks
         WHERE status IN ('backlog', 'inbox') AND archived_at IS NULL
-          AND (source IS NULL OR source <> 'funnel-campaign')`,
+          AND COALESCE(source, '') NOT IN ('funnel-campaign', 'ad-to-text-system')`,
       [],
     );
   } catch (err) {
@@ -799,7 +803,7 @@ function processTriadStallLane(result: BoardHygieneResult): void {
     rows = queryAll<TriadStallTaskRow>(
       `SELECT id, title, created_at, description, sop_id, persona_id FROM tasks
         WHERE status = 'backlog' AND archived_at IS NULL
-          AND (source IS NULL OR source <> 'funnel-campaign')`,
+          AND COALESCE(source, '') NOT IN ('funnel-campaign', 'ad-to-text-system')`,
       [],
     );
   } catch (err) {
@@ -917,7 +921,7 @@ async function processEngineOwnedLane(result: BoardHygieneResult): Promise<void>
          FROM tasks t
         WHERE t.status IN ('inbox', 'backlog', 'planning', 'pending_dispatch', 'assigned')
           AND t.archived_at IS NULL
-          AND t.source IS NOT NULL AND t.source <> 'funnel-campaign'
+          AND t.source IS NOT NULL AND t.source NOT IN ('funnel-campaign', 'ad-to-text-system')
           AND NOT EXISTS (SELECT 1 FROM task_executions x
                            WHERE x.task_id = t.id
                              AND x.state IN ('reserved', 'sending', 'accepted', 'running', 'unknown'))`,
@@ -1014,6 +1018,7 @@ function processBlendRegressionCheck(result: BoardHygieneResult): void {
     created = queryAll<{ id: string; title: string; description: string | null; department: string | null }>(
       `SELECT id, title, description, department FROM tasks
         WHERE archived_at IS NULL
+          AND COALESCE(source, '') <> 'ad-to-text-system'
           AND ${sqlTime('created_at')} >= datetime('now', ?)`,
       [windowExpr],
     );

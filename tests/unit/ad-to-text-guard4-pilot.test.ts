@@ -36,7 +36,7 @@ function pilotContext(over: Partial<Guard4PilotContext> = {}): Guard4PilotContex
   return {
     pilotOnly: true, pilotContactIds: [CONTACT],
     emailEvidence: {source: 'authenticated-crm-get', authenticated: true, locationId: LOCATION, contactId: CONTACT,
-      email: EMAIL, observedAtMs: 1700000000000, evidenceRef: 'crm-contact-v4-get:synthetic'},
+      email: EMAIL, observedAtMs: 1700000000000, evidenceRef: 'crm-contact-v3-get:synthetic'},
     ...over
   };
 }
@@ -129,7 +129,7 @@ test('guard4PilotAuthority reads the exact email with the authenticated CRM cont
       assert.equal(url, 'https://services.leadconnectorhq.com/contacts/' + CONTACT);
       assert.equal(init.method, 'GET');
       assert.equal((init.headers as Record<string, string>).Authorization, 'Bearer synthetic-test-token');
-      assert.equal((init.headers as Record<string, string>).Version, 'v4');
+      assert.equal((init.headers as Record<string, string>).Version, 'v3');
       return new Response(JSON.stringify({contact: {id: CONTACT, locationId: LOCATION, email: EMAIL}}), {status: 200});
     };
     const p: any = {pilotOnly: true, pilotContactIds: [CONTACT], locationId: LOCATION};

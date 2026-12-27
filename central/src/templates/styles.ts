@@ -96,7 +96,7 @@ export const styles = String.raw`.ats-frame{container-type:inline-size;width:100
 .ats-frame.ats-live .ats-hero .ats-link,.ats-frame.ats-live summary,.ats-frame.ats-live details button{min-height:48px}
 .ats-hero .ats-link:focus-visible,.ats-hero summary:focus-visible,.ats-hero details button:focus-visible{outline:3px solid var(--ink);outline-offset:4px}
 .ats-hero details button{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:2cqw}
-.ats-hero details [hidden],.ats-frame [data-qr][hidden]{display:none}
+.ats-hero [hidden],.ats-frame [data-qr][hidden]{display:none}
 .ats-frame .ats-qr{display:none}
 .ats-frame[data-desktop] .ats-hero{display:none}
 .ats-frame[data-desktop] .ats-qr{display:grid;min-height:100svh;place-content:center;text-align:center;background:#fff;color:#172019}

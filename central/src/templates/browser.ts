@@ -117,6 +117,20 @@ function atsSelect(text) {
 }
 
 const viewed = new Set();
+// A failed approved photo keeps the layout usable: show the approved no-photo
+// fallback (portrait placeholder or illustrated book) or hide the empty scene.
+function wirePhotoFallback() {
+  root.querySelectorAll('img[data-photo]').forEach(img => {
+    const failed = () => {
+      const fallback = img.nextElementSibling;
+      if (fallback && fallback.hasAttribute('data-photo-fallback')) fallback.hidden = false;
+      img.hidden = true;
+      if (!desktop.matches) fitAction();
+    };
+    if (img.complete && img.naturalWidth === 0) failed();
+    else img.addEventListener('error', failed, { once: true });
+  });
+}
 // A sticky action is only helpful while it fits above the copy. When enlarged
 // text makes the action too tall for the remaining viewport, let the page
 // scroll normally instead of covering the heading.
@@ -175,6 +189,7 @@ function prepare() {
   fitAction();
 }
 
+wirePhotoFallback();
 prepare();
 desktop.addEventListener?.('change', prepare);
 window.addEventListener('pageshow', event => { if (event.persisted) prepare(); });

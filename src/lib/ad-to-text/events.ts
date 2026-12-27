@@ -1,5 +1,5 @@
 import {responderMatches,external} from './responder-binding';
-import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation} from './responder-handoff';
+import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation,sellingStopped,withdrawPaidClaims} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
@@ -101,7 +101,16 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
   revokeHandoff(db,p,contact);
  }
  if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
-  if (!historical) db.prepare("UPDATE ats_owner SET owner='suppressed',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?").run(at,location,contact,target.id,thread,at);
+  if(!historical){
+   // A new STOP must persist even before enrollment. A human hold survives opt-in.
+   const saved=db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)
+    VALUES(?,?,?,?,'suppressed',?) ON CONFLICT(location,contact) DO UPDATE SET
+    owner=CASE WHEN owner IN ('human','human-suppressed') THEN 'human-suppressed' ELSE 'suppressed' END,
+    campaign=CASE WHEN owner IN ('human','human-suppressed') THEN campaign ELSE excluded.campaign END,
+    thread=CASE WHEN owner IN ('human','human-suppressed') THEN thread ELSE excluded.thread END,
+    acquired=excluded.acquired WHERE ats_owner.acquired<=excluded.acquired`).run(location,contact,target.id,thread,at);
+   if(saved.changes)revokeHandoff(db,p,contact);
+  }
   return ignore;
  }
  // External callbacks are observational. Only the joined, signed inbound can
@@ -117,7 +126,8 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
   return {...ignore,accepted:false,duplicate:true};
  }
  const prior = db.prepare('SELECT * FROM ats_owner WHERE location=? AND contact=?').get(location,contact) as {owner:string;campaign:string;thread:string;acquired:number}|undefined;
- const owned=prior?.owner==='openclaw_inbound' && prior.thread===thread && prior.campaign===target.id &&
+ const stopped = !historical && sellingStopped(db,location,contact,target.id,pilot===1);
+ const owned=!stopped && prior?.owner==='openclaw_inbound' && prior.thread===thread && prior.campaign===target.id &&
    p.conversationResponder==='openclaw' && signedUntil>now && !historical && b.observationOnly!==true &&
    b.replyPermitted===true && b.suppressed===false && b.optOut===false && original.id===target.live &&
    responderMatches(p,plan) && continuedThread(db,p,original,b,at);
@@ -137,7 +147,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    return {decision:'review',reason:'ambiguous'};
   }
   // A code-free continuation is counted independently of acquisition.
-  if (!references.length && prior?.thread === thread && prior.campaign===target.id && prior.owner !== 'suppressed') {
+  if (!references.length && prior?.thread === thread && prior.campaign===target.id && !['suppressed','human-suppressed'].includes(prior.owner)) {
    const entry = db.prepare(`SELECT revision FROM ats_message
      WHERE location=? AND campaign=? AND contact=? AND thread=? AND pilot=? AND decision IN ('claimed','handoff')
        AND atMs<=? ORDER BY atMs DESC,message DESC LIMIT 1`)
@@ -175,8 +185,8 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
   const proof=opened && JSON.parse(opened.data);
   if(proof?.enrollmentOpen===true && proof.bindingDigest===bindingDigest(bindings) && typeof bindings.agentId==='string') approvedAgent=bindings.agentId;
  } catch { /* Missing or inconsistent deployment proof must never allow a restart. */ }
- const native=permitsNativeResponder(p)&&responderMatches(p,job);
- const handoff=responderMatches(p,job) && p.conversationResponder==='openclaw' && signedUntil>now && !historical &&
+ const native=!stopped && permitsNativeResponder(p)&&responderMatches(p,job);
+ const handoff=!stopped && responderMatches(p,job) && p.conversationResponder==='openclaw' && signedUntil>now && !historical &&
    (owned||(!prior && b.owner==='none' && b.activeAgentId==null)) && !!visit && visit.created>=now-DAY && (!visit.contact||visit.contact===contact);
  const pilotRestart = native && p.pilotOnly===true && p.pilotEveryMessage===true && job.pilotOnly===true && job.pilotEveryMessage===true && job.answers.reentry==='pilot-every-message' &&
    !!prior && prior.owner==='native_ghl' && prior.campaign===r.campaign && prior.thread===thread &&
@@ -311,14 +321,22 @@ export function outcome(db:DB,p:Profile,b:Input){
     .run(now,location,provider,event,c.id,pilot);
  }
  if(inserted && pilot===(p.pilotOnly===true?1:0) && b.historical!==true && b.recordOnly!==true && b.reconciled!==true){
+  if(kind==='paid')withdrawPaidClaims(db,p,contact,c.id);
   const args=[location,contact,c.id,thread,at];
-  if(kind==='handoff' && db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner!='suppressed'").run(at,...args).changes)
+  if(kind==='handoff' && db.prepare(`UPDATE ats_owner SET
+    owner=CASE WHEN owner IN ('suppressed','human-suppressed') THEN 'human-suppressed' ELSE 'human' END,
+    acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`).run(at,...args).changes)
    revokeHandoff(db,p,contact);
   const end:Record<string,string>={closed:'native_ghl',released:'human','opted-in':'suppressed'};
   const unresolved=db.prepare("SELECT 1 FROM ats_handoff WHERE campaign=? AND contact=? AND thread=? AND state!='resolved' AND (id<>? OR changed>?)")
     .get(c.id,contact,thread,object,at);
   if(kind==='closed'&&!unresolved && db.prepare("DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='openclaw_inbound'").run(...args).changes)
    revokeHandoff(db,p,contact);
+  // The two independent holds may be cleared in either order, never by one event.
+  if(kind==='opted-in'||(kind==='released'&&!unresolved)){
+   db.prepare("UPDATE ats_owner SET owner=?,acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='human-suppressed'")
+    .run(kind==='opted-in'?'human':'suppressed',at,...args);
+  }
   if(Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
  }
  return {accepted:!!inserted};
