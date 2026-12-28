@@ -1,6 +1,6 @@
 // Ad to Text handoff reference. No automatic sends or provider calls.
 // Bundle only the browser helpers into the hero. evaluateInbound belongs on the server.
-import {heldKind} from './optout.mjs';
+import {CODE_LABEL, heldKind} from './optout.mjs';
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const prefixPattern = /^[A-Z0-9]{4}$/;
@@ -65,7 +65,7 @@ export function createDraft(number, message, code, apple) {
       message.match(label) || message.match(candidate)) {
     throw new Error('Use a nonempty message without an existing code');
   }
-  const body = message.trim() + "\nHere's my priority code: " + code.toUpperCase();
+  const body = message.trim() + '\n' + CODE_LABEL + ' ' + code.toUpperCase();
   return {body, href: 'sms:' + number + (apple ? '&' : '?') + 'body=' + encodeURIComponent(body)};
 }
 

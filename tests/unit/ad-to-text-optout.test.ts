@@ -66,6 +66,32 @@ test('opt-out patterns stay fast on long input',()=>{
  }
 });
 
+test("the ad's label line changes no answer",()=>{
+ const code='BR7K-A-TEST234567';
+ const labels=["Here's my priority code: ",'HERE\u2019S MY PRIORITY CODE ','heres my priority code:',
+  'Here\u2018s my priority code - ',"here's my\npriority code : "];
+ for(const [expected,words] of [['stop','stop texting me'],['stop','STOP'],['asked','please remove me'],
+   ['unsure','can I stop by?'],['unsure','done'],['ordinary','how much is it?'],['ordinary','see you Tuesday']])
+  for(const label of labels){
+   const line=label+code;
+   for(const body of [`${words}\n${line}`,`${line}\n${words}`,`${words} ${line}`,`${line} ${words}`,
+     `${words} (${line})`,`${line}. ${words}`])assert.equal(heldKind(body,'BR7K'),expected,body);
+  }
+});
+
+test('a discount is a price, not a stop signal',()=>{
+ for(const body of ['50% off?','Is it 50 % off today?','I saw 50 percent off','Do I still get $20 off?',
+   '20 dollars off, right?','Hi! Me + you & 50% off?'])assert.equal(verdict(body),'ordinary',body);
+ // Before a discount the words read as they do alone; after one, as after any other sentence.
+ for(const words of ['stop texting me','STOP','please remove me','take my number off','these texts are harassment'])
+  for(const [body,same] of [[`${words}. $20 off`,words],[`${words}, 20 dollars off`,words],[`50% off. ${words}`,`Hello. ${words}`]]){
+   assert.equal(verdict(body),verdict(same),body);
+   assert.notEqual(verdict(body),'ordinary',body);
+  }
+ // A bare number is no discount.
+ assert.equal(verdict('take 2 off'),'unsure');
+});
+
 test('the inbound gate uses the shared rule',()=>{
  const campaign={companyId:'c',locationId:'l',campaignId:'k',revision:1,prefix:'BR7K',number:'+12025550123'};
  const event={companyId:'c',locationId:'l',to:campaign.number,channel:'SMS',direction:'inbound',

@@ -310,8 +310,11 @@ const TOGETHER = [
 const NEGATED_PAIRS = ['me interesa', 'hear from', 'to hear', 'to receive', 'in touch'].map(pair => ` ${pair} `);
 const STOP_SIGNS = /[\u{1f6d1}\u{1f6ab}\u26d4\u{1f4f5}\u270b\u{1f91a}\u{1f590}]/u;
 
+// A discount is a price: "off" straight after a percentage or a money amount is not judged.
+const DISCOUNT = /((?:[$\u00a3\u20ac] ?[0-9][0-9.,]*|[0-9] ?(?:%|percent|dollars?|dolares|bucks)) ?)off(?![a-z0-9'])/g;
+
 function signal(plain) {
-  let text = (foreignAsWord(plain).match(/[a-z0-9']+/g) || []).join(' ');
+  let text = (foreignAsWord(plain.replace(DISCOUNT, '$1')).match(/[a-z0-9']+/g) || []).join(' ');
   for (const [pattern, word] of SPELLING) text = text.replace(pattern, word);
   const found = text.split(' ').filter(Boolean);
   const starts = (word, list) => list.some(start => word.startsWith(start));
@@ -342,8 +345,11 @@ export function verdict(body) {
 // Punctuation and brackets; not emoji, which say something on their own.
 const MARK = String.raw`[!-/:-@\[-\x60{-~\u00a1\u00ab\u00b7\u00bb\u00bf\u2010-\u205e]`;
 
+/** The line the ad puts before its code. */
+export const CODE_LABEL = "Here's my priority code:";
+
 /** The verdict on what the customer wrote: the ad's code excuses nothing. It is taken out, with the
- * punctuation around it, and the rest is judged as if no code had been there.
+ * punctuation around it and the fixed label, and the rest is judged as if neither had been there.
  * @param {unknown} body @param {string} prefix the route's four-character code prefix
  * @returns {'stop'|'asked'|'unsure'|'ordinary'} */
 export function heldKind(body, prefix) {
@@ -351,5 +357,8 @@ export function heldKind(body, prefix) {
   const code = `(?<![\\p{L}\\p{N}])${prefix}-[ABCDU]-[A-HJ-NP-Z2-9]{10}(?![\\p{L}\\p{N}])`;
   const [gap, edge] = ['[ \\t\\r\\n\\xa0]', '[^ \\t\\r\\n\\xa0]']; // spelled out: \s differs from Python's
   const around = `(?:(?<!${edge})${MARK}+${gap}+)*${MARK}*${code}${MARK}*(?:${gap}+${MARK}+(?!${edge}))*`;
-  return verdict(body.replace(new RegExp(around, 'giu'), ' '));
+  const rest = body.replace(new RegExp(around, 'giu'), ' ');
+  if (rest === body) return verdict(body);
+  const label = CODE_LABEL.slice(0, -1).replaceAll("'", "['\u2018\u2019]?").split(' ').join(`${gap}+`); // any apostrophe or none
+  return verdict(rest.replace(new RegExp(`${label}(?:${gap}*:)?`, 'giu'), ' ')); // colon or not
 }
