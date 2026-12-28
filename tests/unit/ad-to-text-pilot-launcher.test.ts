@@ -390,6 +390,8 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
 
   // Each contender does what a start does, in order: the launcher's lock check, then
   // Next's port bind, then the product's own takeover. The winner stays running.
+  // Both check the lock at the same moment, then listen in turn: Linux can refuse both of two
+  // listen() calls made at the same instant (read in the kernel source, not reproduced).
   it('leaves exactly one running when two starts arrive at once over a dead or empty lock',async()=>{
     const contender=path.join(temp(),'contender.ts');
     fs.writeFileSync(contender,`
@@ -417,11 +419,12 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
         fs.writeSync(2,'listen '+error.code+' on port '+port);
         process.exit(3);
       });
-      server.listen(Number(port),'127.0.0.1',()=>{
+      process.stdout.write('CHECKED ');
+      process.stdin.once('data',()=>server.listen(Number(port),'127.0.0.1',()=>{
         if(!claimStartupLock(dir))process.exit(5);
         process.stdout.write('WON '+process.pid);
         setTimeout(()=>process.exit(0),120000);
-      });
+      }));
     `);
     const env:NodeJS.ProcessEnv={...process.env,NODE_ENV:'production'};
     delete env.NODE_TEST_CONTEXT;
@@ -434,13 +437,24 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
       const children=[0,1].map(()=>spawn(process.execPath,['--import','tsx',contender,dir,at,port],{env}));
       const closed=children.map(child=>new Promise(done=>child.once('close',done)));
       try{
-        // Settles when a contender has either won (and stays up) or exited.
-        const results=await Promise.all(children.map(child=>new Promise<{code:number|null;out:string;err:string}>(done=>{
-          let out='',err='';
-          child.stderr.on('data',chunk=>{err+=chunk;});
-          child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('WON '+child.pid))done({code:null,out,err});});
-          child.on('close',code=>done({code,out,err}));
-        })));
+        const starts=children.map(child=>{
+          let out='',err='',checked=()=>{};
+          const ready=new Promise<void>(done=>{checked=done;});
+          // Settles when a contender has either won (and stays up) or exited.
+          const settled=new Promise<{code:number|null;out:string;err:string}>(done=>{
+            child.stderr.on('data',chunk=>{err+=chunk;});
+            child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('CHECKED'))checked();if(out.includes('WON '+child.pid))done({code:null,out,err});});
+            child.on('close',code=>{checked();done({code,out,err});});
+          });
+          return {child,ready,settled};
+        });
+        // Both lock checks are over before either listens; the second listens once the first has won or exited.
+        await Promise.all(starts.map(start=>start.ready));
+        for(const {child,settled} of starts){
+          if(child.exitCode===null)child.stdin.end('go');
+          await settled;
+        }
+        const results=await Promise.all(starts.map(start=>start.settled));
         const winners=results.filter(r=>r.code===null);
         assert.equal(winners.length,1,JSON.stringify(results));
         // 3 lost the port; 4 arrived late enough for the launcher's own check to refuse it.
