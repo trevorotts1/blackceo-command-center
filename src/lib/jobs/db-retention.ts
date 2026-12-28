@@ -101,14 +101,14 @@
  * ------------
  * Deletes run in batches of DB_RETENTION_BATCH_SIZE rows (default 5000) inside a
  * loop, table by table, under a total wall-clock budget of
- * DB_RETENTION_BUDGET_SECONDS (default 60). Each table still gets a fair share of
- * whatever budget remains when its turn comes, so one huge backlog cannot eat the
- * whole night; and a table that exhausts its share no longer stops the rest —
- * every later table runs as long as the TOTAL budget has not expired. When the
- * total budget runs out the job stops where it is and reports
- * `budgetExhausted: true`; the next night picks up the remainder. This is what
- * keeps the first run on a 539 MB database from locking the live app behind one
- * enormous DELETE.
+ * DB_RETENTION_BUDGET_SECONDS (default 60). Each table gets a fair share of the
+ * remaining budget, and EVERY table is guaranteed one batch per run even when an
+ * earlier table's backlog or one slow batch has already spent the budget — so a
+ * huge backlog in one table can never starve the others. Deadline checks happen
+ * between batches (never before the first), bounding the overshoot to one batch
+ * per table. When the budget is spent the job reports `budgetExhausted: true`;
+ * the next night picks up the remainder. This is what keeps the first run on a
+ * 539 MB database from locking the live app behind one enormous DELETE.
  *
  * A FAILED DELETE IS NOT A SUCCESS. If a table's delete throws, the table is
  * named in `failedTables`, every other table is still attempted, the
@@ -287,7 +287,6 @@ function pruneInBatches(
   let deleted = 0;
 
   for (;;) {
-    if (Date.now() >= deadlineMs) return { deleted, budgetExhausted: true, failed: false };
     let changes = 0;
     try {
       changes = run(sql, [`-${days} days`, batchSize]).changes;
@@ -300,6 +299,9 @@ function pruneInBatches(
     }
     deleted += changes;
     if (changes < batchSize) return { deleted, budgetExhausted: false, failed: false };
+    // Checked after a batch, never before the first: every table is guaranteed
+    // one bounded DELETE per run, so a slow earlier batch cannot starve it.
+    if (Date.now() >= deadlineMs) return { deleted, budgetExhausted: true, failed: false };
   }
 }
 
@@ -366,10 +368,9 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
   //    fastest growing, so it runs early with the second-largest share. A row
   //    with a NULL probed_at never matches the comparison and is never deleted.
   //
-  //    Each later block is gated on the TOTAL deadline, not on whether an
-  //    earlier table exhausted its own share — otherwise one huge backlog in
-  //    presentation_stage_timings starves every other table, every night.
-  if (Date.now() < deadlineMs) {
+  //    Never gated on an earlier table's share or on the total deadline:
+  //    pruneInBatches always runs one batch, so no table can starve the rest.
+  {
     const r = pruneInBatches(
       'system_status_snapshots',
       `SELECT rowid FROM system_status_snapshots
@@ -385,7 +386,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
   }
 
   // 3. sse_event_log — live-feed replay buffer, age alone decides.
-  if (Date.now() < deadlineMs) {
+  {
     const r = pruneInBatches(
       'sse_event_log',
       `SELECT rowid FROM sse_event_log
@@ -403,7 +404,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
   // 4. events — age AND the owning card must be finished. A row on a live card
   //    (status not 'done' and archived_at IS NULL) is never deleted, at any age.
   //    task_id NULL (board-wide) and orphaned rows are prunable.
-  if (Date.now() < deadlineMs) {
+  {
     const r = pruneInBatches(
       'events',
       `SELECT e.rowid
@@ -428,7 +429,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
 
   // 5. task_activities — age AND the owning task must be done, archived, or
   //    gone. A live task keeps its full activity trail (liveness signal).
-  if (Date.now() < deadlineMs) {
+  {
     const r = pruneInBatches(
       'task_activities',
       `SELECT ta.rowid
@@ -453,7 +454,7 @@ export async function runDbRetention(): Promise<DbRetentionResult> {
   // 6. funnel_events — the Ultimate Funnel campaign event log (step, card and
   //    named events; the 15-minute worker checks write check_in rows there), so
   //    age alone decides. A row with a NULL created_at never matches.
-  if (Date.now() < deadlineMs) {
+  {
     const r = pruneInBatches(
       'funnel_events',
       `SELECT rowid FROM funnel_events
