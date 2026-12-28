@@ -4,7 +4,8 @@
 // and spaces collapsed. It opts out when
 //   1. the whole text is an opt-out word, or one clause of it is "stop" or "unsubscribe";
 //   2. it starts with stop, unsubscribe, cancel, end or quit, except the listed everyday uses;
-//   3. a clause holds a request aimed at us (ANYWHERE, SPANISH), or starts with one (OPENING).
+//   3. a clause holds a request aimed at us (ANYWHERE, SPANISH), or starts with one (OPENING);
+//   4. the whole text, spelling evened out and filler dropped, is nothing but a way of saying stop (PLAIN).
 // A question about stopping is not a request to stop; "can you stop texting me?" is. A text that stays
 // unclear is not recorded: the bot asks. English and Spanish only.
 const STOP = '(?:sto+p+|stp|sotp)';
@@ -64,10 +65,11 @@ const SPANISH = new RegExp(any(
     + '(?=$| por favor| de (?:la|su|tu|esta|sus) (?:lista|mensajes|contactos))',
   '(?:darme|dame|denme|deme|dar) de baja',
 ), 'g');
+const DONE = '(?=$| please| pls| now| again| anymore| to | from | about )';
 const OPENING = new RegExp('^' + any(
-  `(?:${QUIT}|cancel|end)${SOME} ${MSGS}`,
-  `(?:${QUIT}|cancel|end) (?:texting|textin|txting|messaging|contacting)(?: ${ME})?`,
-  `${QUIT} sending (?:(?:me|us)${SOME} )?(?:${MSGS}|stuff|these)`,
+  `(?:${QUIT}|cancel|end)${SOME} ${MSGS}${DONE}`,
+  `(?:${QUIT}|cancel|end) (?:texting|textin|txting|messaging|contacting)(?: ${ME})?${DONE}`,
+  `${QUIT} sending (?:(?:me|us)${SOME} )?(?:${MSGS}|stuff|these)${DONE}`,
   `${QUIT} (?:it|this|that)(?=$| please| now)`,
   `${QUIT} (?:bugging|bothering|harassing|spamming)(?: (?:me|us))?`,
   '(?:unsubscribe|unsuscribe|unsubcribe)(?: me)?',
@@ -89,8 +91,86 @@ const OPENING = new RegExp('^' + any(
   '(?:retiro|revoco|no doy) mi consentimiento',
 ));
 // A negation just in front cancels a request. "why don't you stop" loses its "why don't you" to LEAD first.
-const NEGATED = /\b(?:don'?t|do not|never|not|no need to)(?: (?:ever|you|u|please|pls|just|want to|want you to|want u to))* $/;
+const NEGATED = new RegExp("\\b(?:(?:don'?t|do not|never|not|no need to|won'?t|can'?t|cannot|didn'?t|doesn'?t)"
+  + '(?: (?:ever|you|u|please|pls|just|want to|want you to|want u to))*'
+  + '|(?:they|he|she|customers|clients|leads|someone|somebody)(?: (?:say|says|said|reply|replies))+) $');
 const NEGADO = /\b(?:no|nunca)(?: quiero que)? $/;
+
+// Rule 4. Spelling and filler are removed first, then nothing may be left over.
+const SPELLING = [
+  ['st+o+p+|stp+|sotp|stahp|stawp|stpo', 'stop'],
+  ['(?:un sub|uns(?:ub|us))(?:s?c|c|s)?r?i?b?e?d?', 'unsubscribe'],
+  ['txt', 'text'], ['txts', 'texts'], ['txting|textin|txtin|texing|texin', 'texting'], ['msg|mssg', 'message'],
+  ['msgs|mssgs|mesages|messeges', 'messages'], ['msging|messagin|messging|mesaging', 'messaging'],
+  ['u', 'you'], ['ur', 'your'], ['remov', 'remove'], ['delet', 'delete'], ['numbr|num', 'number'],
+  ["dont|do not|can you not", "don't"], ['wanna', 'want to'],
+].map(([pattern, word]) => [new RegExp(`(?<![a-z0-9'])(?:${pattern})(?![a-z0-9'])`, 'g'), word]);
+const NOISE = new RegExp("(?<![a-z0-9'])(?:thank you|por favor|porfavor|porfa|gracias|right now|right away|from now on|for good|at all"
+  + '|any ?more|the (?:hell|heck)|please|pls|plz|plez|kindly|thanks|thx|ty|ok|okay|k|hey|hi|hello|yes|yeah|just|now'
+  + '|immediately|asap|already|forever|ever|again|seriously|honestly|actually|really|totally|completely|permanently'
+  + '|fucking|freaking|frickin|effing|damn|dang|darn|bloody|omg|omfg|wtf|smh|ugh|dude|man|bro|sir|ma\'am|maam|guys'
+  + "|idiot|jerk|asshole|loser|ya)(?![a-z0-9'])", 'g');
+const V = '(?:stop|quit|cease and desist|cease|desist|discontinue|halt|end|cancel|knock off|cut out)';
+const ING = '(?:texting|messaging|contacting|bothering|spamming|bugging|harassing)';
+const DW = '(?:me|us|my|the|these|this|those|your|any|all|more|further|of|automated|marketing)';
+const DET = `(?:${DW} )`;
+const THINGS = '(?:text messages?|texts?|messages?|sms|notifications|alerts|updates|reminders|promos|promotions|ads|spam'
+  + '|stuff|things|crap|junk)';
+const WHO = '(?:me|us|this number|this phone|my number|my phone|my cell)';
+const LIST = '(?:(?:your|the|this|these|that|our|any|all) )?(?:(?:contact|text|texting|sms|message|messaging|mailing'
+  + '|marketing|phone) )?(?:list|database|contacts|system|texts|messages|thread|campaign)';
+const ES_WRITE = '(?:escribas?|escriban|mandes?|manden|envies?|envien|contactes?|contacten|molestes?|molesten|textees?'
+  + '|texteen)';
+const PLAIN = new RegExp(
+  "^(?:(?:no|nope|nah) (?=stop|quit|don't|leave|remove|take|unsubscribe))?"
+  + "(?:(?:wrong number|not interested|i'?m not interested|i am not interested|nope|nah) )?"
+  + "(?:(?:can|could|will|would) you |why (?:don't|can't|won't) you |you (?:need|have|got) to "
+  + "|i (?:want|need|would like|wish) (?:you )?(?:to )?|i'd like (?:you )?(?:to )?|i'?m asking (?:you )?to "
+  + '|i (?:said|told you(?: to)?|asked (?:you )?to|am asking you to) '
+  + '|how many times (?:do i have to|do i need to|must i) (?:say|tell you(?: to)?|ask you(?: to)?) )*'
+  + '(?:' + [
+    `${V}(?: (?:it|this|that|sending(?: ${DW})*(?: ${THINGS})?|${ING}(?: ${WHO})?`
+      + `|${DET}*(?:${THINGS}|subscription|service)))?(?: (?:to|on|at) ${WHO})?`,
+    `(?:don't|never) (?:(?:text|message|contact|sms|disturb)(?: ${WHO})?|(?:bother|spam|bug|harass) ${WHO})`
+      + '(?: no more)?',
+    `(?:don't|never) send (?:(?:me|us)(?: ${DET}*(?:${THINGS}|anything))?|${DET}*(?:${THINGS}|anything))`,
+    `no (?:(?:more|further) )?(?:text messages?|texts?|messages?|sms|contact|texting|messaging|spam)`
+      + `(?: (?:to|on) ${WHO})?`,
+    `(?:remove|delete|erase|forget|lose) (?:me|my (?:phone )?number|this number)(?: from ${LIST})?`,
+    `(?:remove|delete|take) (?:from|off|of) ${LIST}`,
+    '(?:take (?:me|my number|this number) (?:off|out of|of|from)|get me off|i want (?:off|out of))'
+      + `(?: (?:(?:of )?${LIST}|this))?`,
+    `(?:i )?(?:want to |would like to |wish to )?be (?:removed|unsubscribed)(?: from ${LIST})?`,
+    `unsubscribe(?: me)?(?: from ${LIST})?`,
+    `(?:i |i'?m )?opt(?:ing)? (?:me )?out(?: of ${LIST})?`,
+    "(?:i )?(?:don't|no longer) (?:want|wish) (?:to (?:(?:receive|get) "
+      + `${DET}*${THINGS}|hear from you|be (?:contacted|texted|messaged))`
+      + `|${DET}*(?:texts?|messages?)|you to (?:text|message|contact) me)`,
+    'leave (?:me|us) (?:alone|be)|go away|get lost|(?:fuck|piss|buzz|screw) off|knock it off|cut it out'
+      + '|lay off(?: me)?|stfu',
+    `enough (?:with ${DET}*)?(?:texts|messages|texting|messaging)`,
+    // Spanish
+    'basta|alto|para|detente',
+    `(?:no me (?:llames|llamen) ni |(?:no|nunca) )(?:me )?${ES_WRITE}(?: (?:mas|mensajes|textos|nada))*`,
+    '(?:deja|deje|dejen|para|pare|paren|basta) de (?:escribir|mandar|enviar|textear|contactar|molestar)'
+      + '(?:me|nos)?(?: (?:mas )?(?:mensajes|textos))?',
+    '(?:deten|detengan|para|pare|paren|cancela|cancelen) (?:(?:los|las|mis|estos|sus) )?(?:mensajes|textos)',
+    'no quiero (?:recibir )?(?:(?:mas|sus|estos|tus|los) )*(?:mensajes|textos)',
+    '(?:quitame|quitenme|sacame|saquenme|borrame|borrenme|eliminame|eliminenme)'
+      + '(?: de (?:(?:la|su|tu|esta|sus) )?(?:lista|contactos|mensajes))?',
+    '(?:borra|borre|borren|quita|quite|quiten|elimina|eliminen) mi numero',
+    '(?:quiero )?(?:cancelar (?:la |mi )?suscripcion|dar(?:me)? de baja)|dame de baja|(?:dejame|dejenme) en paz',
+  ].join('|') + ')'
+  + "(?: (?:wrong number|not interested|i'?m not interested|i am not interested|this is spam|this is annoying|you))?$");
+
+function plainWords(flat) {
+  let found = flat.replace(/(?<=[a-z])0|0(?=[a-z])/g, 'o').match(/[a-z0-9']+/g) || [];
+  if (found.length > 2 && found.every(word => word.length === 1)) found = [found.join('')]; // "s t o p"
+  let text = found.join(' ');
+  for (const [pattern, word] of SPELLING) text = text.replace(pattern, word);
+  const kept = text.replace(NOISE, ' ').split(' ').filter(Boolean);
+  return kept.filter((word, i) => !i || word !== kept[i - 1]).join(' '); // "stop stop stop"
+}
 
 const words = text => text.split(/[\s\x1c-\x1f\x85]+/).filter(Boolean).join(' ');
 const bare = clause => (clause.replace(FILLER, ' ').match(/[a-z0-9']+/g) || []).join(' ');
@@ -98,7 +178,7 @@ const bare = clause => (clause.replace(FILLER, ' ').match(/[a-z0-9']+/g) || []).
 function requested(clause, question) {
   const lead = LEAD.exec(clause)[0];
   const core = clause.slice(lead.length);
-  if (HYPOTHETICAL.test(core)) return false;
+  if (HYPOTHETICAL.test(core) || (question && core.startsWith('no more'))) return false;
   const asking = question || ASKING.test(lead);
   if (lead && CLAUSE.test(bare(core))) return true; // "i said stop", "will you please stop"
   const opening = OPENING.exec(core);
@@ -120,6 +200,8 @@ export function optedOut(body) {
     .replace(/[\u2018\u2019\u02bc\u00b4`\u2032]/g, "'");
   const flat = words(text);
   if (ALONE.test(bare(flat))) return true;
+  const plain = [...flat].length <= 160 ? plainWords(flat) : ''; // a plain stop is short
+  if (PLAIN.test(plain) && !(flat.includes('?') && plain.startsWith('no '))) return true;
   const start = START.exec(flat.replace(/^[ "'*-]+/, ''));
   if (start && !(start.groups.soft && /^[^.!?]*\?/.test(flat))) return true;
   const parts = text.split(/([.!?\n]+)/);
