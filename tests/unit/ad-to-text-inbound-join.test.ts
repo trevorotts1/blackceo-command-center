@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {createHash, generateKeyPairSync, sign as cryptoSign} from 'node:crypto'
 import {
   InboundJoinBlocked,
@@ -12,6 +13,7 @@ import {
   type InboundDeliveryReceipt,
   type InboundVerificationKey,
 } from '../../src/lib/ad-to-text/inbound-join'
+import {mergeInboundAuthority} from '../../src/lib/ad-to-text/signed-inbound'
 
 const NOW = Date.UTC(2026, 11, 26, 19, 0, 0)
 const AT = NOW - 1000
@@ -241,4 +243,97 @@ test('exact CRM readers use exact IDs and the join helper uses the authorized re
   await assert.rejects(() => fetchExactCrmConversation(async () => conversation({contactId: 'other'}),
     {locationId: LOC, contactId: CONTACT, conversationId: CONV, messageId: MSG}),
     (e: InboundJoinBlocked) => e.reason === 'exact-conversation-read-mismatch')
+})
+
+// ---- the inbound-app-account record: HighLevel stores the account's name, never a number ----
+// The sample is byte for byte the one onboarding's tests use.
+const APP = JSON.parse(readFileSync('tests/fixtures/inbound-app-account.json', 'utf8'))
+const APP_NAME: string = APP.delivery.recipientLabel
+const APP_LINE: string = APP.routeNumber
+
+type AppChange = {event?: object; record?: object; delivery?: object; route?: object}
+
+function appInput(change: AppChange = {}) {
+  const {key, privateKey} = keys()
+  const raw = Buffer.from(JSON.stringify({...APP.signed, ...change.event}))
+  return {
+    rawBody: raw, signature: cryptoSign(null, raw, privateKey).toString('base64'), kid: key.kid, key,
+    nowMs: APP.nowMs,
+    route: {locationId: 'lab', campaignId: 'campaign-1', revision: 1, number: APP_LINE, pilot: true, messageRead: 'managed', ...change.route},
+    message: {evidenceRef: 'fixture:message:1', observedAtMs: APP.nowMs, record: {...APP.crmRecordAsPosted, ...change.record}},
+    conversation: {evidenceRef: 'fixture:conversation:1', observedAtMs: APP.nowMs, record: {id: 'thread', locationId: 'lab', contactId: 'lead'}},
+    delivery: {...APP.delivery, ...change.delivery},
+  } as any
+}
+
+function appJoins(change: AppChange = {}) {
+  const out = joinSignedInboundMessage(appInput(change))
+  assert.equal(out.decision, 'joined')
+  return out as Extract<typeof out, {decision: 'joined'}>
+}
+
+test('the shared inbound-app-account sample joins and resolves to the route number', () => {
+  const out = appJoins() // signed copy: the account's name; posted record: the route number
+  assert.equal(out.event.to, APP_LINE)
+  assert.equal(out.evidence.deliveryEvidenceRef, APP.delivery.evidenceRef)
+  assert.doesNotMatch(JSON.stringify([out.event, out.evidence]), /received on/i)
+  // the sample's readbacks name the route number, as the merge requires
+  assert.equal(mergeInboundAuthority(out, APP.permission, APP.ownership, APP.nowMs).replyPermitted, true)
+})
+
+test('each fault in an app-account text is refused with a named reason', () => {
+  const phoneLike = 'Store 2025550100'
+  const faults: [string, AppChange][] = [
+    ['empty provider id', {event: {conversationProviderId: ''}, record: {conversationProviderId: ''}, delivery: {conversationProviderId: ''}}],
+    ['provider id, record', {record: {conversationProviderId: 'provider-other'}}],
+    ['provider id, receipt', {delivery: {conversationProviderId: 'provider-other'}}],
+    ['route not managed', {route: {messageRead: 'message'}}],
+    ['record sender', {record: {from: '+12025550133'}}],
+    ['record contact', {record: {contactId: 'other'}}],
+    ['record thread', {record: {conversationId: 'other'}}],
+    ['record location', {record: {locationId: 'elsewhere'}}],
+    ['record direction', {record: {direction: 'outbound'}}],
+    ['record time', {record: {dateAdded: new Date(APP.nowMs + 3000).toISOString()}}],
+    ['record type', {record: {messageType: 'TYPE_EMAIL', type: 3}}],
+    ['receipt message', {delivery: {messageId: 'other'}}],
+    ['receipt thread', {delivery: {conversationId: 'other'}}],
+    ['receipt contact', {delivery: {contactId: 'other'}}],
+    ['receipt location', {delivery: {locationId: 'elsewhere'}}],
+    ['receipt sender', {delivery: {from: '+12025550133'}}],
+    ['receipt time', {delivery: {dateAdded: new Date(APP.nowMs - 4000).toISOString()}}],
+    ['receipt stale', {delivery: {observedAtMs: APP.nowMs - 120_001}}],
+    ['receipt channel', {delivery: {channel: 'Email'}}],
+    ['receipt direction', {delivery: {direction: 'outbound'}}],
+    ['receipt shares message evidence', {delivery: {evidenceRef: 'fixture:message:1'}}],
+    ['receipt shares conversation evidence', {delivery: {evidenceRef: 'fixture:conversation:1'}}],
+    ['another name', {delivery: {recipientLabel: 'Other Store'}}],
+    ['a to key', {delivery: {to: APP_LINE}}],
+    // the posted record must carry the route number: not the name it was read with, not another number
+    ['posted record still names the account', {record: {to: APP_NAME}}],
+    ['posted record names another number', {record: {to: '+12025550133'}}],
+    ['an extra key', {delivery: {extra: 'anything'}}],
+    ['a name that looks like a phone', {event: {to: phoneLike}, record: {to: phoneLike}, delivery: {recipientLabel: phoneLike}}],
+  ]
+  appJoins() // control: a refusal below cannot pass just because the kind is unknown
+  for (const [label, change] of faults) {
+    assert.throws(() => joinSignedInboundMessage(appInput(change)),
+      (e: unknown) => e instanceof InboundJoinBlocked && Boolean(e.reason), label)
+  }
+})
+
+test('an app-account receipt does not move a text sent to another number onto this line', () => {
+  appJoins() // control
+  const other = '+12025550133'
+  let out: {decision: string} | undefined
+  try { out = joinSignedInboundMessage(appInput({event: {to: other}, record: {to: other}})) }
+  catch (e) { assert.ok(e instanceof InboundJoinBlocked) }
+  assert.notEqual(out?.decision, 'joined')
+})
+
+test('the old inbound-sms-destination kind still demands the number', () => {
+  const old = {kind: 'inbound-sms-destination'}
+  appJoins({delivery: {...old, to: APP_LINE}}) // control
+  for (const delivery of [old, {...old, to: '+12025550133'}, {...old, to: APP_NAME}]) {
+    assert.throws(() => joinSignedInboundMessage(appInput({delivery})), (e: unknown) => e instanceof InboundJoinBlocked)
+  }
 })

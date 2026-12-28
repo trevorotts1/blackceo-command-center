@@ -2,7 +2,7 @@ import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac, randomBytes, generateKeyPairSync, sign as cryptoSign} from 'node:crypto';
-import {writeFileSync, rmSync, existsSync} from 'node:fs';
+import {writeFileSync, rmSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -541,4 +541,131 @@ test('mapped outcomes require the active conversation owner at read and at deliv
       assert.equal((db.prepare('SELECT COUNT(*) n FROM ats_outcome WHERE kind=?').get(kind) as {n:number}).n,1);
     } finally { db.close(); }
   }
+});
+
+// ---- the inbound-app-account record through the real runtime entry ----
+const APP = JSON.parse(readFileSync('tests/fixtures/inbound-app-account.json', 'utf8'));
+const APP_NAME: string = APP.delivery.recipientLabel;
+
+function appDelivery(dateAdded: string, observedAtMs: number) {
+  return {...APP.delivery, locationId:p.locationId, contactId:'person', conversationId:'thread', messageId:'signed-1',
+    from:'+12025550101', conversationProviderId:'provider-1', dateAdded, observedAtMs};
+}
+
+// One fresh campaign, one app text: the signed copy names the account, the posted record the route number.
+function appText(body?: (code: string) => string) {
+  const {db, c, request} = fixture();
+  submit(db, c, p, request);
+  const job = publish(db);
+  const code = c.prefix + '-A-6QX9T4K2MP';
+  register(db, p, {visitScope:job.visitScope, origin:'https://page.example', code});
+  const f = signedInboundFixture({code, event:{to:APP_NAME, ...(body ? {body:body(code)} : {})}});
+  f.payload.message.record.to = p.lines[0];
+  const delivery = appDelivery(new Date(f.nowMs).toISOString(), f.nowMs);
+  return {db, c, run:() => withKeyring(f.keyring, () => acceptSignedInbound(db, p, {...f.payload, delivery} as never))};
+}
+
+test('an app text with an app-account record is claimed on the one route number', () => {
+  const {c, run} = appText();
+  const outcome = run();
+  assert.equal(outcome.decision, 'claimed');
+  assert.equal(outcome.campaignId, c.id);
+  assert.doesNotMatch(JSON.stringify(outcome), /received on/i);
+});
+
+test('an app text whose code names no campaign is not claimed', () => {
+  assert.equal(appText().run().decision, 'claimed'); // control
+  const {run} = appText(() => 'question ZZZZ-A-6QX9T4K2MP');
+  let decision = 'refused';
+  try { decision = run().decision; } catch (e) { assert.ok(e instanceof Issue); }
+  assert.notEqual(decision, 'claimed');
+});
+
+test('a STOP under the account name suppresses the contact and claims nothing', () => {
+  const {db, run} = appText(() => 'STOP');
+  assert.notEqual(run().decision, 'claimed');
+  assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE location=? AND contact=?').all(p.locationId, 'person'),
+    [{owner:'suppressed'}]);
+});
+
+test('an app text picks a line only when the location has one route number', () => {
+  const two: Profile = {...p, lines:['+12025550123', '+12025550199']};
+  const db = setup(new Database(':memory:'));
+  let observed = Date.now();
+  const resolve = (...routes: [string, string, string][]) => {
+    reportRoutes(db, two, {pilot:two.pilotOnly, contactDigest:digest(JSON.stringify([])), observed:observed++,
+      routes:routes.map(([campaignId, prefix, number]) => ({campaignId, prefix, number, revision:1, expires:Date.now() + 90000}))});
+    return resolveSignedInboundRoute(db, two, {to:APP_NAME, locationId:two.locationId, body:'hello WXYZ-A-6QX9T4K2MP'},
+      appDelivery(new Date().toISOString(), Date.now()) as never, Date.now(), two.lines[0]);
+  };
+  const one = resolve(['one', 'WXYZ', two.lines[0]]);
+  assert.equal(one?.number, two.lines[0]); // control
+  assert.equal(one?.messageRead, 'managed');
+  assert.equal(resolve(['one', 'WXYZ', two.lines[0]], ['two', 'QRST', two.lines[0]])?.campaignId, 'one');
+  assert.equal(resolve(['one', 'WXYZ', two.lines[0]], ['two', 'WXYZ', two.lines[0]]), null); // one code, two campaigns
+  assert.equal(resolve(['one', 'WXYZ', two.lines[0]], ['two', 'QRST', two.lines[1]]), null); // two route numbers
+});
+
+// The same installation with an outside responder enrolled, set up as in the hand-off test above.
+function withOutsideResponder(fn:(db: ReturnType<typeof setup>, current: Profile, code: string) => void) {
+  const {db, c, request:plan} = fixture();
+  db.exec(schema);
+  runMigrations(db);
+  db.prepare('INSERT INTO companies(id,name,slug) VALUES(?,?,?)').run(p.companyId,p.companyName,p.companyId);
+  db.prepare('INSERT INTO workspaces(id,name,slug,company_id) VALUES(?,?,?,?)').run(p.workspaceId,'Sales',p.workspaceId,p.companyId);
+  const keys = Object.fromEntries(Object.keys(actions).map(k => [k, randomBytes(32).toString('hex')]));
+  const locations = JSON.stringify([{...p, guideBase:'/api/ad-to-text/guides', conversationResponder:'openclaw',openclawAgentId:'signed-worker'}]);
+  const services = JSON.stringify([{scope:scope(p), keys}]);
+  const {privateKey,publicKey} = generateKeyPairSync('ed25519');
+  const grant = {centralOrigin:'https://central.example', schema:'ats.release.v1', channel:'production',
+    profileHash:digest(locations), serviceHash:digest(services), ccRevision:'b'.repeat(40), onboardingRevision:'a'.repeat(40),
+    recordHash:digest('record'), guideHash:digest('guides')};
+  const rawGrant = JSON.stringify(grant);
+  const overrides = {AD_TO_TEXT_LOCATIONS:locations, AD_TO_TEXT_SERVICE_KEYS:services, MC_INSTALLATION_ID:p.installationId,
+    AD_TO_TEXT_RELEASE:rawGrant, AD_TO_TEXT_RELEASE_PUBLIC_KEY:publicKey.export({format:'pem',type:'spki'}).toString(),
+    AD_TO_TEXT_RELEASE_SIGNATURE:cryptoSign(null, Buffer.from(rawGrant), privateKey).toString('base64'),
+    AD_TO_TEXT_CENTRAL_ORIGIN:grant.centralOrigin, AD_TO_TEXT_CC_REVISION:grant.ccRevision,
+    AD_TO_TEXT_ONBOARDING_REVISION:grant.onboardingRevision};
+  const previous = Object.keys(overrides).map(k => [k,process.env[k]] as const);
+  try {
+    Object.assign(process.env,overrides);
+    const current = profile(p.companyId);
+    submit(db,c,current,{...plan,approvals:{...approvals,nativeTranslation:false}});
+    const job = publish(db,current);
+    const code = c.prefix + '-A-6QX9T4K2MP';
+    register(db,current,{visitScope:job.visitScope,origin:'https://page.example',code});
+    fn(db,current,code);
+  } finally {
+    for(const [k,v] of previous) { if(v===undefined) delete process.env[k]; else process.env[k]=v; }
+  }
+}
+
+test('an app text is never handed to an outside responder, and says why', () => {
+  withOutsideResponder((db, current, code) => {
+    const f = signedInboundFixture({code, event:{to:APP_NAME}});
+    f.payload.message.record.to = p.lines[0];
+    const delivery = appDelivery(new Date(f.nowMs).toISOString(), f.nowMs);
+    let decision = 'refused', reason = '';
+    withKeyring(f.keyring, () => {
+      try {
+        const outcome = db.transaction(() => acceptSignedInbound(db, current, {...f.payload, delivery} as never)).immediate();
+        decision = outcome.decision; reason = outcome.reason ?? '';
+      } catch (e) { assert.ok(e instanceof Issue); reason = e.message; }
+    });
+    assert.notEqual(decision, 'handoff');
+    assert.ok(reason, 'the stop is named');
+    assert.doesNotMatch(reason, /join refused|receipt|waiting for/i); // not a route or record refusal
+    assert.equal(db.prepare('SELECT 1 FROM ats_responder_claim').get(), undefined); // nothing to redeem, so no "verified"
+  });
+});
+
+test('a STOP under the account name still suppresses with an outside responder enrolled', () => {
+  withOutsideResponder((db, current) => {
+    const f = signedInboundFixture({event:{to:APP_NAME, body:'STOP'}});
+    f.payload.message.record.to = p.lines[0];
+    const delivery = appDelivery(new Date(f.nowMs).toISOString(), f.nowMs);
+    withKeyring(f.keyring, () => db.transaction(() => acceptSignedInbound(db, current, {...f.payload, delivery} as never)).immediate());
+    assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE location=? AND contact=?').all(p.locationId, 'person'),
+      [{owner:'suppressed'}]);
+  });
 });

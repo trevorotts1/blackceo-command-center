@@ -153,11 +153,15 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
   const direct = E164.test(message.to) && recipients[1] === message.to;
   let line = message.to;
   if (!direct) {
-    if (!delivery || typeof delivery.to !== 'string' || !E164.test(delivery.to) ||
-        !isLabeledRecipient(delivery.recipientLabel) ||
-        !recipients.includes(delivery.recipientLabel) ||
-        recipients.some(to => to !== delivery.to && to !== delivery.recipientLabel)) return null;
-    line = delivery.to;
+    if (!delivery || !isLabeledRecipient(delivery.recipientLabel) ||
+        !recipients.includes(delivery.recipientLabel)) return null;
+    // An app record names no line, so only a location with one live route number can take it.
+    const numbers = new Set(live.map(entry => entry[1][1]));
+    const to = delivery.kind !== 'inbound-app-account' ? delivery.to :
+      !('to' in delivery) && numbers.size === 1 ? [...numbers][0] : undefined;
+    if (typeof to !== 'string' || !E164.test(to) ||
+        recipients.some(seen => seen !== to && seen !== delivery.recipientLabel)) return null;
+    line = to;
   }
   let candidates = live.filter(entry => entry[1][1] === line);
   // Several active campaigns can share one receiving line. The signed body's
@@ -271,5 +275,6 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
   const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs);
   // This fourth argument is server-derived and cannot be supplied by a legacy event body.
   const expires=Math.min(joined.event.atMs,payload.permission.observedAtMs,payload.ownership.observedAtMs)+FRESH_MS;
-  return incoming(db, p, {...joined.event, ...authority},expires) as SignedInboundOutcome;
+  const appText=payload.delivery?.kind==='inbound-app-account';
+  return incoming(db, p, {...joined.event, ...authority, ...(appText?{appText}:{})},expires) as SignedInboundOutcome;
 }
