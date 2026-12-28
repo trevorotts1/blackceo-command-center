@@ -90,7 +90,7 @@ const OPENING = new RegExp('^' + any(
 ));
 // A negation just in front cancels a request. "why don't you stop" loses its "why don't you" to LEAD first.
 const NEGATED = /\b(?:don'?t|do not|never|not|no need to)(?: (?:ever|you|u|please|pls|just|want to|want you to|want u to))* $/;
-const NEGADO = /\b(?:no|nunca) $/;
+const NEGADO = /\b(?:no|nunca)(?: quiero que)? $/;
 
 const words = text => text.split(/[\s\x1c-\x1f\x85]+/).filter(Boolean).join(' ');
 const bare = clause => (clause.replace(FILLER, ' ').match(/[a-z0-9']+/g) || []).join(' ');
