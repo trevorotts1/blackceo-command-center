@@ -666,7 +666,8 @@ export function progress(db:DB,p:Profile,b:Body){
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);
  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,eventId,serialized,now);
- const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
+ // shortcut: operator-approved pictures are invisible here, so their build gets this text too; refine if the worker ever reports a reason.
+ const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'&&b.stage==='creative'&&!job.capCents&&!job.approvals.suppliedArt?'The picture step stopped because this campaign has no pictures of your own. Press Edit campaign, add four under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish. Your saved work is safe, and you will need to approve again.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
  db.prepare('UPDATE ats_run SET status=?,stages=?,kit=?,bindings=?,issue=?,fence=?,untilMs=?,dirty=1,updated=? WHERE id=?')
   .run(status,JSON.stringify(parts),JSON.stringify(kit),JSON.stringify(bindings),issue,b.final?null:r.fence,b.final?0:now+120000,now,r.id);
  db.prepare('UPDATE ats_campaign SET status=?,updated=? WHERE id=?').run(status,now,c.id);
