@@ -34,14 +34,16 @@ function text(file) {
 }
 const read = file => JSON.parse(text(file));
 
-// A hard crash leaves the lock behind. Allow a start only when its PID is provably
-// gone (ESRCH; EPERM is another user's live process). Nothing is deleted here: the
-// server takes the lock over (startup-lock.ts). That takeover is not atomic alone,
+// A hard crash leaves the lock behind. Allow a start only when it is empty or its PID
+// is provably gone (ESRCH; EPERM is another user's live process). Nothing is deleted
+// here: the server takes the lock over (startup-lock.ts). That takeover is not atomic alone,
 // but Next binds the fixed port before it runs, so only one of two starts gets there.
 function noLiveHolder(file) {
   if (!exists(file)) return true;
-  const raw = text(file).replace(/\n$/, '');
-  if (!/^[1-9]\d*$/.test(raw)) return false;
+  const raw = text(file);
+  // Power loss can leave it empty; startup-lock.ts counts that as stale too.
+  if (raw === '') return true;
+  if (!/^[1-9]\d*\n?$/.test(raw)) return false;
   try {
     process.kill(Number(raw), 0);
     return false;

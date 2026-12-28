@@ -67,7 +67,7 @@ The owner must separately authenticate to Cloudflare Access and have browser acc
 
 A preflight refusal exits 78 and names the failing stage without printing private inputs. Reconcile the evidence or rebuild from the approved source. A busy port causes a startup failure.
 
-A hard crash leaves the startup lock behind. No manual step is needed: run the held start again. The launcher proceeds only when the recorded process is gone, and the server takes the lock over. It refuses when that PID is running (under any user, including an unrelated process that reused the number after a reboot) or the lock is unreadable or malformed; inspect the isolated process before going further. If builds were open when the server died, follow the emergency stop steps first.
+A hard crash leaves the startup lock behind. No manual step is needed: run the held start again. The launcher proceeds only when the recorded process is gone or the lock file is empty (possible after power loss), and the server takes the lock over. It refuses when that PID is running (under any user, including an unrelated process that reused the number after a reboot) or the lock is unreadable or malformed; inspect the isolated process before going further. If builds were open when the server died, follow the emergency stop steps first.
 
  Do not remove a lock from a running process, stop another listener, use a different number or substitute the main dashboard. A successful preflight alone does not establish readiness. Verify the local health response, authenticated owner scope, denial of unrelated dashboard routes and signed service controls during the approved verification phase.
 

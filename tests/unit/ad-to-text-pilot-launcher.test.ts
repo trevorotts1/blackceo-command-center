@@ -241,12 +241,15 @@ const lockFile=(dir:string,content:string,mode=0o600)=>{
 };
 
 describe('ad-to-text pilot launcher leftover lock',()=>{
-  it('allows no lock, or a lock whose process is provably gone',()=>{
+  it('allows no lock, an empty one, or one whose process is provably gone',()=>{
     const dir=temp();
     assert.equal(real().noLiveHolder(path.join(dir,'mission-control.lock')),true);
     const file=lockFile(dir,deadPid()+'\n');
     assert.equal(real().noLiveHolder(file),true);
     assert.ok(fs.existsSync(file),'the launcher deletes nothing');
+    assert.equal(real().noLiveHolder(lockFile(dir,'')),true);
+    assert.ok(fs.existsSync(file),'the launcher deletes nothing');
+    assert.throws(()=>real().noLiveHolder(lockFile(dir,'',0o644)),'an empty file must still be private');
   });
 
   it('refuses a live holder, including one owned by another user',()=>{
@@ -262,7 +265,7 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
 
   it('refuses a malformed, oversized, unreadable or redirected lock',()=>{
     const dir=temp(),dead=deadPid();
-    for(const content of ['','\n','0\n','-1\n','abc',dead+'abc',dead+' '+dead,' '+dead,dead+'\n\n','99999999999\n','4294967297\n']){
+    for(const content of ['\n',' ','0\n','-1\n','abc',dead+'abc',dead+' '+dead,' '+dead,dead+'\n\n','99999999999\n','4294967297\n']){
       assert.equal(real().noLiveHolder(lockFile(dir,content)),false,JSON.stringify(content));
     }
     const file=lockFile(dir,dead+'\n',0o644);
@@ -338,9 +341,9 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
     `);
     const env:NodeJS.ProcessEnv={...process.env,NODE_ENV:'production'};
     delete env.NODE_TEST_CONTEXT;
-    for(let round=0;round<3;round++){
+    for(const content of [deadPid()+'\n','',deadPid()+'\n']){
       const dir=temp();
-      lockFile(dir,deadPid()+'\n');
+      lockFile(dir,content);
       const at=String(Date.now()+1500);
       const results=await Promise.all([0,1].map(()=>new Promise<{code:number|null;out:string}>(done=>{
         const child=spawn(process.execPath,['--import','tsx',contender,dir,at],{env});
