@@ -390,8 +390,9 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
 
   // Each contender does what a start does, in order: the launcher's lock check, then
   // Next's port bind, then the product's own takeover. The winner stays running.
+  // Both check the lock at the same moment, then listen in turn: Linux can refuse both of two
+  // listen() calls made at the same instant (read in the kernel source, not reproduced).
   it('leaves exactly one running when two starts arrive at once over a dead or empty lock',async()=>{
-    const port=await freePort();
     const contender=path.join(temp(),'contender.ts');
     fs.writeFileSync(contender,`
       import fs from 'node:fs';
@@ -400,32 +401,60 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
       import {createHash} from 'node:crypto';
       import {spawnSync} from 'node:child_process';
       import {claimStartupLock} from ${JSON.stringify(path.resolve(__dirname,'../../src/lib/startup-lock'))};
-      ${between('const hash =','function pilot(board)').replace(PILOT_PORT,`const port = '${port}';`)}
+      ${between('const hash =','function pilot(board)').replace(PILOT_PORT,'const port = process.argv[4];')}
       const [dir,at]=[process.argv[2],Number(process.argv[3])];
+      process.umask(0o077); // as main() does, so the winner's new lock is private like the real one
       while(Date.now()<at){}
-      if(!noLiveHolder(path.join(dir,'mission-control.lock')))process.exit(4);
+      const lock=path.join(dir,'mission-control.lock');
+      let free=false;
+      try{free=noLiveHolder(lock);}
+      catch(error:any){
+        // The winner removed the stale lock while it was being read: a start refused by this check.
+        if(error.code!=='ENOENT'||error.path!==lock)throw error;
+      }
+      if(!free)process.exit(4);
       const server=net.createServer(socket=>socket.destroy());
-      server.on('error',()=>process.exit(3));
-      server.listen(Number(port),'127.0.0.1',()=>{
+      server.on('error',(error:any)=>{
+        if(error.code!=='EADDRINUSE')throw error;
+        fs.writeSync(2,'listen '+error.code+' on port '+port);
+        process.exit(3);
+      });
+      process.stdout.write('CHECKED ');
+      process.stdin.once('data',()=>server.listen(Number(port),'127.0.0.1',()=>{
         if(!claimStartupLock(dir))process.exit(5);
         process.stdout.write('WON '+process.pid);
         setTimeout(()=>process.exit(0),120000);
-      });
+      }));
     `);
     const env:NodeJS.ProcessEnv={...process.env,NODE_ENV:'production'};
     delete env.NODE_TEST_CONTEXT;
     for(const content of [deadPid()+'\n','',deadPid()+'\n']){
       const dir=temp();
       lockFile(dir,content);
+      // A port of its own for each round, taken just before it starts.
+      const port=await freePort();
       const at=String(Date.now()+1500);
-      const children=[0,1].map(()=>spawn(process.execPath,['--import','tsx',contender,dir,at],{env}));
+      const children=[0,1].map(()=>spawn(process.execPath,['--import','tsx',contender,dir,at,port],{env}));
+      const closed=children.map(child=>new Promise(done=>child.once('close',done)));
       try{
-        // Settles when a contender has either won (and stays up) or exited.
-        const results=await Promise.all(children.map(child=>new Promise<{code:number|null;out:string}>(done=>{
-          let out='';
-          child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('WON '+child.pid))done({code:null,out});});
-          child.on('close',code=>done({code,out}));
-        })));
+        const starts=children.map(child=>{
+          let out='',err='',checked=()=>{};
+          const ready=new Promise<void>(done=>{checked=done;});
+          // Settles when a contender has either won (and stays up) or exited.
+          const settled=new Promise<{code:number|null;out:string;err:string}>(done=>{
+            child.stderr.on('data',chunk=>{err+=chunk;});
+            child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('CHECKED'))checked();if(out.includes('WON '+child.pid))done({code:null,out,err});});
+            child.on('close',code=>{checked();done({code,out,err});});
+          });
+          return {child,ready,settled};
+        });
+        // Both lock checks are over before either listens; the second listens once the first has won or exited.
+        await Promise.all(starts.map(start=>start.ready));
+        for(const {child,settled} of starts){
+          if(child.exitCode===null)child.stdin.end('go');
+          await settled;
+        }
+        const results=await Promise.all(starts.map(start=>start.settled));
         const winners=results.filter(r=>r.code===null);
         assert.equal(winners.length,1,JSON.stringify(results));
         // 3 lost the port; 4 arrived late enough for the launcher's own check to refuse it.
@@ -434,6 +463,7 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
         assert.equal(children.filter(child=>child.exitCode===null&&child.signalCode===null).length,1);
       }finally{
         for(const child of children)child.kill();
+        await Promise.all(closed);
       }
     }
   });
