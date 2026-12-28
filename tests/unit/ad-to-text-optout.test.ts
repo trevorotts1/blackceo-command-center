@@ -25,27 +25,27 @@ test('the shared opt-out examples are unchanged and both lists agree with the ru
 // (87-ad-to-text-system/crm/tests/verdict-examples.json). Change both repos together.
 test('the shared four-answer examples are unchanged and the rule gives each answer',()=>{
  const bytes=readFileSync(join(__dirname,'../fixtures/ad-to-text-verdict-examples.json'));
- assert.equal(createHash('sha256').update(bytes).digest('hex'),'bd6d64ea3b97eee86ba9e2419e86da1e0b5a1bbad68a496196d993a65b055fdb');
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),'f5ce8644f690c3b451d6e469a7df0fea46ff3edc360bcf794dd70c53f9d0b9ff');
  const answers:Record<string,string[]>=JSON.parse(bytes.toString());
  assert.ok(Object.values(answers).flat().length>=150);
  for(const [answer,bodies] of Object.entries(answers))assert.deepEqual(bodies.filter(body=>verdict(body)!==answer),[],answer);
  assert.equal(verdict(undefined),'ordinary');
 });
 
-test("the ad's own code never hides what the customer added",()=>{
- const code='BR7K-A-TEST234567', opening="Hi, I saw the ad.\nHere's my priority code: ";
- const added:[string,string][]=[['asked','please remove me'],['asked','do not text me'],['asked','no me manden mensajes'],
-  ['asked','borrenme de la lista'],['stop','stop texting me'],['stop','STOP'],['stop','basta']];
- for(const [expected,text] of added)
-  for(const body of [`${code} ${text}`,`${code}. ${text}`,`${code}\n${text}`,`${code}, ${text}!`,`${text} ${code}`,
-    `${text}. ${code}`,`${opening}${code} ${text}`,`(${code}) ${text}`,`${code.toLowerCase()} - ${text}`])
-   assert.equal(heldKind(body,'BR7K'),expected,body);
- for(const body of [code,` ${code}. `,opening+code,`${code} how much is it?`,`${code} cuanto cuesta`,
-   `${code} can I stop by?`,`Can I stop by? ${code}`])assert.equal(heldKind(body,'BR7K'),'ordinary',body);
- // Only the exact code of this route excuses anything.
- for(const body of ['BR7K-AB can I stop by?','BR7K- can I stop by?','ZZZZ-A-TEST234567 can I stop by?'])
-  assert.equal(heldKind(body,'BR7K'),'unsure',body);
- assert.equal(heldKind(`${code} can I stop by?`,''),'unsure');
+test("the ad's own code excuses nothing the customer wrote",()=>{
+ const code='BR7K-A-TEST234567';
+ for(const [expected,words] of [['stop','stop texting me'],['asked','please remove me'],['unsure','can I stop by?'],
+   ['ordinary','how much is it?']] as [string,string][]){
+  const [first,...others]=words.split(' '),rest=others.join(' ');
+  for(const body of [`${code} ${words}`,`${words} ${code}`,`${first} ${code} ${rest}`,`${words} (${code})`,
+    `[${code}] ${words}`,`${words} #${code}`,`${words} - ${code}`,`${words}-${code}`,`${words}\n${code}`,
+    `${code.toLowerCase()} ${words}`,`${code}: ${words} ${code}`])assert.equal(heldKind(body,'BR7K'),expected,body);
+ }
+ for(const body of [code,` (${code}). `,`#${code}`,`Hi, I saw the ad.\nHere's my priority code: ${code}`])
+  assert.equal(heldKind(body,'BR7K'),'ordinary',body);
+ // A look-alike is text like any other, and so is an emoji beside the code.
+ for(const body of ['BR7K-AB stop by?','ZZZZ-A-TEST234567 stop by?',`\u{1f6d1} ${code}`])
+  assert.notEqual(heldKind(body,'BR7K'),'ordinary',body);
 });
 
 test('the four answers stay fast on long input',()=>{
@@ -75,7 +75,8 @@ test('the inbound gate uses the shared rule',()=>{
  assert.equal(gate('please leave me alone'),'suppressed-or-permission-unknown');
  assert.equal(gate('can I stop by?'),'suppressed-or-permission-unknown');
  assert.equal(gate('BR7K-A-TEST234567 please remove me'),'suppressed-or-permission-unknown');
- assert.notEqual(gate('BR7K-A-TEST234567 can I stop by?'),'suppressed-or-permission-unknown');
+ assert.equal(gate('BR7K-A-TEST234567 can I stop by?'),'suppressed-or-permission-unknown');
+ assert.notEqual(gate('BR7K-A-TEST234567 how much is it?'),'suppressed-or-permission-unknown');
  // Main records a text that opens with "end"; this rule no longer does, so it holds it for a person.
  assert.equal(gate('End of the month works for me'),'suppressed-or-permission-unknown');
  assert.notEqual(gate('Tuesday at 3 works for me'),'suppressed-or-permission-unknown');

@@ -189,7 +189,8 @@ test('a held text stops the reply without recording an opt-out', () => {
     {...read, replyPermitted:true, globalDnd:false, smsDnd:false, locationSuppressed:false, smsOptOut:false},
     {...read, owner:'none'}, 5000, prefix);
   for (const [body, replyPermitted, stop] of [['can I stop by?', false, false], ['please remove me', false, false],
-      ['BR7K-A-TEST234567 please remove me', false, false], ['STOP', false, true], ['BR7K-A-TEST234567 can I stop by?', true, false],
+      ['BR7K-A-TEST234567 please remove me', false, false], ['STOP', false, true], ['BR7K-A-TEST234567 can I stop by?', false, false],
+      ['BR7K-A-TEST234567 how much is it?', true, false],
       ['what time?', true, false]] as const) {
     assert.deepEqual(merge(body), {replyPermitted, suppressed:stop, optOut:stop, owner:'none'}, body);
   }
