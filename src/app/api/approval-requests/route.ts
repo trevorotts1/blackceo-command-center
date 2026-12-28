@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
 import { countPendingApprovals, createApprovalRequest, getApprovalRequest, listApprovalRequests } from '@/lib/approval-requests';
 import { run } from '@/lib/db';
+import { SETUP_APPROVAL_ACTION } from '@/lib/ad-to-text/service-actions';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -111,6 +112,10 @@ export async function POST(request: NextRequest) {
   }
   let body: unknown;
   try { body = await request.json(); } catch { body = null; }
+  // The store trims `action`, so compare it trimmed.
+  if (String((body as Record<string, unknown> | null)?.action ?? '').trim() === SETUP_APPROVAL_ACTION) {
+    return NextResponse.json({ error: 'signed_setup_service_required' }, { status: 403 });
+  }
   if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') {
     const {profile, boundOrigin} = await import('@/lib/ad-to-text/store');
     try {
@@ -118,7 +123,16 @@ export async function POST(request: NextRequest) {
       boundOrigin(p, ctx);
       const b = body as Record<string,unknown>;
       const keys = ['kind','action','location_id','object_key','plan_sha256','title','summary'];
-      if (!p.pilotOnly || ctx.subject !== 'operator:api' || !b || Object.keys(b).length !== keys.length ||
+      if (!p.pilotOnly || ctx.subject !== 'operator:api' || !b) {
+        return NextResponse.json({error:'pilot_scope_required'}, {status:403});
+      }
+      if (b.action === 'ad-to-text-page-publish') {
+        const {pilotPagePublish} = await import('@/lib/ad-to-text/workflow-approval');
+        const {setup} = await import('@/lib/ad-to-text/store');
+        const expires_at = pilotPagePublish(setup(), p, b);
+        if (!expires_at) return NextResponse.json({error:'pilot_scope_required'}, {status:403});
+        body = {...b, expires_at};
+      } else if (Object.keys(b).length !== keys.length ||
           !keys.every(k => typeof b[k] === 'string') || b.kind !== 'automation_write' ||
           b.action !== 'workflow-folder-create' || b.location_id !== p.locationId || b.object_key !== 'ZHC Ad to Text' ||
           b.title !== 'Create the Ad to Text workflow folder' ||

@@ -1,12 +1,15 @@
-/** One owner decision per managed draft. No machine role can decide a request. */
+/** Owner decisions for managed drafts and the setup summary. No machine role can decide a request. */
+import {isDeepStrictEqual} from 'node:util';
 import {createApprovalRequest, getApprovalRequest} from '@/lib/approval-requests';
 import {getLaunchApproval} from '@/lib/launch-approvals';
 import {parseSavedSmsReplyTrigger} from './sms-trigger';
 import {validateClaimedBranch,validateSavedActionOutput,hasPilotContactEmailCondition,type ClaimExpectation,type Guard4PilotContext} from './workflow-runtime-output';
 import {resolveTenantContext, type TenantContext} from '@/lib/auth/tenant-context';
 import {external,requireResponder} from './responder-binding';
-import {digest, requireThat, type DB, type Profile, type Run} from './store';
-import type {Body} from './jobs';
+import {SETUP_APPROVAL_ACTION} from './service-actions';
+import {ownerSubjectForChatId} from '@/lib/auth/owner-login';
+import {campaign, digest, requireThat, run, type Campaign, type DB, type Profile, type Run} from './store';
+import {jobAuthorized, locked, type Body} from './jobs';
 
 // Reviewed guard response paths (GHL webhook action 1 -> response.*). These are
 // fixed contract names, not inferred from the condition list being validated.
@@ -204,6 +207,81 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
   return {status:'approved',approval:a};
 }
 
+
+// The owner's yes to the setup summary, bound to sha256 of the exact words shown.
+// The first call that sees a good yes spends it (revoke), so it works one time.
+// Refusals after a spend are returned, not thrown: a throw would undo the revoke.
+export function setupApproval(db:DB,p:Profile,b:Body,operator:TenantContext){
+  const summary=b.summary;
+  requireThat(typeof summary==='string' && summary.trim() && summary.length<=20000 &&
+    typeof b.campaignId==='string','Send the campaign and its setup summary.');
+  const c=campaign(db,p,b.campaignId);
+  const planSha256=digest(summary);
+  const identity={kind:'automation_write',location_id:p.locationId,action:SETUP_APPROVAL_ACTION,object_key:c.id,plan_sha256:planSha256};
+  // A "no" stays a "no" for these words. Changed words make a new request.
+  const last=db.prepare(`SELECT status,decision_note FROM approval_requests WHERE tenant_id=? AND action=? AND location_id=?
+    AND object_key=? AND plan_sha256=? ORDER BY created_at DESC,rowid DESC LIMIT 1`)
+    .get(operator.tenantId,identity.action,identity.location_id,identity.object_key,planSha256) as
+    {status:string;decision_note:string|null}|undefined;
+  if(last?.status==='changes_requested')return {status:'changes_requested',planSha256,note:last.decision_note??''};
+  const result=createApprovalRequest(operator,{
+    ...identity,title:'Check your Ad to Text setup',
+    summary:'Read the setup below. Press Approve only if all of it is right. Approving does not publish or send anything. Your yes works one time.',
+    preview:{text:summary},requested_by:'Ad to Text',expires_at:new Date(Date.now()+86400000).toISOString()
+  });
+  const request=result.payload as Record<string,any>;
+  requireThat((result.status===200||result.status===201) && request.preview?.text===summary,
+    'The setup approval could not be saved or read.',409);
+  if(request.status!=='approved')
+    return {status:request.status,planSha256,requestId:request.request_id,reviewPath:request.path,expiresAt:request.expires_at};
+  const live=getLaunchApproval(operator.tenantId,request.approval_id);
+  const a=live.payload;
+  const owners=[p.ownerSubject.toLowerCase(),ownerSubjectForChatId(p.ownerChatId)];
+  // The exact source ref proves the button was used, not a chat reply relayed by an agent.
+  const good=live.status===200 && a.active===true && a.revoked===false &&
+    a.approval_id===request.approval_id && a.request_id===request.request_id &&
+    a.tenant_id===operator.tenantId && a.client_identity_ref===request.decided_by &&
+    a.approver===request.decided_by && owners.includes(request.decided_by) &&
+    a.source_message_ref==='approval-request:'+request.request_id &&
+    a.verification_class==='authenticated_platform_record' &&
+    a.plan_hash==='sha256:'+planSha256 && Object.entries(identity).every(([k,v])=>a[k]===v);
+  db.prepare('UPDATE launch_approvals SET revoked=1 WHERE approval_id=? AND tenant_id=?')
+    .run(request.approval_id,operator.tenantId);
+  if(!good)return {status:'refused',planSha256,
+    note:'Only the signed-in business owner can approve this, with the Approve button in Command Center. Run this again to ask again.'};
+  return {status:'approved',planSha256,campaignId:c.id,locationId:p.locationId,requestId:request.request_id,
+    approvalId:a.approval_id,approvedBy:request.decided_by,approvedAt:request.decided_at,expiresAt:request.expires_at};
+}
+
+// The isolated pilot's one extra request: publish the page of the campaign it is building.
+// Returns the time the request dies (with the build), or nothing to refuse. The address ties
+// it to that campaign; Command Center does not see the page id until later, so the first
+// page asked for on a build is its only page.
+export function pilotPagePublish(db:DB,p:Profile,b:Record<string,unknown>){
+  const building=(db.prepare('SELECT * FROM ats_campaign WHERE company=? AND location=? AND workspace=? AND runId IS NOT NULL')
+    .all(p.companyId,p.locationId,p.workspaceId) as Campaign[]).flatMap(c=>{
+      const r=run(db,c.runId);
+      if(!r || r.revision!==c.revision || !['Building','Needs attention','Built'].includes(r.status) ||
+         locked(db,c.id) || !jobAuthorized(p,c,r))return [];
+      const job=JSON.parse(r.job);
+      return job.command==='install' && job.expires>Date.now() ? [{r,job}] : [];
+    });
+  if(building.length!==1)return;
+  const [{r,job}]=building, page=b.object_key, plan=b.plan_sha256;
+  if(typeof page!=='string' || !/^[A-Za-z0-9_-]{1,64}$/.test(page) ||
+     typeof plan!=='string' || !/^[a-f0-9]{64}$/.test(plan))return;
+  const preview=`https://link.convertandflow.com/preview/${page}?notrack=true`;
+  // The exact request of Skill 87 crm/page_evidence.py, so the owner reads only these words.
+  if(!isDeepStrictEqual(b,{kind:'publish',action:'ad-to-text-page-publish',location_id:p.locationId,object_key:page,
+    plan_sha256:plan,title:'Publish your Ad to Text landing page',requested_by:'Ad to Text',
+    summary:`Look at the draft page first: ${preview} . Your yes publishes exactly that draft at https://${p.domain}${job.answers.path} and nothing else (page fingerprint ${plan.slice(0,12)}).`,
+    preview:{links:[{label:'See the draft page',url:preview}]}}))return;
+  const saved=JSON.parse(r.bindings).pageId;
+  if(saved && saved!==page)return;
+  db.prepare('INSERT OR IGNORE INTO ats_events VALUES (?,?,?,?)').run(r.id,'page-approval',page,Date.now());
+  const first=db.prepare("SELECT data FROM ats_events WHERE runId=? AND eventId='page-approval'").get(r.id) as {data:string};
+  if(first.data===page)return new Date(job.expires).toISOString();
+}
 
 // Only a run already selected by the owner-scoped session can get this hint.
 // Never send internal approval IDs or the native graph across the portal.
