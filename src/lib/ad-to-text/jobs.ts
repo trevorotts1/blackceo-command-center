@@ -451,8 +451,10 @@ export function command(db:DB,p:Profile,b:Body){
    if(!db.inTransaction||p.enabled!==true)throw error;
    const c=campaign(db,p,String(b.campaignId)),r=c.runId?run(db,c.runId):undefined;
    const installing=c.status==='Building'&&r&&['install','resume'].includes(JSON.parse(r.job).command);
-   // Nothing serves, installs or is held by an outside installer: keep the refusal.
-   if(!(c.live||installing||locked(db,c.id)))throw error;
+   // An update that ended unpublished clears live but leaves its contacts with the bot.
+   const assigned=db.prepare("SELECT 1 FROM ats_owner WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").get(c.id);
+   // Nothing serves, installs, keeps a contact or is held by an outside installer: keep the refusal.
+   if(!(c.live||installing||assigned||locked(db,c.id)))throw error;
    stopRun(db,c,r,'HighLevel was not asked to pause.'+(error instanceof Issue?' '+error.message:''));
    if(stopNote(db,c.id)==='bot_unknown')setStopNote(db,c.id,c.live||r!.id,'not_told');
    return {campaignId:c.id};
@@ -658,7 +660,7 @@ export function progress(db:DB,p:Profile,b:Body){
  }
  // Only a stopping run's own read-back changes the notice. A report without the code changes nothing.
  if(b.pauseState!==undefined&&!['install','resume'].includes(job.command)){
-  const state=String(b.pauseState);
+  const state=typeof b.pauseState==='string'?b.pauseState:'';
   setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)?state:'bot_unknown');
  }
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');

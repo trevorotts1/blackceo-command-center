@@ -54,7 +54,7 @@ function installing(profile:Profile=p,prepared=true){
  const act=(name:string)=>command(db,profile,{campaignId:c.id,command:name,revision:now().revision});
  const card=(by:Profile=profile)=>list(db,by,c.id,'csrf');
  const owners=()=>db.prepare('SELECT DISTINCT owner FROM ats_owner').all();
- return {db,c,job,prepare,open,finish,now,pause,act,card,owners};
+ return {db,c,job,bindings,prepare,open,finish,now,pause,act,card,owners};
 }
 
 // Published, with one contact already assigned to the bot.
@@ -140,6 +140,26 @@ describe('Ad to Text owner stop',()=>{
     assert.equal(lease(db,p,writer).job,null);
     assert.equal(x.now().live,null);
    }finally{db.close();}
+  });
+ }
+ for(const final of ['Needs attention','Built']){
+  it('releases a contact still assigned after an update ended '+final+' without publishing',()=>{
+   const x=published(),changed={...p,permissionRevision:'second'};
+   try{
+    x.act('edit');
+    submit(x.db,x.now(),p,{revision:x.now().revision,capCents:0,
+     approvals:{plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false}});
+    const leased=lease(x.db,p,writer),refs={runId:leased.job.runId,fence:leased.fence};
+    reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+     {campaignId:x.c.id,prefix:leased.job.prefix,number:leased.job.number,revision:leased.job.revision,expires:Date.now()+90000}]});
+    deployment(x.db,p,{...refs,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',bindings:x.bindings});
+    progress(x.db,p,{...refs,eventId:'ended',final});
+    assert.equal(x.now().live,null);
+    assert.deepEqual(x.owners(),[{owner:'native_ghl'}]);
+    x.pause(changed);
+    x.stopped();
+    assert.match(x.card(changed).run?.issue||'',NOT_TOLD);
+   }finally{x.db.close();}
   });
  }
  it('stops an edited draft that is still serving when the account needs review',()=>{
@@ -287,7 +307,7 @@ describe('Ad to Text owner stop',()=>{
     x.pause();
     const leased=lease(x.db,p,writer);
     let n=0;
-    const says=(pauseState?:string)=>{
+    const says=(pauseState?:unknown)=>{
      progress(x.db,p,{runId:leased.job.runId,fence:leased.fence,eventId:'state-'+(++n),...(pauseState===undefined?{}:{pauseState})});
      return x.card().run?.issue||'';
     };
@@ -295,6 +315,7 @@ describe('Ad to Text owner stop',()=>{
     assert.match(says(),/assistant is still on in HighLevel/);
     assert.match(says('Error: provider text <script>'),MAY);
     assert.doesNotMatch(x.card().run?.issue||'',/provider text/);
+    assert.match(says([confirmed]),MAY);
     assert.match(says('bot_off_published'),/assistant is off in HighLevel\. The automation is still published/);
     assert.equal(says(confirmed),'');
    }finally{x.db.close();}
