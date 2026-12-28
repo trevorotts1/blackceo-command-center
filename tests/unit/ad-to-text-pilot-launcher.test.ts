@@ -1,5 +1,5 @@
 import './_isolated-db';
-import {describe,it} from 'node:test';
+import {describe,it,before} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -226,11 +226,22 @@ describe('ad-to-text pilot launcher signed path',()=>{
 });
 
 // The leftover lock of a crashed server, judged by the launcher's own helpers and pilot().
-const crashed=new Function('fs','path','createHash','isDeepStrictEqual','cc','require','process',
-  'const equal=isDeepStrictEqual;'+between('const hash =','function environment(')+
+// The tests use an unused port in place of the pilot's, so they never touch a running pilot.
+const PILOT_PORT="const port = '4087';";
+const crashed=new Function('fs','path','createHash','isDeepStrictEqual','cc','require','process','spawnSync','port','Atomics',
+  'const equal=isDeepStrictEqual;'+between('const hash =','function environment(').replace(PILOT_PORT,'')+
   between('function verifyBinding(','function installedRevision(')+
   'return {noLiveHolder,pilot,verifyBinding,phase:()=>phase};');
-const real=()=>crashed(fs,path,createHash,isDeepStrictEqual,'/x/cc',require,process);
+let idle='';
+const freePort=async()=>{
+  const probe=net.createServer();
+  const port=await new Promise<number>(done=>probe.listen(0,'127.0.0.1',()=>done((probe.address() as net.AddressInfo).port)));
+  await new Promise(done=>probe.close(done));
+  return String(port);
+};
+const load=({proc=process as unknown,spawner=spawnSync as unknown,port=idle,atomics=Atomics as unknown}={})=>
+  crashed(fs,path,createHash,isDeepStrictEqual,'/x/cc',require,proc,spawner,port,atomics);
+const real=()=>load();
 const temp=()=>fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'pilot-lock-')));
 const deadPid=()=>spawnSync(process.execPath,['-e','']).pid!;
 const lockFile=(dir:string,content:string,mode=0o600)=>{
@@ -241,7 +252,9 @@ const lockFile=(dir:string,content:string,mode=0o600)=>{
 };
 
 describe('ad-to-text pilot launcher leftover lock',()=>{
-  it('allows no lock, an empty one, or one whose process is provably gone',()=>{
+  before(async()=>{idle=await freePort();});
+
+  it('allows no lock, an empty old one, or one whose process is provably gone',()=>{
     const dir=temp();
     assert.equal(real().noLiveHolder(path.join(dir,'mission-control.lock')),true);
     const file=lockFile(dir,deadPid()+'\n');
@@ -252,13 +265,47 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
     assert.throws(()=>real().noLiveHolder(lockFile(dir,'',0o644)),'an empty file must still be private');
   });
 
+  it('refuses an empty lock that is filled during the wait',()=>{
+    for(const written of [process.pid+'\n',deadPid()+'\n','12']){
+      const file=lockFile(temp(),'');
+      let waited=0;
+      const run=load({atomics:{wait:(_a:unknown,_i:number,_v:number,ms:number)=>{waited=ms;fs.writeFileSync(file,written);}}});
+      assert.equal(run.noLiveHolder(file),false,JSON.stringify(written));
+      assert.ok(waited>=1000,'it waited before judging');
+    }
+  });
+
+  it('refuses an empty lock that a living process still has open',()=>{
+    const file=lockFile(temp(),'');
+    const fd=fs.openSync(file,'r+');
+    try{assert.equal(real().noLiveHolder(file),false);}
+    finally{fs.closeSync(fd);}
+    assert.equal(real().noLiveHolder(file),true,'left over once it is closed');
+  });
+
+  it('refuses an empty lock while something answers on the pilot port',async()=>{
+    const server=net.createServer();
+    await new Promise<void>(done=>server.listen(Number(idle),'127.0.0.1',done));
+    try{assert.equal(real().noLiveHolder(lockFile(temp(),'')),false);}
+    finally{await new Promise(done=>server.close(done));}
+  });
+
+  it('refuses an empty lock when either check cannot give an answer',()=>{
+    const clear={status:1,stdout:'',stderr:''},refusedConnection={status:0};
+    const judge=(lsof:object,probe:object)=>load({spawner:(file:string)=>file.endsWith('lsof')?lsof:probe})
+      .noLiveHolder(lockFile(temp(),''));
+    assert.equal(judge(clear,refusedConnection),true);
+    assert.equal(judge({...clear,status:null},refusedConnection),false);
+    assert.equal(judge({...clear,stderr:'lsof: error'},refusedConnection),false);
+    assert.equal(judge(clear,{status:null}),false);
+  });
+
   it('refuses a live holder, including one owned by another user',()=>{
     const dir=temp();
     assert.equal(real().noLiveHolder(lockFile(dir,process.pid+'\n')),false);
     assert.equal(real().noLiveHolder(lockFile(dir,'1\n')),false);
     for(const code of ['EPERM','EINVAL']){
-      const probe=crashed(fs,path,createHash,isDeepStrictEqual,'/x/cc',require,
-        {getuid:()=>process.getuid!(),kill:()=>{throw Object.assign(new Error(code),{code});}});
+      const probe=load({proc:{getuid:()=>process.getuid!(),kill:()=>{throw Object.assign(new Error(code),{code});}}});
       assert.equal(probe.noLiveHolder(lockFile(dir,deadPid()+'\n')),false,code);
     }
   });
@@ -307,7 +354,7 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
     }
     const write=(file:string,value:unknown)=>fs.writeFileSync(file,JSON.stringify(value),{mode:0o600});
     const installationId='11111111-2222-3333-4444-555555555555';
-    write(path.join(folder,'install-plan.json'),{schema:'ats.owner-plan.v1',enabled:false,port:4087,ccSource:'/x/cc',
+    write(path.join(folder,'install-plan.json'),{schema:'ats.owner-plan.v1',enabled:false,port:Number(idle),ccSource:'/x/cc',
       sourceEnvFile:'/elsewhere/env',node:process.execPath,requestedHost:'pilot.example.test',zone:'example.test',
       tenantId:'tenant-1234',installationId});
     write(path.join(folder,'identity.json'),{pilotOnly:true,companyName:'Co',locationName:'Co',ownerSubject:'owner@example.test',
@@ -318,6 +365,8 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
     const reaches=()=>{const run=real();assert.throws(()=>run.pilot(board));return run.phase();};
 
     lockFile(board,deadPid()+'\n');
+    assert.equal(reaches(),'line and contact evidence');
+    lockFile(board,'');
     assert.equal(reaches(),'line and contact evidence');
     lockFile(board,process.pid+'\n');
     assert.equal(reaches(),'private installation');
@@ -339,24 +388,28 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
     assert.equal(new Database(database,{readonly:true}).prepare('SELECT COUNT(*) n FROM workspaces').pluck().get(),1);
   });
 
-  // Each contender does what the server does, in Next's order: bind the port, then
-  // claim the lock with the product's own takeover.
-  it('lets only one of two simultaneous starts take over a dead lock',async()=>{
-    const probe=net.createServer();
-    const port=await new Promise<number>(done=>probe.listen(0,'127.0.0.1',()=>done((probe.address() as net.AddressInfo).port)));
-    await new Promise(done=>probe.close(done));
+  // Each contender does what a start does, in order: the launcher's lock check, then
+  // Next's port bind, then the product's own takeover. The winner stays running.
+  it('leaves exactly one running when two starts arrive at once over a dead or empty lock',async()=>{
+    const port=await freePort();
     const contender=path.join(temp(),'contender.ts');
     fs.writeFileSync(contender,`
+      import fs from 'node:fs';
+      import path from 'node:path';
       import net from 'node:net';
+      import {createHash} from 'node:crypto';
+      import {spawnSync} from 'node:child_process';
       import {claimStartupLock} from ${JSON.stringify(path.resolve(__dirname,'../../src/lib/startup-lock'))};
+      ${between('const hash =','function pilot(board)').replace(PILOT_PORT,`const port = '${port}';`)}
       const [dir,at]=[process.argv[2],Number(process.argv[3])];
       while(Date.now()<at){}
-      const server=net.createServer();
+      if(!noLiveHolder(path.join(dir,'mission-control.lock')))process.exit(4);
+      const server=net.createServer(socket=>socket.destroy());
       server.on('error',()=>process.exit(3));
-      server.listen(${port},'127.0.0.1',()=>{
-        if(!claimStartupLock(dir))process.exit(4);
+      server.listen(Number(port),'127.0.0.1',()=>{
+        if(!claimStartupLock(dir))process.exit(5);
         process.stdout.write('WON '+process.pid);
-        setTimeout(()=>process.exit(0),1500);
+        setTimeout(()=>process.exit(0),120000);
       });
     `);
     const env:NodeJS.ProcessEnv={...process.env,NODE_ENV:'production'};
@@ -365,16 +418,23 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
       const dir=temp();
       lockFile(dir,content);
       const at=String(Date.now()+1500);
-      const results=await Promise.all([0,1].map(()=>new Promise<{code:number|null;out:string}>(done=>{
-        const child=spawn(process.execPath,['--import','tsx',contender,dir,at],{env});
-        let out='';
-        child.stdout.on('data',chunk=>{out+=chunk;});
-        child.on('close',code=>done({code,out}));
-      })));
-      assert.deepEqual(results.map(r=>r.code).sort(),[0,3],JSON.stringify(results));
-      assert.equal(results.filter(r=>r.out.includes('WON')).length,1);
-      const winner=results.find(r=>r.code===0)!.out;
-      assert.match(winner,/lock acquired \(pid \d+/,'the product lock was really claimed, not skipped');
+      const children=[0,1].map(()=>spawn(process.execPath,['--import','tsx',contender,dir,at],{env}));
+      try{
+        // Settles when a contender has either won (and stays up) or exited.
+        const results=await Promise.all(children.map(child=>new Promise<{code:number|null;out:string}>(done=>{
+          let out='';
+          child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('WON '+child.pid))done({code:null,out});});
+          child.on('close',code=>done({code,out}));
+        })));
+        const winners=results.filter(r=>r.code===null);
+        assert.equal(winners.length,1,JSON.stringify(results));
+        // 3 lost the port; 4 arrived late enough for the launcher's own check to refuse it.
+        assert.ok(results.some(r=>r.code===3||r.code===4),JSON.stringify(results));
+        assert.match(winners[0].out,/lock acquired \(pid \d+/,'the product lock was really claimed, not skipped');
+        assert.equal(children.filter(child=>child.exitCode===null&&child.signalCode===null).length,1);
+      }finally{
+        for(const child of children)child.kill();
+      }
     }
   });
 

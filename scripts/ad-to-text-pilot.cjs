@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash, randomBytes} = require('node:crypto');
-const {execFileSync} = require('node:child_process');
+const {execFileSync, spawnSync} = require('node:child_process');
 const {isDeepStrictEqual: equal} = require('node:util');
 const cc = path.resolve(__dirname, '..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -34,15 +34,32 @@ function text(file) {
 }
 const read = file => JSON.parse(text(file));
 
-// A hard crash leaves the lock behind. Allow a start only when it is empty or its PID
+// startup-lock.ts creates the lock and writes the PID in a second call, so an empty file
+// can also be a copy starting right now. It is left over (power loss) only if it is still
+// empty after a short wait, no process has it open and nothing answers on the pilot port.
+function abandoned(file) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  if (text(file) !== '') return false;
+  // Exit 1 with no output means nobody has it open; a missing or failing lsof refuses.
+  // Without root it lists only this user's processes, who alone can open this 0600 file.
+  const lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find(exists);
+  if (!lsof) return false;
+  const open = spawnSync(lsof, ['-w', '-t', '--', file], {env: {}, timeout: 30000});
+  if (open.status !== 1 || open.stdout.length || open.stderr.length) return false;
+  // Exit 0 only for a refused connection, so a timeout or any other error refuses.
+  const probe = `require('net').connect(${port},'127.0.0.1').on('connect',()=>process.exit(1))` +
+    `.on('error',e=>process.exit(e.code==='ECONNREFUSED'?0:1))`;
+  return spawnSync(process.execPath, ['-e', probe], {env: {}, timeout: 30000}).status === 0;
+}
+
+// A hard crash leaves the lock behind. Allow a start only when it is abandoned or its PID
 // is provably gone (ESRCH; EPERM is another user's live process). Nothing is deleted
 // here: the server takes the lock over (startup-lock.ts). That takeover is not atomic alone,
 // but Next binds the fixed port before it runs, so only one of two starts gets there.
 function noLiveHolder(file) {
   if (!exists(file)) return true;
   const raw = text(file);
-  // Power loss can leave it empty; startup-lock.ts counts that as stale too.
-  if (raw === '') return true;
+  if (raw === '') return abandoned(file);
   // The server writes "<pid>\n". Without the newline the number may be cut short,
   // and proving that PID dead says nothing about the writer.
   if (!/^[1-9]\d*\n$/.test(raw)) return false;
