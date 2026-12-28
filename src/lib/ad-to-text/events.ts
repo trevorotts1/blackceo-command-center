@@ -1,6 +1,7 @@
 import {responderMatches,external} from './responder-binding';
 import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation,sellingStopped,withdrawPaidClaims} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
+import { optedOut } from './optout.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
 import { type DB, type Profile, type Run, type Campaign, campaign, digest, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
@@ -116,7 +117,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
    .run(at,location,contact,target.id,thread,at);
  }
- if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
+ if(b.optOut===true||b.suppressed===true||optedOut(b.body)){
   if(!historical){
    // A new STOP must persist even before enrollment. A human hold survives opt-in.
    const saved=db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)

@@ -117,6 +117,19 @@ describe('Ad to Text control plane',()=>{
    assert.equal(resumed.answers.namePolicyVersion,'2');
   }finally{db.close();}
  });
+ it('records an opt-out in the customer\'s own words and refuses it as an opening text',()=>{
+  const {db,c,request}=fixture();
+  try{
+   assert.throws(()=>validPlan(p,{...JSON.parse(c.answers),line:p.lines[0],domain:p.domain,path:'/x',draft:'Please stop texting me'}),
+    /tells the system to stop texting/);
+   submit(db,c,p,request);
+   publish(db);
+   assert.equal(incoming(db,p,{campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
+    conversationId:'thread',provider:'ghl',pilot:false,atMs:Date.now(),messageId:'own-words',channel:'SMS',direction:'inbound',
+    body:'por favor no me escriban m\u00e1s',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none'}).decision,'ignore');
+   assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE contact=?').get('person'),{owner:'suppressed'});
+  }finally{db.close();}
+ });
  it('keeps a human takeover on the claimed thread after a newer record-only text',()=>{
   const {db,c,request}=fixture();
   submit(db,c,p,request);

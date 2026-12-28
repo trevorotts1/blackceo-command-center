@@ -300,6 +300,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     if (issue) { setError(issue); return; }
     // Optional exclusions are valid when blank, so the missing-field scan would skip them.
     if (key === 'qualifyPositiveValues' && !answers.qualifyDisqualifyingValues?.trim()) return go(step, 'qualifyDisqualifyingValues');
+    if (key === 'backupOwner' && !answers.helpContact?.trim()) return go(step, 'helpContact');
+    if (key === 'helpContact' && !answers.handoverLanguages?.trim()) return go(step, 'handoverLanguages');
     // A newly chosen design deserves a preview even when all defaults are valid.
     if (key === 'style' && answers.style === 'custom') return go(step, 'customEditor');
     if (key === 'style' && answers.style === '7') return go(step, 'assetId');

@@ -1,4 +1,5 @@
 import {approvedRelease} from './release';
+import {optedOut} from './optout.mjs';
 import type Database from 'better-sqlite3';
 import { getDb } from '@/lib/db';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -242,6 +243,7 @@ export function validPlan(p:Profile,a:Answers){
   requireThat(!exactValueLines(disqualifyingRaw).some(line=>/^\*+$/.test(line)),'Enter exact CRM values, one per line. A wildcard is not allowed.');
  }
  if(a.voice.toLowerCase()==='custom')requireThat(a.custom,'Describe your voice.');
+ requireThat(!optedOut(a.draft),'Start with a greeting or question. This opening tells the system to stop texting.');
  requireThat(!/priority\s+code\s*:|\b[A-Z0-9]{4}-[A-Z]-/i.test(a.draft) && !draftCode.test(a.draft),'Leave the code out of your text. We add it for you.');
  requireThat(['repeat','once-per-campaign'].includes(a.reentry) || (a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true && p.pilotContactIds?.length===1),'Choose when someone can start again.');
  if(/^[+-]/.test(a.timeZone)){

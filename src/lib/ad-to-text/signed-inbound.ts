@@ -28,13 +28,13 @@ import {
 } from './inbound-join';
 import {smsMessageTypeId} from './sms-trigger';
 import {parseCode} from './sms.mjs';
+import {optedOut} from './optout.mjs';
 import {incoming,codeReferencePrefixes} from './events';
 import {type DB, type Profile, Issue, requireThat, digest} from './store';
 import {scope} from './service-auth';
 
 const E164 = /^\+[1-9]\d{7,14}$/;
 const OWNERS = new Set(['none', 'human', 'native_ghl', 'openclaw', 'other-bot', 'suppressed', 'crm_sender_pro']);
-const STOP = /^\s*(stopall|stop|unsubscribe|cancel|end|quit)\b/i;
 const FRESH_MS = 120_000;
 
 /** Explicit marker for a signed-inbound envelope carried by events/inbound. */
@@ -212,7 +212,7 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
     throw new Issue('Inbound ownership value is unknown.', 403);
   }
   const optOut = permission.smsOptOut || joined.messageRecord.status === 'opt_out' ||
-    event.status === 'opt_out' || STOP.test(event.body);
+    event.status === 'opt_out' || optedOut(event.body);
   const suppressed = permission.globalDnd || permission.smsDnd || permission.locationSuppressed ||
     ownership.owner === 'suppressed' || optOut;
   if (!suppressed && ownership.owner === 'none' && ownership.activeAgentId != null) {
