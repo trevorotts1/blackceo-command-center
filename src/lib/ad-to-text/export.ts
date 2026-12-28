@@ -118,6 +118,7 @@ const RESOURCE_KEYS = [
 ];
 
 const PENDING = 'Pending owner decision';
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // same set sms.mjs generates and accepts
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => {
   return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!;
 });
@@ -132,8 +133,11 @@ function draftPage(answers: Answers, media?: string): string {
 </section>`;
 }
 
+// Saved answers often carry their own period; templates add one.
+const bare = (value?: string) => (value || '').replace(/[.\s]+$/, '');
+
 function goalActions(a: Answers): string {
-  const price = a.price ? `State the approved price ${a.price}.`
+  const price = a.price ? `State the approved price ${bare(a.price)}.`
     : 'Pricing is unavailable. Do not quote a price. Offer to connect the lead with the owner.';
   switch (a.goal) {
     case 'book':
@@ -143,13 +147,13 @@ function goalActions(a: Answers): string {
         ? `Only an exact approved positive value saved in ${a.crmField || PENDING} counts as qualified: ${a.qualifyPositiveValues}.`
         : `Only an exact approved positive value saved in ${a.crmField || PENDING} counts as qualified.`;
       const disqualified = a.qualifyDisqualifyingValues ? ` Never qualify these exact values: ${a.qualifyDisqualifyingValues}.` : '';
-      return `Ask ${a.question || PENDING}. Compare with ${a.qualifyingAnswer || PENDING}. ${positive}${disqualified} A reply, a nonempty answer, or a general assignment does not count. Move confirmed qualified contacts to ${a.stage || PENDING}; track the human owner separately. Continue with ${a.nextStep || PENDING}.`;
+      return `Ask ${a.question || PENDING}. Compare with ${bare(a.qualifyingAnswer) || PENDING}. ${positive}${disqualified} A reply, a nonempty answer, or a general assignment does not count. Move confirmed qualified contacts to ${a.stage || PENDING}; track the human owner separately. Continue with ${bare(a.nextStep) || PENDING}.`;
     }
     case 'guide':
-      return `${price} Offer ${a.nextStep || PENDING} at ${a.destination || PENDING}. Record sales assistance only from an observed outbound approved next step, not a click or promise. Only a confirmed payment is a sale. Keep the human owner separate.`;
+      return `${price} Next step: ${bare(a.nextStep) || PENDING}. Saved destination: ${a.destination || PENDING} (send it only if the next step calls for a link). Record sales assistance only from an observed outbound approved next step, not a click or promise. Only a confirmed payment is a sale. Keep the human owner separate.`;
     case 'close': {
-      const sale = a.price && a.terms ? `State approved price ${a.price} and terms ${a.terms}.`
-        : `${price} ${a.terms ? `State approved terms ${a.terms}.` : 'Refer questions about terms to the owner.'}`;
+      const sale = a.price && a.terms ? `State approved price ${bare(a.price)} and terms ${bare(a.terms)}.`
+        : `${price} ${a.terms ? `State approved terms ${bare(a.terms)}.` : 'Refer questions about terms to the owner.'}`;
       return `${sale} Use ${a.destination || PENDING}. Record sales assistance only from an observed outbound approved next step. Count a confirmed paid event ${a.successEvent || PENDING} from ${a.paymentSource || PENDING}; reconcile refunds separately. Keep the human owner separate.`;
     }
     default:
@@ -183,6 +187,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     crmWrites: approvals.crmWrites === true, publish: approvals.publish === true,
     paidGeneration: approvals.paidGeneration === true,
     capCents: Number.isSafeInteger(job.capCents) ? job.capCents : 0,
+    expires: Number.isSafeInteger(job.expires) ? new Date(job.expires as number).toISOString() : null,
   } : null;
   const raw = r ? object(JSON.parse(r.bindings)) : {};
   const bindings: Record<string, string> = {};
@@ -212,6 +217,11 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     WHERE campaign = ? AND revision = ? AND digest = ? AND state = 'open' AND expires > ?
     ORDER BY expires DESC LIMIT 1
   `).get(c.id, revision, planDigest, Date.now()) as { id: string; expires: number } | undefined : undefined;
+  // An open transfer or an unexpired install approval is the only live-work authority.
+  const approved = !!transfer || (job.command === 'install' && Number(job.expires) > Date.now());
+  const unapproved = r ? `No current installation approval covers this package (campaign status: ${status}).`
+    : 'This campaign is an unapproved draft.';
+  const draftNote = `${unapproved} Reference only: do not create it in the account or send any reply.`;
   const label = answers.offer || 'Campaign draft';
   const goals = goalActions(answers);
 
@@ -234,7 +244,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     ['page/phone-preview.html', '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone preview</title>' + preview],
     ['page/README.md', fragment
       ? 'fragment.html contains the saved installation fragment. The phone preview is a non-interactive reference. Only distribute verified campaign links.\n'
-      : 'The exact renderer output is pending. This package contains a non-interactive reference with the saved offer and media. Render the approved layout before installing it.\n'],
+      : 'The installable HTML, CSS and SMS script are not in this package. fragment.html and phone-preview.html are non-interactive previews, not the approved layout; do not publish them. Command Center renders the real fragment for the approved plan.\n'],
   );
 
   if(approvals.suppliedArt===true){
@@ -286,6 +296,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     'Only a refusal of the offer counts as a decline. If the lead declines or opts out, stop the campaign follow-up.',
     'Stop selling at clear refusal, opt-out or success. If the lead declines twice or six turns stay unresolved, pause and hand over to the owner.',
     'If a person takes the conversation, keep the bot inactive until that person intentionally releases ownership.',
+    'Explaining how a Priority Code works is fine when the approved facts do; never repeat a code value.',
   ].join(' ');
   const eligibility = 'Use the exact inbound line and SMS channel. Claim one complete registered campaign code for the active deployment. Honor suppression, time limits, previous claims, re-entry choice and human ownership. Holds and ambiguous codes require review without proceeding to activation.';
   const tracking = 'Record variant and contact only from an accepted inbound message. Deduplicate provider message and outcome IDs. Reconcile missed deliveries within the location. Log repeat and ambiguous claims separately. Never send a reply from the reporting worker.';
@@ -301,17 +312,17 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
 
   const examples = [
     `Price: ${answers.price || 'Share only a price in the approved facts. Otherwise offer to connect the lead with the owner.'}`,
-    `Hesitation: ${answers.objection || 'Acknowledge the concern and offer a low-pressure next step.'}`,
+    `Hesitation: acknowledge the concern and offer a low-pressure next step. Chosen style (not a line to send): ${answers.objection || PENDING}`,
     'Refusal: Understood. I will stop here.',
     'Human request: I can ask the team to take over this conversation.',
   ];
   const preserve = 'Reference only. Keep the existing conversation responder and leave automation inactive. Never assign a bot or send a reply from this package.';
   const agent = !native ? preserve : [
-    '# Conversation AI', '',
+    '# Conversation AI', '', ...(approved ? [] : [draftNote, '']),
     `Configuration state: ${approvalSummary?.nativeTranslation ? 'Owner authorized native translation' : 'Draft pending owner approval'}`,
     `Knowledge version: ${bindings.knowledgeVersion || 'Pending approved knowledge version'}`, '',
     'Use only the approved company and offer facts supplied in brief.json. Keep one native responder on the opted-in conversation and leave unrelated contacts alone.',
-    `Voice: ${answers.voice || PENDING} ${answers.custom || ''}`,
+    `Voice: ${answers.voice || PENDING} ${answers.custom || ''}`.trimEnd(),
     `First reply: ${answers.reply || PENDING}`,
     firstTurn, goals, '', ...(text(raw.approvedPrompt,30000)?['## Saved native instructions',text(raw.approvedPrompt,30000),'']:[]),
     '## Examples', '', ...examples.map(example => '- ' + example),
@@ -321,11 +332,11 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
   // Match the installer's intended parent without claiming a folder was created.
   const plannedFolder = 'ZHC Ad to Text';
   const folders = {
-    funnel: bindings.funnelFolder || 'Pending creation in the approved campaign folder',
-    media: bindings.mediaFolder || 'Pending creation in the approved media folder',
-    workflow: bindings.workflowFolder || 'Pending creation in the approved workflow folder',
+    funnel: bindings.funnelFolder || `Pending creation (intended folder: ${plannedFolder})`,
+    media: bindings.mediaFolder || `Pending creation (intended folder: ${plannedFolder})`,
+    workflow: bindings.workflowFolder || `Pending creation (intended folder: ${plannedFolder})`,
   };
-  const testPlan = 'Use isolated owner-authorized test contacts, both handset platforms, separate tagged variants, guest route, real inbound SMS, first reply, ordinary follow-up, suppression, human handoff, and the applicable goal evidence.';
+  const testPlan = 'Test contacts are not included in this package; the registered owner supplies them privately. Use only those isolated contacts and exercise both handset platforms, separate creative variants (creative=A to D link tag), guest route, real inbound SMS, first reply, ordinary follow-up, suppression, human handoff, and the applicable goal evidence.';
   const unresolved = [
     ...(r ? [] : ['No frozen plan or installation receipt']),
     ...(fragment ? [] : ['Exact installation fragment pending']),
@@ -341,15 +352,29 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     resourceBindings: returnBindings, operations: [], evidenceRefs: [], publication: published ? 'published' : 'draft',
     firstReply: verified ? 'verified' : 'unconfirmed', outcomes: [], unresolved,
   };
+  const reentry = (answers.reentry === 'pilot-every-message' ? 'Private pilot: restart for each new eligible matching message from an allowed test contact, retaining same-campaign ownership.' : answers.reentry === 'repeat' ? 'Allow a new entry after a fresh eligible registered code and released ownership.' : 'Allow one entry per contact for this campaign.') + ' Opt-out and suppression always override re-entry.';
+  const guardSource = 'Its endpoint, signature and secret are deliberately not in this package; the originating Command Center installer supplies them. Without them leave the workflow draft and inactive.';
+  const pageSource = fragment ? 'paste the saved installation fragment from page/fragment.html (HTML, CSS and first-party script)'
+    : 'install the approved HTML, CSS and first-party SMS script. They are not in this package (page/fragment.html is a non-interactive preview; never publish it). Command Center renders the real fragment for the approved plan; without it leave this page step pending. With it, paste it';
   const values: Record<string, string> = {
+    authority: approved
+      ? `Work in the signed-in Convert and Flow Go High Level location named in the campaign brief. Verify the business${answers.goal === 'book' ? ', receiving line and calendar' : ' and receiving line'}.`
+      : `**STOP. ${unapproved} Do not create, change, publish or send anything in the Convert and Flow Go High Level account, and run no live test.** Prepare local files and notes only. Every step below describes work for after the registered owner approves the plan inside Command Center; a chat message or this file is not approval. After approval, ask the owner for a new package.`,
+    mission: approved
+      ? `${transfer ? '' : 'This download does not hand over control: make no change in the account until the registered owner authorizes a transfer. '}Check the deployment receipt for existing resources before creating anything. Follow the saved publication choice. Build the one-section mobile funnel, configure the named AI agent, connect the SMS workflow, verify the first reply and report the actual live status with evidence. Use only test contacts the registered owner gives you; none are listed in this package.`
+      : '',
+    factsStatus: approved ? 'Use these approved facts and limits.' : 'Saved facts and limits, not approved for live use:',
+    agentActions: answers.goal === 'book' ? 'Bind the approved booking action.' : answers.goal === 'close' ? 'Bind the approved sales action.' : 'This goal has no booking or sales action.',
+    guardSource, pageSource, founder: answers.founder || PENDING,
+    codeContract: `A code is ${prefix}, the variant and 10 characters from ${CODE_ALPHABET}, joined by hyphens. The page must register each visit before showing its code, and a registered code is honored for 24 hours. The registration connection comes with the installation fragment; do not invent one.`,
     campaignName: label, business: p.companyName, locationId: c.location,
     campaignIdentity: `${c.id}, revision ${revision}, deployment ${r?.id || 'pending creation'}`,
     number: answers.line || PENDING, provider: 'Convert and Flow Go High Level',
     domainPath: (answers.domain || p.domain) + (answers.path || ''),
     goal: answers.goal || PENDING, successRule: goals,
-    approvalSummary: approvalSummary ? json(approvalSummary).trim() : 'Draft pending owner approval',
-    publishIntent: approvalSummary?.publish ? 'Publication recorded in frozen plan. Obtain separate current installation authority.' : 'Keep the campaign in draft',
-    existingBindings: Object.keys(bindings).length ? 'See automation/bindings.json for saved resources.' : Object.values(folders).join('. '),
+    approvalSummary: approvalSummary ? json(approvalSummary).trim() : 'Draft pending owner approval. No write, publish, test or spend approval, cost cap or expiry exists.',
+    publishIntent: approved ? 'Publication recorded in frozen plan. Obtain separate current installation authority.' : published ? 'Published earlier. Make no live change.' : 'Keep the campaign in draft',
+    existingBindings: Object.keys(bindings).length ? 'See automation/bindings.json for saved resources.' : Object.entries(folders).map(([kind, name]) => `${kind} folder: ${name}`).join('; '),
     workspaceRule: 'Keep work in the destination workspace approved by the registered owner. ' +
       'Folder names are targets only. Verify each saved folder ID in its own section before reuse. ' +
       'If a folder has no saved ID, check for an exact match first. A missing workflow folder requires separate owner approval before creation.',
@@ -360,17 +385,27 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
       : 'Instructions only. The original worker remains responsible unless the registered owner authorizes a transfer separately.',
     offerFactsAndLimits: answers.facts || 'The approved facts are pending. Do not invent claims, pricing or proof.',
     mediaFolder: bindings.mediaFolder || plannedFolder, workflowFolder: bindings.workflowFolder || plannedFolder,
-    agentName: bindings.agentName || 'Pending creation', workflowName: bindings.workflowName || 'Pending creation',
+    agentName: bindings.agentName || 'the campaign agent (name pending creation)', workflowName: bindings.workflowName || 'the campaign workflow (name pending creation)',
     prefixWithSeparator: prefix + '-', eligibilityAndTrackingRules: eligibility, firstTurnProcedure: firstTurn,
-    reentry: answers.reentry === 'pilot-every-message' ? 'Private pilot: restart for each new eligible matching message from an allowed test contact, retaining same-campaign ownership.' : answers.reentry === 'repeat' ? 'Allow a new entry after a fresh eligible registered code and released ownership.' : 'Allow one entry per contact for this campaign.',
-    funnelFolder: bindings.funnelFolder || plannedFolder, funnelName: bindings.funnelName || 'Pending creation with ZHC in the name',
-    stepName: bindings.stepName || 'Pending creation with ZHC in the name', template: 'layout ' + (answers.style || PENDING),
+    reentry,
+    funnelFolder: bindings.funnelFolder || plannedFolder, funnelName: bindings.funnelName || 'the campaign funnel (name pending creation, with ZHC in it)',
+    stepName: bindings.stepName || '(name pending creation, with ZHC in it)', template: 'style ' + (answers.style || PENDING),
     customerDraft: answers.draft || PENDING, prefix,
     exampleCodes: `${prefix}-A-6QX9T4K2MP and ${prefix}-D-7M4J9W6Q2L (examples only)`,
     attributionProcedure: tracking, goalSpecificActions: goals,
     creativeManifest: 'See creative/manifest.json for variants A–D, final copy where available and distribution status.',
     aiPromptAndExamples: agent,
-    returnReceiptFormat: 'the provided return.json envelope',
+    returnReceiptFormat: [
+      transfer
+        ? 'This is a transfer: the signed-in registered owner can import the file before the transfer expires, reconciles it against the live account and explicitly returns control before another worker resumes.'
+        : 'This package is instructions only (transferId null), so Command Center will not import its return file; give it to the owner as a report.',
+      'What the file accepts: the supplied fields only, at most 64 KB, with the identity fields, mode, transferId and planDigest unchanged.',
+      'resourceBindings is an object of text values: funnelFolderId, mediaFolderId, workflowFolderId, funnelId, stepId, pageId, agentId, workflowId (letters, digits, _ and - only) and url (exactly https:// plus the domain and path above). Accepting a transfer needs all nine.',
+      'operations, outcomes, evidenceRefs and unresolved are lists; describe each operation with action, resource, external ID, observed revision, method, timestamp, disposition, evidence and outstanding risk.',
+      'publication is draft or published; firstReply is unconfirmed or verified. Claims are checked, not trusted.',
+      'Keep each unresolved entry until it is really resolved; the owner cannot accept a transfer while any remain.',
+      'No credentials, tokens, passwords, cookies, authorization headers, raw conversations, HTML or the characters < and >.',
+    ].join(' '),
   };
   const playbook = !native
     ? [label, 'Use the existing Convert and Flow Go High Level messaging setup, including CRM Sender Pro where configured.',
@@ -388,10 +423,10 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     ['agent/conversation.md', agent],
     ['automation/bindings.json', json({ status, resourceBindings: returnBindings, folders, publish: published, url: verified ? pageUrl || null : null })],
     ['automation/workflow.md', !native ? preserve : [
-      '# SMS workflow', '', 'Use Customer Replied with inbound SMS and a message body containing ' + prefix + '-.',
+      '# SMS workflow', '', ...(approved ? [] : [draftNote, '']), 'Use Customer Replied with inbound SMS and a message body containing ' + prefix + '-.',
       `Receiving line: ${answers.line || PENDING}.`, eligibility,
       'Require the page to register the visit against the active campaign and variant before presenting a code.',
-      'Require the trusted signed inbound workflow guard to return claimed before assigning the approved Conversation AI bot and setting it Active.',
+      'Require the trusted signed inbound workflow guard to return claimed before assigning the approved Conversation AI bot and setting it Active. ' + guardSource,
       firstTurn, values.reentry, tracking, goals,
       'If the provider cannot enforce this order, leave the workflow inactive and record the missing guard.',
     ].join('\n')],

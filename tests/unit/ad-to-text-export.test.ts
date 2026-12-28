@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { getDb } from '../../src/lib/db';
 import { exportCampaign } from '../../src/lib/ad-to-text/export';
-import { setup, type Campaign, type Profile } from '../../src/lib/ad-to-text/store';
+import { setup, create, campaign as load, run, type Campaign, type Profile } from '../../src/lib/ad-to-text/store';
+import { submit } from '../../src/lib/ad-to-text/jobs';
 
 const db = getDb();
 const profile: Profile = {
@@ -159,4 +160,76 @@ test('draft playbook identifies the intended CRM folder without inventing saved 
   assert.doesNotMatch(playbook, /find Pending creation/);
   assert.deepEqual(JSON.parse(entries.get('automation/bindings.json')!).resourceBindings, {});
   assert.equal(JSON.parse(entries.get('return.json')!).mode, 'instructions-only');
+});
+
+const owner: Profile = {
+  ...profile, conversationResponder: 'native_ghl', enabled: true, permissionRevision: 'first',
+  tenantId: 'fixture-tenant', commandOrigin: 'https://private.example.invalid',
+};
+const approvals = { plan: true, nativeTranslation: true, crmWrites: true, publish: true, paidGeneration: false };
+const saved = {
+  offer: 'Consultation', audience: 'Local owners', goal: 'guide', price: 'Free test. No sale.', facts: 'One session',
+  nextStep: 'Explain the code. Do not send links.', destination: 'https://example.invalid/offer', owner: 'Sales',
+  backupOwner: 'Support', draft: 'Can I learn more?', voice: 'Warm', reply: 'How can I help?', objection: 'Gentle',
+  style: '2', founder: 'Sample', timeZone: 'UTC', line: owner.lines[0],
+};
+const liveOrder = /verify the first reply and report the actual live status/;
+
+test('a draft packet forbids live work, has no glued text and says what is left out and what returns', async () => {
+  setup(db);
+  const draft = create(db, owner, saved);
+  const entries = files(await exportCampaign(db, owner, draft));
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook.split('\n\n')[1], /STOP\. This campaign is an unapproved draft\. Do not create, change, publish or send/);
+  assert.doesNotMatch(playbook, liveOrder);
+  assert.doesNotMatch(playbook, /Work in the signed-in/);
+  for (const name of ['automation/workflow.md', 'agent/conversation.md']) {
+    assert.match(entries.get(name)!, /unapproved draft\. Reference only/, name);
+  }
+  assert.doesNotMatch(playbook, /attached|in the brief\.|direct booking or sales actions|Pending creation\./);
+  assert.match(playbook, /This goal has no booking or sales action/);
+  assert.match(playbook, /They are not in this package/);
+  assert.match(playbook, /## Left out on purpose/);
+  assert.match(playbook, /Test contacts are not included/);
+  assert.match(playbook, /10 characters from ABCDEFGHJKLMNPQRSTUVWXYZ23456789/);
+  assert.match(playbook, /instructions only \(transferId null\), so Command Center will not import/);
+  assert.match(playbook, /firstReply is unconfirmed or verified/);
+  for (const [name, content] of entries) {
+    if (name.endsWith('.md')) assert.doesNotMatch(content, /\.\./, name);
+  }
+});
+
+test('an approved plan gets full instructions, and loses them when the approval expires', async () => {
+  setup(db);
+  const draft = create(db, owner, saved);
+  submit(db, draft, owner, { revision: draft.revision, approvals, capCents: 0 });
+  const current = () => load(db, owner, draft.id);
+  const packet = async () => files(await exportCampaign(db, owner, current(), run(db, current().runId)));
+
+  const approved = await packet();
+  const playbook = approved.get('Other-AI-Playbook.md')!;
+  assert.match(playbook, /Work in the signed-in Convert and Flow Go High Level location/);
+  assert.match(playbook, liveOrder);
+  assert.match(playbook, /does not hand over control/);
+  assert.doesNotMatch(playbook, /STOP\./);
+  assert.doesNotMatch(approved.get('automation/workflow.md')!, /Reference only/);
+  assert.ok(JSON.parse(approved.get('brief.json')!).approvals.expires);
+
+  const r = run(db, current().runId)!;
+  const job = JSON.parse(r.job);
+  const write = (change: object) => db.prepare('UPDATE ats_run SET job=?, bindings=? WHERE id=?')
+    .run(JSON.stringify({ ...job, ...change }), JSON.stringify({ fragment: '<section>saved</section>' }), r.id);
+  write({});
+  db.prepare("INSERT INTO ats_transfer VALUES(?,?,?,?,?,'open',?)")
+    .run('fixture-transfer', draft.id, r.revision, job.planDigest, Date.now() + 60_000, '{}');
+  const handed = (await packet()).get('Other-AI-Playbook.md')!;
+  assert.match(handed, /paste the saved installation fragment/);
+  assert.match(handed, /This is a transfer/);
+  assert.doesNotMatch(handed, /does not hand over control|STOP\./);
+
+  db.prepare('DELETE FROM ats_transfer WHERE id=?').run('fixture-transfer');
+  write({ originalExpiry: job.expires, expires: 1 });
+  const expired = (await packet()).get('Other-AI-Playbook.md')!;
+  assert.match(expired, /STOP\. No current installation approval covers this package/);
+  assert.doesNotMatch(expired, liveOrder);
 });
