@@ -2,9 +2,12 @@ import './_isolated-db';
 import {describe,it} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import {spawn,spawnSync} from 'node:child_process';
+import Database from 'better-sqlite3';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import * as releaseModule from '../../src/lib/ad-to-text/release';
@@ -15,7 +18,7 @@ import {loadGhlVerificationKey} from '../../src/lib/ad-to-text/signed-inbound';
 const source=fs.readFileSync(path.resolve(__dirname,'../../scripts/ad-to-text-pilot.cjs'),'utf8');
 const main=source.slice(source.indexOf('function main()'),source.indexOf('try { main(); }'));
 
-function start(mode:string,fail?:'pilot'|'signedHeld'){
+function start(mode:string,fail?:'pilot'|'signedHeld',held:'lock'|'blocked'|''=''){
   const calls:string[]=[];
   let open:boolean|undefined;
   let env:Record<string,string>|undefined;
@@ -25,7 +28,9 @@ function start(mode:string,fail?:'pilot'|'signedHeld'){
       umask(){},chdir(){},getuid:()=>501,
       execve:(_node:string,_args:string[],e:Record<string,string>)=>{env={...e};}},
     check:(value:unknown)=>{if(!value)throw new Error('Refused');},
-    path,cc:'/cc',port:'4087',phase:'',exists:()=>false,
+    path,cc:'/cc',port:'4087',phase:'',
+    exists:(file:string)=>held==='blocked'&&file.endsWith('blocked.json'),
+    noLiveHolder:()=>held!=='lock',
     randomBytes:()=>Buffer.alloc(32,7),
     pilot:step('pilot',{}),
     environment:step('environment',{AD_TO_TEXT_ENABLED:'0',AD_TO_TEXT_STOP_BUILDS:'1'}),
@@ -69,6 +74,14 @@ describe('ad-to-text pilot launcher start modes',()=>{
       const result=start('--start-signed-open',fail);
       assert.ok(result.calls.includes(fail));
       assert.ok(result.refused);
+      assert.equal(result.env,undefined);
+    }
+  });
+
+  it('never starts over a held lock or a blocked board',()=>{
+    for(const held of ['lock','blocked'] as const){
+      const result=start('--start-signed-held',undefined,held);
+      assert.ok(result.refused,held);
       assert.equal(result.env,undefined);
     }
   });
@@ -209,5 +222,144 @@ describe('ad-to-text pilot launcher signed path',()=>{
       assert.equal(!!signed({keyring,open:true}).result,server,keyring);
     }
     fs.rmSync(path.dirname(file),{recursive:true,force:true});
+  });
+});
+
+// The leftover lock of a crashed server, judged by the launcher's own helpers and pilot().
+const crashed=new Function('fs','path','createHash','isDeepStrictEqual','cc','require','process',
+  'const equal=isDeepStrictEqual;'+between('const hash =','function environment(')+
+  between('function verifyBinding(','function installedRevision(')+
+  'return {noLiveHolder,pilot,verifyBinding,phase:()=>phase};');
+const real=()=>crashed(fs,path,createHash,isDeepStrictEqual,'/x/cc',require,process);
+const temp=()=>fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'pilot-lock-')));
+const deadPid=()=>spawnSync(process.execPath,['-e','']).pid!;
+const lockFile=(dir:string,content:string,mode=0o600)=>{
+  const file=path.join(dir,'mission-control.lock');
+  fs.writeFileSync(file,content);
+  fs.chmodSync(file,mode);
+  return file;
+};
+
+describe('ad-to-text pilot launcher leftover lock',()=>{
+  it('allows no lock, or a lock whose process is provably gone',()=>{
+    const dir=temp();
+    assert.equal(real().noLiveHolder(path.join(dir,'mission-control.lock')),true);
+    const file=lockFile(dir,deadPid()+'\n');
+    assert.equal(real().noLiveHolder(file),true);
+    assert.ok(fs.existsSync(file),'the launcher deletes nothing');
+  });
+
+  it('refuses a live holder, including one owned by another user',()=>{
+    const dir=temp();
+    assert.equal(real().noLiveHolder(lockFile(dir,process.pid+'\n')),false);
+    assert.equal(real().noLiveHolder(lockFile(dir,'1\n')),false);
+    for(const code of ['EPERM','EINVAL']){
+      const probe=crashed(fs,path,createHash,isDeepStrictEqual,'/x/cc',require,
+        {getuid:()=>process.getuid!(),kill:()=>{throw Object.assign(new Error(code),{code});}});
+      assert.equal(probe.noLiveHolder(lockFile(dir,deadPid()+'\n')),false,code);
+    }
+  });
+
+  it('refuses a malformed, oversized, unreadable or redirected lock',()=>{
+    const dir=temp(),dead=deadPid();
+    for(const content of ['','\n','0\n','-1\n','abc',dead+'abc',dead+' '+dead,' '+dead,dead+'\n\n','99999999999\n','4294967297\n']){
+      assert.equal(real().noLiveHolder(lockFile(dir,content)),false,JSON.stringify(content));
+    }
+    const file=lockFile(dir,dead+'\n',0o644);
+    assert.throws(()=>real().noLiveHolder(file));
+    const target=path.join(temp(),'target');
+    fs.writeFileSync(target,dead+'\n',{mode:0o600});
+    fs.rmSync(file);
+    fs.symlinkSync(target,file);
+    assert.throws(()=>real().noLiveHolder(file));
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    assert.throws(()=>real().noLiveHolder(file));
+  });
+
+  it('lets pilot() continue past a dead lock and stop at a live one or blocked.json',()=>{
+    const folder=temp(),board=path.join(folder,'board');
+    for(const name of ['','home','tmp','cache','state','gateway','network','disabled-host']){
+      fs.mkdirSync(path.join(board,name),{mode:0o700});
+    }
+    const write=(file:string,value:unknown)=>fs.writeFileSync(file,JSON.stringify(value),{mode:0o600});
+    const installationId='11111111-2222-3333-4444-555555555555';
+    write(path.join(folder,'install-plan.json'),{schema:'ats.owner-plan.v1',enabled:false,port:4087,ccSource:'/x/cc',
+      sourceEnvFile:'/elsewhere/env',node:process.execPath,requestedHost:'pilot.example.test',zone:'example.test',
+      tenantId:'tenant-1234',installationId});
+    write(path.join(folder,'identity.json'),{pilotOnly:true,companyName:'Co',locationName:'Co',ownerSubject:'owner@example.test',
+      companyId:'c',locationId:'l',workspaceId:'w',ownerChatId:'1',pilotContactIds:['contact1']});
+    write(path.join(board,'mission-control.db'),'');
+    write(path.join(board,'prepared.json'),{schema:'ats.owner-prepared.v2',enabled:false,installationId,
+      registrationPending:true,database:path.join(board,'mission-control.db'),lineProofPending:false});
+    const reaches=()=>{const run=real();assert.throws(()=>run.pilot(board));return run.phase();};
+
+    lockFile(board,deadPid()+'\n');
+    assert.equal(reaches(),'line and contact evidence');
+    lockFile(board,process.pid+'\n');
+    assert.equal(reaches(),'private installation');
+    lockFile(board,deadPid()+'\n');
+    write(path.join(board,'blocked.json'),{});
+    assert.equal(reaches(),'private installation');
+  });
+
+  it('still reads the database a killed server left mid-write',()=>{
+    const dir=temp(),database=path.join(dir,'mission-control.db');
+    const crash=spawnSync(process.execPath,['-e',`
+      const db=new (require(${JSON.stringify(require.resolve('better-sqlite3'))}))(${JSON.stringify(database)});
+      db.pragma('journal_mode = WAL');
+      db.exec("CREATE TABLE workspaces(id,company_id,archived_at);CREATE TABLE companies(id);CREATE TABLE company_ghl_bindings(company_id,ghl_location_id);INSERT INTO companies VALUES('c');INSERT INTO workspaces VALUES('w','c',NULL);INSERT INTO company_ghl_bindings VALUES('c','l')");
+      process.kill(process.pid,'SIGKILL');`]);
+    assert.equal(crash.signal,'SIGKILL');
+    assert.ok(fs.existsSync(database+'-wal'));
+    real().verifyBinding({settings:{DATABASE_PATH:database},who:{workspaceId:'w',companyId:'c',locationId:'l'}});
+    assert.equal(new Database(database,{readonly:true}).prepare('SELECT COUNT(*) n FROM workspaces').pluck().get(),1);
+  });
+
+  // Each contender does what the server does, in Next's order: bind the port, then
+  // claim the lock with the product's own takeover.
+  it('lets only one of two simultaneous starts take over a dead lock',async()=>{
+    const probe=net.createServer();
+    const port=await new Promise<number>(done=>probe.listen(0,'127.0.0.1',()=>done((probe.address() as net.AddressInfo).port)));
+    await new Promise(done=>probe.close(done));
+    const contender=path.join(temp(),'contender.ts');
+    fs.writeFileSync(contender,`
+      import net from 'node:net';
+      import {claimStartupLock} from ${JSON.stringify(path.resolve(__dirname,'../../src/lib/startup-lock'))};
+      const [dir,at]=[process.argv[2],Number(process.argv[3])];
+      while(Date.now()<at){}
+      const server=net.createServer();
+      server.on('error',()=>process.exit(3));
+      server.listen(${port},'127.0.0.1',()=>{
+        if(!claimStartupLock(dir))process.exit(4);
+        process.stdout.write('WON '+process.pid);
+        setTimeout(()=>process.exit(0),1500);
+      });
+    `);
+    const env:NodeJS.ProcessEnv={...process.env,NODE_ENV:'production'};
+    delete env.NODE_TEST_CONTEXT;
+    for(let round=0;round<3;round++){
+      const dir=temp();
+      lockFile(dir,deadPid()+'\n');
+      const at=String(Date.now()+1500);
+      const results=await Promise.all([0,1].map(()=>new Promise<{code:number|null;out:string}>(done=>{
+        const child=spawn(process.execPath,['--import','tsx',contender,dir,at],{env});
+        let out='';
+        child.stdout.on('data',chunk=>{out+=chunk;});
+        child.on('close',code=>done({code,out}));
+      })));
+      assert.deepEqual(results.map(r=>r.code).sort(),[0,3],JSON.stringify(results));
+      assert.equal(results.filter(r=>r.out.includes('WON')).length,1);
+      const winner=results.find(r=>r.code===0)!.out;
+      assert.match(winner,/lock acquired \(pid \d+/,'the product lock was really claimed, not skipped');
+    }
+  });
+
+  // The guarantee above rests on this order inside the installed Next.
+  it('relies on Next binding the port before it loads instrumentation',()=>{
+    const next=fs.readFileSync(require.resolve('next/dist/server/lib/start-server.js'),'utf8');
+    const listening=next.indexOf("server.on('listening'");
+    assert.ok(listening>0&&next.indexOf('await getRequestHandlers(')>listening);
+    assert.ok(next.indexOf("server.on('error'")<next.indexOf('server.listen(port, hostname)'));
   });
 });

@@ -34,6 +34,22 @@ function text(file) {
 }
 const read = file => JSON.parse(text(file));
 
+// A hard crash leaves the lock behind. Allow a start only when its PID is provably
+// gone (ESRCH; EPERM is another user's live process). Nothing is deleted here: the
+// server takes the lock over (startup-lock.ts). That takeover is not atomic alone,
+// but Next binds the fixed port before it runs, so only one of two starts gets there.
+function noLiveHolder(file) {
+  if (!exists(file)) return true;
+  const raw = text(file).replace(/\n$/, '');
+  if (!/^[1-9]\d*$/.test(raw)) return false;
+  try {
+    process.kill(Number(raw), 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+}
+
 function pilot(board) {
   phase = 'private installation';
   secure(board, true);
@@ -58,7 +74,7 @@ function pilot(board) {
   for (const name of ['home','tmp','cache','state','gateway','network','disabled-host']) {
     secure(path.join(board, name), true);
   }
-  for (const name of ['blocked.json','mission-control.lock']) check(!exists(path.join(board, name)));
+  check(!exists(path.join(board,'blocked.json')) && noLiveHolder(path.join(board,'mission-control.lock')));
   fs.accessSync(board, fs.constants.W_OK | fs.constants.X_OK);
   const database = secure(path.join(board, 'mission-control.db'));
   fs.accessSync(database, fs.constants.R_OK | fs.constants.W_OK);
@@ -316,7 +332,7 @@ function main() {
   const release = mode === '--start-disabled' ? {} : signedHeld({...ctx, open: mode === '--start-signed-open'},clean,manifest);
   phase = 'final isolation and loopback startup';
   checkSource();
-  check(!exists(path.join(board,'mission-control.lock')) && !exists(path.join(board,'blocked.json')));
+  check(noLiveHolder(path.join(board,'mission-control.lock')) && !exists(path.join(board,'blocked.json')));
   const env = {...clean, ...release,
     AD_TO_TEXT_ISOLATED_HOST:'1', AD_TO_TEXT_PILOT_ONLY:'1',
     AD_TO_TEXT_STOP_BUILDS: mode === '--start-signed-open' ? '0' : '1',

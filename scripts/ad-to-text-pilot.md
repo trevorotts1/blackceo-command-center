@@ -40,7 +40,7 @@ env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" "$NODE" scripts/ad-to-text-pilot.
 
 This mode runs every signed-held check on the same signed packet and differs only in setting AD_TO_TEXT_STOP_BUILDS=0. Record the command in the ledger. After signing in again, open `/ad-to-text/board` and confirm that the "Campaign builds are paused" banner is absent. Do not probe submit to test it: an accepted request starts a real build.
 
-To close, pause the campaign in the product with the worker running. Some states never reach Paused. Unless every campaign is Paused or was never installed, set the pilot workflow to Draft in the CRM and switch off the bot on the test contact; a hold does not stop existing enrollment. Stop the worker once idle, stop the open server with Ctrl-C, start again with `--start-signed-held`, and confirm that the banner is back.
+To close, pause the campaign in the product with the worker running. Some states never reach Paused, and an edited campaign can show Draft while it is still live. Unless no campaign is live and each is Paused or a never-installed Draft, set the pilot workflow to Draft in the CRM and switch off the bot on the test contact; a hold does not stop existing enrollment. Stop every worker once idle, including one started in a terminal, stop the open server with Ctrl-C, start again with `--start-signed-held`, and confirm that the banner is back. With all workers stopped, confirm once more that the workflow is Draft.
 
 #### Emergency stop
 
@@ -49,8 +49,9 @@ Do not just stop the server. A published workflow keeps sending each new text to
 1. In the CRM, set the pilot workflow to Draft and confirm it.
 2. In the CRM, switch off or unassign the bot on the test contact, and stop any external responder. A person takes over the inbox, including any STOP.
 3. If the server is up, press Pause.
-4. Stop the worker.
+4. Stop every worker, including one started in a terminal.
 5. If the server is healthy, restart it with `--start-signed-held`. If the server is the problem, stop it only after step 1 is confirmed.
+6. With all workers stopped, confirm once more that the workflow is Draft. An install in flight could have published it.
 
 Keep the receiver running. If the CRM cannot be reached for step 1, leave the server running, press Pause, tell the owner, and set Draft as soon as the CRM is back.
 
@@ -64,7 +65,11 @@ The owner must separately authenticate to Cloudflare Access and have browser acc
 
 ## Failure handling
 
-A preflight refusal exits 78 and names the failing stage without printing private inputs. Reconcile the evidence or rebuild from the approved source. An existing startup lock requires independent inspection of the isolated process before recovery. A busy port causes a startup failure. Do not remove a lock from a running process, stop another listener, use a different number or substitute the main dashboard. A successful preflight alone does not establish readiness. Verify the local health response, authenticated owner scope, denial of unrelated dashboard routes and signed service controls during the approved verification phase.
+A preflight refusal exits 78 and names the failing stage without printing private inputs. Reconcile the evidence or rebuild from the approved source. A busy port causes a startup failure.
+
+A hard crash leaves the startup lock behind. No manual step is needed: run the held start again. The launcher proceeds only when the recorded process is gone, and the server takes the lock over. It refuses when that PID is running (under any user, including an unrelated process that reused the number after a reboot) or the lock is unreadable or malformed; inspect the isolated process before going further. If builds were open when the server died, follow the emergency stop steps first.
+
+ Do not remove a lock from a running process, stop another listener, use a different number or substitute the main dashboard. A successful preflight alone does not establish readiness. Verify the local health response, authenticated owner scope, denial of unrelated dashboard routes and signed service controls during the approved verification phase.
 
 ### Private approval inbox
 
