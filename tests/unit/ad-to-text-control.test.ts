@@ -990,17 +990,21 @@ describe('Ad to Text booking and payment outcome state',()=>{
  });
 });
 
-it('says what to add when a build with no pictures and no spending limit stops at the picture step',()=>{
- const need='add four pictures (two tall, two square) or set a spending limit, then press Build';
- for(const file of ['src/components/ad-to-text/Fields.tsx','central/src/components/ad-to-text/Fields.tsx'])
-  assert.ok(readFileSync(file,'utf8').toLowerCase().includes(need.toLowerCase()),file);
- const {db,c,request}=fixture();
- try{
-  submit(db,c,p,request);
-  const {job,fence}=lease(db,p);
-  progress(db,p,{runId:job.runId,fence,eventId:'no-pictures',stage:'creative',state:'blocked',final:'Needs attention'});
-  const issue=String((db.prepare('SELECT issue FROM ats_run WHERE id=?').get(job.runId) as {issue:string}).issue);
-  assert.ok(issue.includes(need),issue);
-  assert.equal(campaign(db,p,c.id).status,'Needs attention');
- }finally{db.close();}
+it('points a build with no pictures of its own to the upload, unless it has a paid limit',()=>{
+ const need='under Use your own ad images (two tall, two square)';
+ for(const file of ['src/components/ad-to-text/Fields.tsx','central/src/components/ad-to-text/Fields.tsx']){
+  const screen=readFileSync(file,'utf8');
+  assert.ok(screen.includes(need)&&screen.includes('<h3>Use your own ad images</h3>'),file);
+ }
+ for(const [paidGeneration,capCents,pointsToUpload] of [[false,0,true],[true,0,true],[true,500,false]] as const){
+  const {db,c,request}=fixture();
+  try{
+   submit(db,c,p,{...request,approvals:{...request.approvals,paidGeneration},capCents});
+   const {job,fence}=lease(db,p);
+   progress(db,p,{runId:job.runId,fence,eventId:'no-pictures',stage:'creative',state:'blocked',final:'Needs attention'});
+   const issue=String((db.prepare('SELECT issue FROM ats_run WHERE id=?').get(job.runId) as {issue:string}).issue);
+   assert.equal(issue.includes(need),pointsToUpload,issue);
+   assert.equal(campaign(db,p,c.id).status,'Needs attention');
+  }finally{db.close();}
+ }
 });
