@@ -242,3 +242,12 @@ test('exact CRM readers use exact IDs and the join helper uses the authorized re
     {locationId: LOC, contactId: CONTACT, conversationId: CONV, messageId: MSG}),
     (e: InboundJoinBlocked) => e.reason === 'exact-conversation-read-mismatch')
 })
+
+test('a late stop on a labeled line still joins with an equally old line receipt', () => {
+  const old = NOW - 3 * 86_400_000, sent = new Date(old - 1000).toISOString()
+  const input = signed({...customMessage(), to: LABEL, body: 'STOP', dateAdded: sent})
+  input.message = {...input.message, observedAtMs: old, record: recordOf({to: LABEL, body: 'STOP', dateAdded: sent})}
+  input.conversation.observedAtMs = old
+  input.delivery = delivery({observedAtMs: old, dateAdded: sent})
+  assert.equal(joinSignedInboundMessage(input).decision, 'joined')
+})

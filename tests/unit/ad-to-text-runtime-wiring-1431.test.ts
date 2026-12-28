@@ -542,3 +542,69 @@ test('mapped outcomes require the active conversation owner at read and at deliv
     } finally { db.close(); }
   }
 });
+
+// A published campaign plus a signed-inbound sender whose webhook and readbacks are all `age` old.
+function live() {
+  const {db, c, request} = fixture();
+  submit(db, c, p, request);
+  const job = publish(db);
+  const code = c.prefix + '-A-6QX9T4K2MP';
+  register(db, p, {visitScope:job.visitScope, origin:'https://page.example', code});
+  const send = (messageId:string, body:string, age=0, over:Record<string,any>={}) => {
+    const at = Date.now() - age;
+    const f = signedInboundFixture({event:{body, messageId, dateAdded:new Date(at).toISOString(), ...over.event},
+      permission:{observedAtMs:at, ...over.permission}, ownership:{observedAtMs:at}});
+    f.payload.message.observedAtMs = f.payload.conversation.observedAtMs = at;
+    return withKeyring(f.keyring, () => db.transaction(() =>
+      acceptSignedInbound(db, p, signedInboundServerTimePayload(f.payload) as never)).immediate());
+  };
+  const owners = () => db.prepare('SELECT owner FROM ats_owner').all();
+  return {db, c, job, code, send, owners};
+}
+const LATE = [125_000, 3 * 86_400_000];
+
+for (const [name, body, over] of [
+  ['a stop word', 'STOP', {}],
+  ['an opt_out status', 'no more', {event:{status:'opt_out'}}],
+  ['a CRM opt-out readback', 'remove me', {permission:{smsOptOut:true}}],
+] as const) {
+  test('a late stop blocks the contact however late it arrives: ' + name, () => {
+    for (const age of LATE) {
+      const {db, code, send, owners} = live();
+      assert.equal(send('late-stop', body, age, over).decision, 'ignore');
+      assert.deepEqual(owners(), [{owner:'suppressed'}]);
+      assert.notEqual(send('next', 'question ' + code).decision, 'claimed');
+      db.close();
+    }
+  });
+}
+
+test('normal texts keep the two-minute limit', () => {
+  for (const age of LATE) {
+    const {db, code, send, owners} = live();
+    assert.throws(() => send('late-question', 'question ' + code, age), /outside-live-window/);
+    assert.deepEqual(owners(), []);
+    db.close();
+  }
+});
+
+test('a stop sent before a claimed text but arriving after it still blocks the contact', () => {
+  for (const age of [1_000, ...LATE]) {
+    const {db, code, send, owners} = live();
+    assert.equal(send('claimed', 'question ' + code).decision, 'claimed');
+    send('earlier-stop', 'STOP', age);
+    assert.deepEqual(owners(), [{owner:'suppressed'}]);
+    db.close();
+  }
+});
+
+test('a stop from an unknown contact on a shared line is still recorded', () => {
+  const {db, c, job, send, owners} = live();
+  reportRoutes(db, p, {pilot:p.pilotOnly, contactDigest:digest('[]'), observed:Date.now() + 5, routes:[
+    {campaignId:c.id, prefix:c.prefix, number:p.lines[0], revision:job.revision, expires:Date.now() + 90000},
+    {campaignId:'other-campaign', prefix:'ZZZZ', number:p.lines[0], revision:1, expires:Date.now() + 90000},
+  ]});
+  send('shared-stop', 'STOP');
+  assert.deepEqual(owners(), [{owner:'suppressed'}]);
+  db.close();
+});
