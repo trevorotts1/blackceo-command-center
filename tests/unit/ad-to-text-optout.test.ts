@@ -29,7 +29,14 @@ test('the shared four-answer examples are unchanged and the rule gives each answ
  assert.equal(createHash('sha256').update(bytes).digest('hex'),'eed328af5ec0a18e2fda004f46c728ab70b902fddc2340845dacee9246855118');
  const answers:Record<string,string[]>=JSON.parse(bytes.toString());
  assert.ok(Object.values(answers).flat().length>=150);
- for(const [answer,bodies] of Object.entries(answers))assert.deepEqual(bodies.filter(body=>verdict(body)!==answer),[],answer);
+ // The screen's own answers are unchanged. These ordinary ones have a word that is not harmless.
+ const held=new Set(['no','my email is a@b.com','can you send me the info?',"no I can't make it","I don't know",
+  'call me tomorrow','text me the link','\u{1f44d}','quien es',"I didn't get the link",'I did not receive the video',
+  'I had enough time to review it, looks good','We are done painting, when can you inspect?','No recib\u00ed el enlace']);
+ for(const [answer,bodies] of Object.entries(answers)){
+  assert.deepEqual(bodies.filter(body=>verdict(body,false)!==answer),[],answer);
+  assert.deepEqual(bodies.filter(body=>verdict(body)!==(held.has(body)?'unsure':answer)),[],answer);
+ }
  assert.equal(verdict(undefined),'ordinary');
 });
 
@@ -85,7 +92,7 @@ test('a clear request wins wherever it sits',()=>{
   for(const body of [words,`hi there hope you had a lovely weekend ${words}`,
     `ok so I thought about it all morning and honestly ${words} thank you and have a nice day`])
    assert.notEqual(verdict(body),'ordinary',body);
- for(const body of ["I want outdoor lighting on the patio", "I want to end my lease before summer", "Do you have wipes for the kids", "My friend went with me last time", "I'm not buying a new one, just need it repaired", "Can we have the conversation over the phone?", "I don't need any help with parking, just the address please", "Why are you closed on Mondays?", "No, include me too please", "I do not want to be late, what time should I arrive?", "What time does the last class of the day end?"])assert.equal(verdict(body),'ordinary',body);
+ for(const body of ["I want outdoor lighting on the patio", "I want to end my lease before summer", "Do you have wipes for the kids", "My friend went with me last time", "I'm not buying a new one, just need it repaired", "Can we have the conversation over the phone?", "I don't need any help with parking, just the address please", "Why are you closed on Mondays?", "No, include me too please", "I do not want to be late, what time should I arrive?", "What time does the last class of the day end?"])assert.equal(verdict(body,false),'ordinary',body);
 });
 
 test('each line and sentence is judged on its own too',()=>{
@@ -100,7 +107,7 @@ test('each line and sentence is judged on its own too',()=>{
  assert.equal(verdict('Thanks a lot. STOP'),'asked');
  for(const body of ['Hi there. How much is it? Thank you.','Is Dr. Lee in? I want to book at 5 p.m. on Friday.',
    'It is $20.00 a session.\nSee you at 12 St. Paul St. tomorrow! Great.',
-   'I filled out www.example.com/offer.html; can you check it?'])assert.equal(verdict(body),'ordinary',body);
+   'I filled out www.example.com/offer.html; can you check it?'])assert.equal(verdict(body,false),'ordinary',body);
 });
 
 test('the inbound gate uses the shared rule',()=>{
@@ -117,4 +124,18 @@ test('the inbound gate uses the shared rule',()=>{
  // Main records a text that opens with "end"; this rule no longer does, so it holds it for a person.
  assert.equal(gate('End of the month works for me'),'suppressed-or-permission-unknown');
  assert.notEqual(gate('Tuesday at 3 works for me'),'suppressed-or-permission-unknown');
+});
+
+test('a word off the harmless list is never answered',async()=>{
+ const {default:list}=await import('../../src/lib/ad-to-text/harmless-words.mjs');
+ // The same bytes as onboarding's crm/harmless-words.txt, which pins this hash too.
+ assert.equal(createHash('sha256').update(list).digest('hex'),'56f81cf1e39c60940d64db091a1a9a349a93c03ca18a0ba36823a2976b449319');
+ for(const body of ['please stop texting me','leave me alone','wrong number','take me off this list','opt me out']){
+  assert.notEqual(verdict(body),'ordinary',body);
+  assert.notEqual(heldKind(`${body}\nHere's my priority code: BR7K-A-TEST234567`,'BR7K'),'ordinary',body);
+ }
+ for(const body of ['zzqx','how much is it zzqx','how much is it not','\u{1f44d}',''])assert.equal(verdict(body),'unsure',body);
+ assert.equal(verdict('how much is it?'),'ordinary');
+ assert.equal(heldKind('zzqx','BR7K'),'unsure');
+ assert.equal(heldKind('zzqx BR7K-A-TEST234567','BR7K'),'ordinary');
 });

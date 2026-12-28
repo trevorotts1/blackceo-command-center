@@ -8,6 +8,8 @@
 //   4. the whole text, spelling evened out and filler dropped, is nothing but a way of saying stop (PLAIN).
 // A question about stopping is not a request to stop; "can you stop texting me?" is. A text that stays
 // unclear is not recorded: the bot asks. English and Spanish only.
+import harmless from './harmless-words.mjs';
+
 const STOP = '(?:sto+p+|stp|sotp)';
 const STRONG = `(?:${STOP}(?: ?all)?|unsubscribe|unsuscribe|unsubcribe|unsubscibe|unsub)`;
 const ALONE = new RegExp(`^(?:${STRONG}|(?:cancel|end)(?: all)?|quit|opt ?out|remove|alto|basta|para|parar|detener|baja|cancelar)$`);
@@ -364,24 +366,51 @@ function signal(plain) {
 const BOUNDARY = /[\r\n\u2028\u2029]+|(?<=[.!?;])(?<!(?<![\p{L}\p{N}])(?:mr|mrs|ms|dr|dra|lic|st|ave|apt|blvd|rd|sr|jr|sra|srta|vs|etc|approx|[a-hj-z])\.)[ \t\xa0]+/iu;
 const STRICTEST = ['stop', 'asked', 'unsure', 'ordinary'];
 
+// Not knowing a way of saying stop is the normal case. So a text is answered only when it is known to be
+// ordinary: nothing above flags it and every word in it is in harmless-words.mjs. A new wording, a typo,
+// another language or an emoji is not there, and holds the contact. Add a word only from a held text a
+// person released. A word in NEVER is never harmless, whatever the list says.
+const NEVER = new Set((
+  'no not never nope nah none nothing nobody neither nor without cannot dont cant wont didnt doesnt wouldnt ' +
+  'shouldnt isnt aint arent wasnt werent havent hasnt hadnt couldnt ' +
+  'off out away alone over done leave leaves leaving left end ends ending ended quit quits quitting ' +
+  'text texts texted texting txt txts message messages messaged messaging msg msgs number numbers list lists listed ' +
+  'call calls called calling contact contacts contacted contacting send sends sending sent ' +
+  'who wrong ' +
+  'nunca jamas ni nada nadie tampoco sin fuera paz deja deje dejen dejar dejame solo sola fin terminar termine ' +
+  'salir salgo quitar quita quiten mensaje mensajes texto textos textear numero numeros lista listas llamar llama ' +
+  'llame llamen llamada llamadas contacto contactar contacten enviar envia envie envien manda mande manden mandar ' +
+  'escribir escriba escriban quien quienes equivocado equivocada'
+).split(' ').filter(Boolean));
+const HARMLESS = new Set(harmless.split(/\s+/).filter(word => word && !NEVER.has(word) && !word.endsWith("n't")));
+
+/** At least one word, and every one a number or a harmless word. Anything that is not punctuation counts
+ * as a word, so an emoji or another alphabet is an unknown one. */
+function known(flat) {
+  const found = (flat.match(new RegExp(`[a-z']+|[0-9]+|(?:(?!${MARK})[^ a-z0-9'])+`, 'gu')) || [])
+    .map(word => word.replace(/^'+|'+$/g, '')).filter(Boolean);
+  return found.length > 0 && found.every(word => /^[0-9]+$/.test(word) || HARMLESS.has(word));
+}
+
 /** "stop" is recorded; "asked" and "unsure" hold the contact; "ordinary" is answered. The whole text is
  * judged, and each line and sentence on its own; the strictest answer wins. A sentence alone records a
- * stop only where main's own rule records the whole text.
- * @param {unknown} body @returns {'stop'|'asked'|'unsure'|'ordinary'} */
-export function verdict(body) {
+ * stop only where main's own rule records the whole text. isKnown also holds any text with a word that is
+ * not harmless.
+ * @param {unknown} body @param {boolean} [isKnown] @returns {'stop'|'asked'|'unsure'|'ordinary'} */
+export function verdict(body, isKnown = true) {
   if (typeof body !== 'string') return 'ordinary';
-  const whole = judge(body), parts = body.split(BOUNDARY);
+  const whole = judge(body, isKnown), parts = body.split(BOUNDARY);
   if (parts.length === 1) return whole;
-  let worst = STRICTEST[Math.min(...parts.filter(part => part.trim()).map(part => STRICTEST.indexOf(judge(part))), 3)];
+  let worst = STRICTEST[Math.min(...parts.filter(part => part.trim()).map(part => STRICTEST.indexOf(judge(part, false))), 3)];
   if (worst === 'stop' && !MAIN.test(body)) worst = 'asked';
   return STRICTEST.indexOf(worst) < STRICTEST.indexOf(whole) ? worst : whole;
 }
 
 /** @returns {'stop'|'asked'|'unsure'|'ordinary'} */
-function judge(body) {
+function judge(body, isKnown) {
   const plain = cleaned(body);
   if (optedOut(body)) return MAIN.test(body) || ALONE.test(bare(words(foreignAsWord(plain)))) ? 'stop' : 'asked';
-  return MAIN.test(body) || signal(words(plain)) ? 'unsure' : 'ordinary';
+  return MAIN.test(body) || signal(words(plain)) || (isKnown && !known(words(plain))) ? 'unsure' : 'ordinary';
 }
 
 // Punctuation and brackets; not emoji, which say something on their own.
@@ -390,8 +419,9 @@ const MARK = String.raw`[!-/:-@\[-\x60{-~\u00a1\u00ab\u00b7\u00bb\u00bf\u2010-\u
 /** The line the ad puts before its code. */
 export const CODE_LABEL = "Here's my priority code:";
 
-/** The verdict on what the customer wrote: the ad's code excuses nothing. It is taken out, with the
- * punctuation around it and the fixed label, and the rest is judged as if neither had been there.
+/** The verdict on what the customer wrote. The ad's code is taken out, with the punctuation around it and
+ * the fixed label, and the rest is judged as if neither had been there. The code excuses no stop signal;
+ * it only lifts the known-word rule, so the ad's own first text is never held for an unknown word.
  * @param {unknown} body @param {string} prefix the route's four-character code prefix
  * @returns {'stop'|'asked'|'unsure'|'ordinary'} */
 export function heldKind(body, prefix) {
@@ -402,5 +432,5 @@ export function heldKind(body, prefix) {
   const rest = body.replace(new RegExp(around, 'giu'), ' ');
   if (rest === body) return verdict(body);
   const label = CODE_LABEL.slice(0, -1).replaceAll("'", "['\u2018\u2019]?").split(' ').join(`${gap}+`); // any apostrophe or none
-  return verdict(rest.replace(new RegExp(`${label}(?:${gap}*:)?`, 'giu'), ' ')); // colon or not
+  return verdict(rest.replace(new RegExp(`${label}(?:${gap}*:)?`, 'giu'), ' '), false); // colon or not
 }

@@ -373,7 +373,12 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     assert.equal(proof.priorityCodeMatched,true);
     assert.equal(follow('unknown','Priority Code: ???').result.decision,'ignore');
     assert.equal(follow('different','Can you help?',{},{from:'+12025550102'}).result.decision,'ignore');
-    assert.equal(follow('other-prefix','AB12-A-4VGTGX6MA3').result.decision,'ignore');
+    // Another campaign's code is not known to be ordinary: the contact is held and the thread is given up.
+    assert.throws(()=>db.transaction(()=>{
+      assert.equal(follow('other-prefix','AB12-A-4VGTGX6MA3').result.decision,'ignore');
+      assert.equal(follow('after-held','When is it?').result.decision,'ignore');
+      throw new Error('rollback-held');
+    }).immediate(),/rollback-held/);
     const next=follow('question','When is it?');
     assert.equal(next.result.decision,'handoff');
     const followRequest={...request,messageId:next.event.messageId,messageBody:next.event.body,claimId:next.result.claimId};
@@ -393,9 +398,9 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     assert.throws(()=>send('handoff',repeatRequest));
     for(const owner of [{owner:'openclaw'},{owner:'openclaw',activeAgentId:'someone-else'},{owner:'human'}]){
       assert.throws(()=>db.transaction(()=>{
-        assert.equal(follow('conflict','Any update?',owner).result.decision,'ignore');
+        assert.equal(follow('conflict','When is it?',owner).result.decision,'ignore');
         assert.throws(()=>send('handoff-check',repeatRequest));
-        assert.equal(follow('after-conflict','Any update?').result.decision,'ignore');
+        assert.equal(follow('after-conflict','When is it?').result.decision,'ignore');
         throw new Error('rollback-owned');
       }).immediate(),/rollback-owned/);
     }
