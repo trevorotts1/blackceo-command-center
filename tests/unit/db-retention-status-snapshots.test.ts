@@ -12,6 +12,8 @@
  *   3. FAILED DELETE (fails before the fix): a table whose DELETE throws is
  *      reported, every other table is still pruned, and the run rejects with
  *      `db_retention_partial_failure` instead of reading as success.
+ *   4. SLOW BATCH (fails before the fix): one DELETE that sleeps past the whole
+ *      budget must not starve the tables after it — each gets its first batch.
  *
  * Run: node --import tsx --import ./tests/setup/no-owner-telegram.ts --test tests/unit/db-retention-status-snapshots.test.ts
  */
@@ -265,4 +267,53 @@ test('a failed DELETE on one table rejects with db_retention_partial_failure and
   assert.equal(exists('task_activities', activityRow), false, 'activity still pruned');
 
   assert.match(lastRetentionEventMessage(), /FAILED: sse_event_log/, 'the recorded summary names the failed table');
+});
+
+// ── 4. a slow batch must not starve the tables after it ─────────────────────
+
+test('one slow batch in the first table cannot starve the later tables of the same run', async () => {
+  clearFixtures();
+  const doneTask = makeDoneTask();
+
+  // Enough old stage timings to fill several batches at batch size 1.
+  for (let i = 0; i < 5; i += 1) seedStageTiming(40);
+  const statusRow = seedStatusRow(30);
+  const sseRow = seedSseRow(30);
+  const eventRow = seedEvent(365);
+  const activityRow = seedActivity(doneTask, 365);
+
+  // Make exactly ONE DELETE sleep past the entire 1-second budget: the first
+  // presentation_stage_timings batch. Before the fix this blew the total
+  // deadline and every later table's `Date.now() < deadlineMs` gate skipped it.
+  db.function('cc_slow_once', () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+    return 1;
+  });
+  db.exec(`
+    CREATE TRIGGER slow_first_stage_delete AFTER DELETE ON presentation_stage_timings
+    WHEN (SELECT COUNT(*) FROM presentation_stage_timings) > 3
+    BEGIN SELECT cc_slow_once(); END;
+  `);
+
+  process.env.DB_RETENTION_BATCH_SIZE = '1';
+  process.env.DB_RETENTION_BUDGET_SECONDS = '1';
+  let result;
+  try {
+    result = await runDbRetention();
+  } finally {
+    db.exec('DROP TRIGGER IF EXISTS slow_first_stage_delete');
+    delete process.env.DB_RETENTION_BATCH_SIZE;
+    delete process.env.DB_RETENTION_BUDGET_SECONDS;
+  }
+
+  assert.equal(result.budgetExhausted, true, 'the slow batch spent the 1-second budget');
+  assert.equal(result.deleted.system_status_snapshots, 1, 'status snapshots were still pruned');
+  assert.equal(result.deleted.sse_event_log, 1, 'sse_event_log was still pruned');
+  assert.equal(result.deleted.events, 1, 'events was still pruned');
+  assert.equal(result.deleted.task_activities, 1, 'task_activities was still pruned');
+
+  assert.equal(exists('system_status_snapshots', statusRow), false, 'the status snapshot row is gone');
+  assert.equal(exists('sse_event_log', sseRow), false, 'the sse row is gone');
+  assert.equal(exists('events', eventRow), false, 'the event row is gone');
+  assert.equal(exists('task_activities', activityRow), false, 'the activity row is gone');
 });
