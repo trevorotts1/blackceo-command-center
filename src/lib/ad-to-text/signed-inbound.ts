@@ -17,6 +17,7 @@ import {
   InboundJoinBlocked,
   isLabeledRecipient,
   joinSignedInboundMessage,
+  STOP,
   verifySignedInboundMessage,
   type CrmConversationRecord,
   type CrmMessageRecord,
@@ -34,7 +35,6 @@ import {scope} from './service-auth';
 
 const E164 = /^\+[1-9]\d{7,14}$/;
 const OWNERS = new Set(['none', 'human', 'native_ghl', 'openclaw', 'other-bot', 'suppressed', 'crm_sender_pro']);
-const STOP = /^\s*(stopall|stop|unsubscribe|cancel|end|quit)\b/i;
 const FRESH_MS = 120_000;
 
 /** Explicit marker for a signed-inbound envelope carried by events/inbound. */
@@ -153,11 +153,15 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
   const direct = E164.test(message.to) && recipients[1] === message.to;
   let line = message.to;
   if (!direct) {
-    if (!delivery || typeof delivery.to !== 'string' || !E164.test(delivery.to) ||
-        !isLabeledRecipient(delivery.recipientLabel) ||
-        !recipients.includes(delivery.recipientLabel) ||
-        recipients.some(to => to !== delivery.to && to !== delivery.recipientLabel)) return null;
-    line = delivery.to;
+    if (!delivery || !isLabeledRecipient(delivery.recipientLabel) ||
+        !recipients.includes(delivery.recipientLabel)) return null;
+    // An app record names no line, so only a location with one live route number can take it.
+    const numbers = new Set(live.map(entry => entry[1][1]));
+    const to = delivery.kind !== 'inbound-app-account' ? delivery.to :
+      !('to' in delivery) && numbers.size === 1 ? [...numbers][0] : undefined;
+    if (typeof to !== 'string' || !E164.test(to) ||
+        recipients.some(seen => seen !== to && seen !== delivery.recipientLabel)) return null;
+    line = to;
   }
   let candidates = live.filter(entry => entry[1][1] === line);
   // Several active campaigns can share one receiving line. The signed body's
@@ -173,6 +177,8 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
         .get(p.locationId,message.contactId,message.conversationId) as {campaign:string}|undefined;
       // This only chooses a route. The subsequent exact CRM join, pin and permission checks remain mandatory.
       candidates=candidates.filter(([id])=>id===owned?.campaign);
+      // A stop blocks the contact for every campaign, so any route on the line can record it.
+      if(!candidates.length && STOP.test(message.body)) candidates=live.filter(entry=>entry[1][1]===line).slice(0,1);
     }
   }
   if (candidates.length !== 1) return null;
@@ -195,12 +201,15 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
                                       ownership: InboundOwnershipRead, nowMs = Date.now()) {
   const event = joined.event;
   if (!permission || !ownership) throw new Issue('Inbound permission or ownership readback is missing.', 403);
+  const optOut = permission?.smsOptOut === true || joined.messageRecord.status === 'opt_out' ||
+    event.status === 'opt_out' || STOP.test(event.body);
   for (const seen of [permission, ownership]) {
     if (seen.locationId !== event.locationId || seen.contactId !== event.contactId ||
         seen.conversationId !== event.conversationId || seen.receivingNumber !== event.to) {
       throw new Issue('Inbound permission or ownership readback is for another conversation.', 403);
     }
-    if (!Number.isSafeInteger(seen.observedAtMs) || Math.abs(nowMs - seen.observedAtMs) > FRESH_MS) {
+    if (!Number.isSafeInteger(seen.observedAtMs) || seen.observedAtMs - nowMs > FRESH_MS ||
+        (!optOut && nowMs - seen.observedAtMs > FRESH_MS)) {
       throw new Issue('Inbound permission or ownership readback is stale.', 403);
     }
     if (seen.observedAtMs < event.atMs) throw new Issue('Inbound readback predates the message.', 403);
@@ -211,8 +220,6 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
   if (typeof ownership.owner !== 'string' || !OWNERS.has(ownership.owner)) {
     throw new Issue('Inbound ownership value is unknown.', 403);
   }
-  const optOut = permission.smsOptOut || joined.messageRecord.status === 'opt_out' ||
-    event.status === 'opt_out' || STOP.test(event.body);
   const suppressed = permission.globalDnd || permission.smsDnd || permission.locationSuppressed ||
     ownership.owner === 'suppressed' || optOut;
   if (!suppressed && ownership.owner === 'none' && ownership.activeAgentId != null) {
@@ -257,7 +264,7 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
   try {
     const result = joinSignedInboundMessage({rawBody: payload.rawBody, signature: payload.signature,
       kid: payload.kid, key, nowMs, route, message: payload.message, conversation: payload.conversation,
-      delivery: payload.delivery ?? null});
+      delivery: payload.delivery ?? null, optOut: payload.permission?.smsOptOut === true});
     if (result.decision === 'ignore') return {decision: 'ignore', reason: result.reason};
     joined = result;
   } catch (e) {
@@ -271,5 +278,6 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
   const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs);
   // This fourth argument is server-derived and cannot be supplied by a legacy event body.
   const expires=Math.min(joined.event.atMs,payload.permission.observedAtMs,payload.ownership.observedAtMs)+FRESH_MS;
-  return incoming(db, p, {...joined.event, ...authority},expires) as SignedInboundOutcome;
+  const appText=payload.delivery?.kind==='inbound-app-account';
+  return incoming(db, p, {...joined.event, ...authority, ...(appText?{appText}:{})},expires) as SignedInboundOutcome;
 }

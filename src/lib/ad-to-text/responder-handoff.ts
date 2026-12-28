@@ -104,6 +104,8 @@ export function reserveHandoff(db:DB,p:Profile,r:Run,event:Data,expiresMs:number
  const now=Date.now(),claimId=uid(),expiresAtUnix=Math.floor(Math.min(now+90000,expiresMs)/1000);
  requireThat(db.inTransaction && expiresAtUnix*1000>now,denied,409);
  requireThat(!sellingStopped(db,p.locationId,String(event.contactId),r.campaign,p.pilotOnly===true),'Selling is stopped for this paid contact.',409);
+ // A hand-off tells the outside responder the receiving number was verified; a texting-app text names none.
+ requireThat(!event.appText,'A text through the texting app is not handed to an outside responder.',409);
  const data={claimId,conversationResponder:'openclaw',locationId:p.locationId,campaignId:r.campaign,
   revision:event.revision,contactId:event.contactId,conversationId:event.conversationId,messageId:event.messageId,
   receivingNumber:event.to,phone:event.from,messageBody:event.body};

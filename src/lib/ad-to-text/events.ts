@@ -1,6 +1,7 @@
 import {responderMatches,external} from './responder-binding';
 import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation,sellingStopped,withdrawPaidClaims} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
+import {STOP} from './inbound-join';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
 import { type DB, type Profile, type Run, type Campaign, campaign, digest, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
@@ -96,7 +97,8 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  // Only when a caller supplies a HighLevel subtype: accept the two reviewed SMS
  // spellings (2 standard, 20 custom-provider) and fail closed on conflict/unknown.
  if (['messageType','messageTypeId','messageTypeString'].some(k => b[k] !== undefined) && smsMessageTypeId(b) === null) return ignore;
- if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||at<now-120000||at>now+5000)))return ignore;
+ const stop=b.optOut===true||STOP.test(String(b.body));
+ if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||(!stop&&at<now-120000)||at>now+5000)))return ignore;
  if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
  const target=campaign(db,p,b.campaignId);
  const original=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(target.id,b.revision) as Run|undefined;
@@ -116,16 +118,17 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
    .run(at,location,contact,target.id,thread,at);
  }
- if(b.optOut===true||b.suppressed===true||/^\s*(stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(b.body)){
+ if(stop||b.suppressed===true){
   if(!historical){
-   // A new STOP must persist even before enrollment. A human hold survives opt-in.
-   const saved=db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)
+   // A new STOP must persist even before enrollment, and even when a later text was claimed first.
+   // A human hold survives opt-in.
+   db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)
     VALUES(?,?,?,?,'suppressed',?) ON CONFLICT(location,contact) DO UPDATE SET
     owner=CASE WHEN owner IN ('human','human-suppressed') THEN 'human-suppressed' ELSE 'suppressed' END,
     campaign=CASE WHEN owner IN ('human','human-suppressed') THEN campaign ELSE excluded.campaign END,
     thread=CASE WHEN owner IN ('human','human-suppressed') THEN thread ELSE excluded.thread END,
-    acquired=excluded.acquired WHERE ats_owner.acquired<=excluded.acquired`).run(location,contact,target.id,thread,at);
-   if(saved.changes)revokeHandoff(db,p,contact);
+    acquired=MAX(ats_owner.acquired,excluded.acquired)`).run(location,contact,target.id,thread,at);
+   revokeHandoff(db,p,contact);
   }
   return ignore;
  }

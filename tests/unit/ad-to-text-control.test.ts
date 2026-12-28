@@ -1,4 +1,5 @@
 import './_isolated-db';
+import {readFileSync} from 'node:fs';
 import {describe,it} from 'node:test';
 import assert from 'node:assert/strict';
 import {transfer} from '../../src/lib/ad-to-text/transfer';
@@ -987,4 +988,25 @@ describe('Ad to Text booking and payment outcome state',()=>{
    kind:'refunded',amount:10000,currency:'USD',relatedObjectId:'v-pay'}).accepted,true);
   assert.equal(sellingStopped(db,p.locationId,'person',c.id,false),false);
  });
+});
+
+it('points a build with no pictures of its own to the upload, unless it has a paid limit',()=>{
+ const need='under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080)';
+ for(const file of ['src/components/ad-to-text/Fields.tsx','central/src/components/ad-to-text/Fields.tsx']){
+  const screen=readFileSync(file,'utf8');
+  assert.ok(screen.includes(need)&&screen.includes('<h3>Use your own ad images</h3>'),file);
+  // The note names the paid box by its real label, so it appears in both places.
+  assert.equal(screen.split('Approve paid creative generation up to the cap below').length,3,file);
+ }
+ for(const [paidGeneration,capCents,pointsToUpload] of [[false,0,true],[true,0,true],[true,500,false]] as const){
+  const {db,c,request}=fixture();
+  try{
+   submit(db,c,p,{...request,approvals:{...request.approvals,paidGeneration},capCents});
+   const {job,fence}=lease(db,p);
+   progress(db,p,{runId:job.runId,fence,eventId:'no-pictures',stage:'creative',state:'blocked',final:'Needs attention'});
+   const issue=String((db.prepare('SELECT issue FROM ats_run WHERE id=?').get(job.runId) as {issue:string}).issue);
+   assert.equal(issue.includes(need),pointsToUpload,issue);
+   assert.equal(campaign(db,p,c.id).status,'Needs attention');
+  }finally{db.close();}
+ }
 });

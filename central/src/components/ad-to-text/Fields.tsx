@@ -323,6 +323,7 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
         <input inputMode="decimal" value={cap} onChange={e => setCap(e.target.value)} placeholder="0.00" />
       </label>}
       <small>{approval.paidGeneration ? 'The worker records provider cost and stops at your approved cap.' : 'Current approved creative spend is $0.'} You decide when to place the ads.</small>
+      {supplied.length === 0 && <p className={s.note}>Before you build: {approval.paidGeneration ? 'first untick “Approve paid creative generation up to the cap below”, then ' : ''}add four pictures of your own under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), and tick the permission box. Without them the build stops at the picture step.</p>}
     </fieldset>
     {steps.map((step, index) => {
       const issue = issueAt(index, answers, session);

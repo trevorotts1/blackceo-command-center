@@ -132,6 +132,40 @@ export function requireOwnedResources(db:DB,c:Campaign,bindings:Body){
 function view(c:Campaign){
  return {id:c.id,revision:c.revision,step:c.step,answers:JSON.parse(c.answers),status:c.status,prefix:c.prefix,runId:c.runId||undefined};
 }
+// What HighLevel may still be doing after a stop (see the pauseState report in progress()).
+const HELD:Record<string,string>={
+ not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Switch the bot off and unpublish the automation there by hand.",
+ bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand.",
+ not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now.",
+ bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand.',
+};
+// Read back by the worker as bot off and automation unpublished. Only these clear the notice.
+const CONFIRMED_OFF=['off','bot_off_unfinished'];
+function stopNote(db:DB,campaignId:string):string|undefined{
+ const row=db.prepare("SELECT e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
+  .get(campaignId) as {data:string}|undefined;
+ return row&&JSON.parse(row.data).hold;
+}
+function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
+ db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
+ if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
+}
+// Ends every reply this service sends or hands over. It never asks HighLevel.
+function stopReplies(db:DB,c:Campaign,runId:string){
+ db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(c.id);
+ db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
+ if((stopNote(db,c.id)??'not_told')==='not_told')setStopNote(db,c.id,runId,'bot_unknown');
+}
+// The same stop, also taking the current run away from any installer so it cannot open again.
+function stopRun(db:DB,c:Campaign,r:Run|undefined,issue:string){
+ stopReplies(db,c,c.live||r!.id);
+ if(r){
+  db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?").run(issue,Date.now(),r.id);
+  db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused'+adoptionSuffix(r),'{}',Date.now());
+ }
+ db.prepare("UPDATE ats_campaign SET status='Needs attention' WHERE id=?").run(c.id);
+}
+
 export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const rows=db.prepare('SELECT * FROM ats_campaign WHERE company=? AND location=? AND workspace=? ORDER BY updated DESC')
  .all(p.companyId,p.locationId,p.workspaceId) as Campaign[];
@@ -140,10 +174,12 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
  const liveJob=live&&JSON.parse(live.job);
+ const note=c.live?undefined:stopNote(db,c.id),notice=note?HELD[note]:undefined;
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&jobAuthorized(p,c,r)?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
+  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
+   :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
  requireThat(raw && typeof raw==='object' && !Array.isArray(raw) && Object.keys(raw).length<100,'Please shorten your answers.');
@@ -405,11 +441,32 @@ function preparedPause(db:DB,c:Campaign,r:Run):Run|undefined{
 }
 
 export function command(db:DB,p:Profile,b:Body){
+ if(b.command!=='pause')return act(db,p,b);
+ // One transaction: a crash leaves nothing changed, or stopped with its notice. Queuing the
+ // HighLevel pause is a savepoint inside it, so a failure there never undoes the stop.
+ return db.transaction(()=>{
+  try{return db.transaction(()=>act(db,p,b))();}
+  catch(error){
+   // SQLite ends the whole transaction on some errors; nothing can be written safely then.
+   if(!db.inTransaction||p.enabled!==true)throw error;
+   const c=campaign(db,p,String(b.campaignId)),r=c.runId?run(db,c.runId):undefined;
+   const installing=c.status==='Building'&&r&&['install','resume'].includes(JSON.parse(r.job).command);
+   // An update that ended unpublished clears live but leaves its contacts with the bot.
+   const assigned=db.prepare("SELECT 1 FROM ats_owner WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").get(c.id);
+   // Nothing serves, installs, keeps a contact or is held by an outside installer: keep the refusal.
+   if(!(c.live||installing||assigned||locked(db,c.id)))throw error;
+   stopRun(db,c,r,'HighLevel was not asked to pause.'+(error instanceof Issue?' '+error.message:''));
+   if(stopNote(db,c.id)==='bot_unknown')setStopNote(db,c.id,c.live||r!.id,'not_told');
+   return {campaignId:c.id};
+  }
+ })();
+}
+function act(db:DB,p:Profile,b:Body){
  requireThat(typeof b.command==='string','Choose an action.');
  const cmd=b.command;
  if(cmd==='new')return {campaignId:create(db,p).id};
  const c=campaign(db,p,String(b.campaignId)),r=linked(db,c,c.runId);
- requireThat(c.revision===b.revision&&!locked(db,c.id),'This campaign is busy or has changed.',409);
+ requireThat((cmd==='pause'||c.revision===b.revision)&&!locked(db,c.id),'This campaign is busy or has changed.',409);
  if(cmd==='duplicate'){
   const a=JSON.parse(c.answers);
   for(const v of variants)delete a["art"+v];
@@ -422,12 +479,7 @@ export function command(db:DB,p:Profile,b:Body){
   const serving=linked(db,c,c.live);
   // A revoked worker must not reopen intake on automatic retry. Keep the
   // old lease's timeout so no replacement can overlap an in-flight write.
-  db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(c.id);
-  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
-  db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?")
-   .run('New entries are paused. Ask your assistant to reconcile work already in progress.',Date.now(),r.id);
-  db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused'+adoptionSuffix(r),'{}',Date.now());
-  db.prepare("UPDATE ats_campaign SET status='Needs attention' WHERE id=?").run(c.id);
+  stopRun(db,c,r,'New entries are paused. Ask your assistant to reconcile work already in progress.');
   const source=serving&&serving.id!==r.id?serving:preparedPause(db,c,r);
   if(source && jobAuthorized(p,c,source)){
    // Pause the actual native service too. The location queue waits for
@@ -476,10 +528,8 @@ export function command(db:DB,p:Profile,b:Body){
    source=prepared;
   }
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
-  if(['pause','archive','restore','rollback'].includes(cmd)){
-   db.prepare("UPDATE ats_campaign SET live=NULL WHERE id=?").run(c.id);
-   db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
-  }
+  // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.
+  if(cmd==='pause'||(['archive','restore','rollback'].includes(cmd)&&c.live))stopReplies(db,c,c.live||source.id);
   return enqueue(db,{...c,revision:c.revision+1},p,b,cmd,source);
  }
  return {campaignId:c.id};
@@ -605,11 +655,19 @@ export function progress(db:DB,p:Profile,b:Body){
   requireThat(job.approvals.publish && bindings.published===true&&['workflowId','funnelId','funnelFolderId','pageId','stepId','url'].every(k=>bindings[k]),'Missing saved resources.');
   requireThat(safeHttps(bindings.url)&&bindings.url==='https://'+p.domain+job.answers.path,'Page address mismatch.');
   db.prepare('UPDATE ats_campaign SET live=? WHERE id=?').run(r.id,c.id);
+  // A new approved publish turns HighLevel on again; an earlier stop's notice no longer describes it.
+  setStopNote(db,c.id,r.id);
+ }
+ // Only a stopping run's own read-back changes the notice. A report without the code changes nothing.
+ if(b.pauseState!==undefined&&!['install','resume'].includes(job.command)){
+  const state=typeof b.pauseState==='string'?b.pauseState:'';
+  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)?state:'bot_unknown');
  }
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);
  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,eventId,serialized,now);
- const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
+ // shortcut: operator-approved pictures are invisible here, so their build gets this text too; refine if the worker ever reports a reason.
+ const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'&&b.stage==='creative'&&!job.capCents&&!job.approvals.suppliedArt?'The picture step stopped because this campaign has no pictures of your own. Press Edit campaign, add four under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish. Your saved work is safe, and you will need to approve again.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
  db.prepare('UPDATE ats_run SET status=?,stages=?,kit=?,bindings=?,issue=?,fence=?,untilMs=?,dirty=1,updated=? WHERE id=?')
   .run(status,JSON.stringify(parts),JSON.stringify(kit),JSON.stringify(bindings),issue,b.final?null:r.fence,b.final?0:now+120000,now,r.id);
  db.prepare('UPDATE ats_campaign SET status=?,updated=? WHERE id=?').run(status,now,c.id);
