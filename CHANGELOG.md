@@ -1,3 +1,7 @@
+## [v8.0.99] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.98
+
+- Merge pull request #1178 from trevorotts1/s87/last-command-center
+
 ## [v8.0.98] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.97
 
 - Merge pull request #1177 from trevorotts1/s87/finish-command-center
