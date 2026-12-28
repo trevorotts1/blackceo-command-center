@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveTenantContext, TenantAccessError } from '@/lib/auth/tenant-context';
 import { countPendingApprovals, createApprovalRequest, getApprovalRequest, listApprovalRequests } from '@/lib/approval-requests';
 import { run } from '@/lib/db';
+import { SETUP_APPROVAL_ACTION } from '@/lib/ad-to-text/service-actions';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -111,6 +112,10 @@ export async function POST(request: NextRequest) {
   }
   let body: unknown;
   try { body = await request.json(); } catch { body = null; }
+  // The store trims `action`, so compare it trimmed.
+  if (String((body as Record<string, unknown> | null)?.action ?? '').trim() === SETUP_APPROVAL_ACTION) {
+    return NextResponse.json({ error: 'signed_setup_service_required' }, { status: 403 });
+  }
   if (process.env.AD_TO_TEXT_ISOLATED_HOST === '1') {
     const {profile, boundOrigin} = await import('@/lib/ad-to-text/store');
     try {

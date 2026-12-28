@@ -1,11 +1,13 @@
-/** One owner decision per managed draft. No machine role can decide a request. */
+/** Owner decisions for managed drafts and the setup summary. No machine role can decide a request. */
 import {createApprovalRequest, getApprovalRequest} from '@/lib/approval-requests';
 import {getLaunchApproval} from '@/lib/launch-approvals';
 import {parseSavedSmsReplyTrigger} from './sms-trigger';
 import {validateClaimedBranch,validateSavedActionOutput,hasPilotContactEmailCondition,type ClaimExpectation,type Guard4PilotContext} from './workflow-runtime-output';
 import {resolveTenantContext, type TenantContext} from '@/lib/auth/tenant-context';
 import {external,requireResponder} from './responder-binding';
-import {digest, requireThat, type DB, type Profile, type Run} from './store';
+import {SETUP_APPROVAL_ACTION} from './service-actions';
+import {ownerSubjectForChatId} from '@/lib/auth/owner-login';
+import {campaign, digest, requireThat, type DB, type Profile, type Run} from './store';
 import type {Body} from './jobs';
 
 // Reviewed guard response paths (GHL webhook action 1 -> response.*). These are
@@ -204,6 +206,51 @@ export function workflowApproval(db:DB,p:Profile,r:Run,b:Body,operator:TenantCon
   return {status:'approved',approval:a};
 }
 
+
+// The owner's yes to the setup summary, bound to sha256 of the exact words shown.
+// The first call that sees a good yes spends it (revoke), so it works one time.
+// Refusals after a spend are returned, not thrown: a throw would undo the revoke.
+export function setupApproval(db:DB,p:Profile,b:Body,operator:TenantContext){
+  const summary=b.summary;
+  requireThat(typeof summary==='string' && summary.trim() && summary.length<=20000 &&
+    typeof b.campaignId==='string','Send the campaign and its setup summary.');
+  const c=campaign(db,p,b.campaignId);
+  const planSha256=digest(summary);
+  const identity={kind:'automation_write',location_id:p.locationId,action:SETUP_APPROVAL_ACTION,object_key:c.id,plan_sha256:planSha256};
+  // A "no" stays a "no" for these words. Changed words make a new request.
+  const last=db.prepare(`SELECT status,decision_note FROM approval_requests WHERE tenant_id=? AND action=? AND location_id=?
+    AND object_key=? AND plan_sha256=? ORDER BY created_at DESC,rowid DESC LIMIT 1`)
+    .get(operator.tenantId,identity.action,identity.location_id,identity.object_key,planSha256) as
+    {status:string;decision_note:string|null}|undefined;
+  if(last?.status==='changes_requested')return {status:'changes_requested',planSha256,note:last.decision_note??''};
+  const result=createApprovalRequest(operator,{
+    ...identity,title:'Check your Ad to Text setup',
+    summary:'Read the setup below. Press Approve only if all of it is right. Approving does not publish or send anything. Your yes works one time.',
+    preview:{text:summary},requested_by:'Ad to Text',expires_at:new Date(Date.now()+86400000).toISOString()
+  });
+  const request=result.payload as Record<string,any>;
+  requireThat((result.status===200||result.status===201) && request.preview?.text===summary,
+    'The setup approval could not be saved or read.',409);
+  if(request.status!=='approved')
+    return {status:request.status,planSha256,requestId:request.request_id,reviewPath:request.path,expiresAt:request.expires_at};
+  const live=getLaunchApproval(operator.tenantId,request.approval_id);
+  const a=live.payload;
+  const owners=[p.ownerSubject.toLowerCase(),ownerSubjectForChatId(p.ownerChatId)];
+  // The exact source ref proves the button was used, not a chat reply relayed by an agent.
+  const good=live.status===200 && a.active===true && a.revoked===false &&
+    a.approval_id===request.approval_id && a.request_id===request.request_id &&
+    a.tenant_id===operator.tenantId && a.client_identity_ref===request.decided_by &&
+    a.approver===request.decided_by && owners.includes(request.decided_by) &&
+    a.source_message_ref==='approval-request:'+request.request_id &&
+    a.verification_class==='authenticated_platform_record' &&
+    a.plan_hash==='sha256:'+planSha256 && Object.entries(identity).every(([k,v])=>a[k]===v);
+  db.prepare('UPDATE launch_approvals SET revoked=1 WHERE approval_id=? AND tenant_id=?')
+    .run(request.approval_id,operator.tenantId);
+  if(!good)return {status:'refused',planSha256,
+    note:'Only the signed-in business owner can approve this, with the Approve button in Command Center. Run this again to ask again.'};
+  return {status:'approved',planSha256,campaignId:c.id,locationId:p.locationId,requestId:request.request_id,
+    approvalId:a.approval_id,approvedBy:request.decided_by,approvedAt:request.decided_at,expiresAt:request.expires_at};
+}
 
 // Only a run already selected by the owner-scoped session can get this hint.
 // Never send internal approval IDs or the native graph across the portal.
