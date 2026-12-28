@@ -354,6 +354,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     {notice && <p className={s.note} role="status">{notice}</p>}
     {error && <div className={s.error} role="alert">{error}{conflict && <button type="button" disabled={busy} onClick={() => void reconcile()}>Apply my changes to the latest draft</button>}</div>}
     {draftMode && session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go HighLevel before replying.</p>}
+    {draftMode && session.run?.issue && <p className={s.error} role="alert">{session.run.issue}</p>}
     {draftMode ? <>
       <div className={s.row}>
         <p className={s.muted} aria-live="polite">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Draft saved'}</p>
@@ -387,7 +388,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         </section>
       </div>
       <TransferStatus {...{ session, busy, decide }} />
-      {session.liveRevision && <button type="button" disabled={busy || conflict} onClick={() => {
+      {(session.liveRevision || session.contactsHeld) && <button type="button" disabled={busy || conflict} onClick={() => {
         if(window.confirm('Pause the current version? New enrollments stop and active conversations go to a human. Pause separately placed ads yourself. Your draft stays saved.'))
           void manage('pause');
       }}>Pause current version</button>}
