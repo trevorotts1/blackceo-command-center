@@ -402,8 +402,16 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
       import {claimStartupLock} from ${JSON.stringify(path.resolve(__dirname,'../../src/lib/startup-lock'))};
       ${between('const hash =','function pilot(board)').replace(PILOT_PORT,`const port = '${port}';`)}
       const [dir,at]=[process.argv[2],Number(process.argv[3])];
+      process.umask(0o077); // as main() does, so the winner's new lock is private like the real one
       while(Date.now()<at){}
-      if(!noLiveHolder(path.join(dir,'mission-control.lock')))process.exit(4);
+      const lock=path.join(dir,'mission-control.lock');
+      let free=false;
+      try{free=noLiveHolder(lock);}
+      catch(error:any){
+        // The winner removed the stale lock while it was being read: a start refused by this check.
+        if(error.code!=='ENOENT'||error.path!==lock)throw error;
+      }
+      if(!free)process.exit(4);
       const server=net.createServer(socket=>socket.destroy());
       server.on('error',()=>process.exit(3));
       server.listen(Number(port),'127.0.0.1',()=>{
@@ -421,10 +429,11 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
       const children=[0,1].map(()=>spawn(process.execPath,['--import','tsx',contender,dir,at],{env}));
       try{
         // Settles when a contender has either won (and stays up) or exited.
-        const results=await Promise.all(children.map(child=>new Promise<{code:number|null;out:string}>(done=>{
-          let out='';
-          child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('WON '+child.pid))done({code:null,out});});
-          child.on('close',code=>done({code,out}));
+        const results=await Promise.all(children.map(child=>new Promise<{code:number|null;out:string;err:string}>(done=>{
+          let out='',err='';
+          child.stderr.on('data',chunk=>{err+=chunk;});
+          child.stdout.on('data',chunk=>{out+=chunk;if(out.includes('WON '+child.pid))done({code:null,out,err});});
+          child.on('close',code=>done({code,out,err}));
         })));
         const winners=results.filter(r=>r.code===null);
         assert.equal(winners.length,1,JSON.stringify(results));
