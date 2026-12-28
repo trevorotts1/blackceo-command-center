@@ -111,7 +111,7 @@ export function evaluateInbound(event = {}, campaign = {}, state = {}) {
     return result('ignore', 'untrusted-or-mismatched-route');
   }
   if (state.suppressed !== false || state.replyPermitted !== true ||
-      state.optOut !== false || heldKind(event.body, campaign.prefix) !== 'ordinary') {
+      state.optOut !== false || heldKind(event.body, campaign.prefix, campaign.answers?.draft) !== 'ordinary') {
     return result('ignore', 'suppressed-or-permission-unknown');
   }
   if (state.duplicate !== false) return result('ignore', 'duplicate-or-unknown');

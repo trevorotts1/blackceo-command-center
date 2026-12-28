@@ -384,11 +384,13 @@ const NEVER = new Set((
 ).split(' ').filter(Boolean));
 const HARMLESS = new Set(harmless.split(/\s+/).filter(word => word && !NEVER.has(word) && !word.endsWith("n't")));
 
-/** At least one word, and every one a number or a harmless word. Anything that is not punctuation counts
- * as a word, so an emoji or another alphabet is an unknown one. */
+/** Anything that is not punctuation counts as a word, so an emoji or another alphabet is one. */
+const tokens = flat => (flat.match(new RegExp(`[a-z']+|[0-9]+|(?:(?!${MARK})[^ a-z0-9'])+`, 'gu')) || [])
+  .map(word => word.replace(/^'+|'+$/g, '')).filter(Boolean);
+
+/** At least one word, and every one a number or a harmless word. */
 function known(flat) {
-  const found = (flat.match(new RegExp(`[a-z']+|[0-9]+|(?:(?!${MARK})[^ a-z0-9'])+`, 'gu')) || [])
-    .map(word => word.replace(/^'+|'+$/g, '')).filter(Boolean);
+  const found = tokens(flat);
   return found.length > 0 && found.every(word => /^[0-9]+$/.test(word) || HARMLESS.has(word));
 }
 
@@ -420,11 +422,13 @@ const MARK = String.raw`[!-/:-@\[-\x60{-~\u00a1\u00ab\u00b7\u00bb\u00bf\u2010-\u
 export const CODE_LABEL = "Here's my priority code:";
 
 /** The verdict on what the customer wrote. The ad's code is taken out, with the punctuation around it and
- * the fixed label, and the rest is judged as if neither had been there. The code excuses no stop signal;
- * it only lifts the known-word rule, so the ad's own first text is never held for an unknown word.
+ * the fixed label, and the rest is judged as if neither had been there. The code excuses nothing the customer
+ * wrote: the known-word rule is lifted only when no word is left, or when what is left is exactly the approved
+ * ad text, so the ad's own first text is never held for an unknown word.
  * @param {unknown} body @param {string} [prefix] the route's four-character code prefix, if known
+ * @param {unknown} [adText] the campaign's approved customer message
  * @returns {'stop'|'asked'|'unsure'|'ordinary'} */
-export function heldKind(body, prefix) {
+export function heldKind(body, prefix, adText) {
   if (typeof body !== 'string' || !/^[A-Z0-9]{4}$/.test(prefix || '')) return verdict(body);
   const code = `(?<![\\p{L}\\p{N}])${prefix}-[ABCDU]-[A-HJ-NP-Z2-9]{10}(?![\\p{L}\\p{N}])`;
   const [gap, edge] = ['[ \\t\\r\\n\\xa0]', '[^ \\t\\r\\n\\xa0]']; // spelled out: \s differs from Python's
@@ -432,5 +436,8 @@ export function heldKind(body, prefix) {
   const rest = body.replace(new RegExp(around, 'giu'), ' ');
   if (rest === body) return verdict(body);
   const label = CODE_LABEL.slice(0, -1).replaceAll("'", "['\u2018\u2019]?").split(' ').join(`${gap}+`); // any apostrophe or none
-  return verdict(rest.replace(new RegExp(`${label}(?:${gap}*:)?`, 'giu'), ' '), false); // colon or not
+  const own = rest.replace(new RegExp(`${label}(?:${gap}*:)?`, 'giu'), ' '); // colon or not
+  const flat = words(cleaned(own));
+  const approved = typeof adText === 'string' && words(cleaned(adText)) === flat;
+  return verdict(own, tokens(flat).length > 0 && !approved);
 }

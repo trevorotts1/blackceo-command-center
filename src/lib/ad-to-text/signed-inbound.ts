@@ -199,7 +199,7 @@ function requireBoolean(value: unknown, name: string) {
  * (base/onb/crm/inbound.py:232-248) without reading any provider setting here.
  */
 export function mergeInboundAuthority(joined: JoinedInbound, permission: InboundPermissionRead,
-                                      ownership: InboundOwnershipRead, nowMs = Date.now(), prefix = '') {
+                                      ownership: InboundOwnershipRead, nowMs = Date.now(), prefix = '', adText?: string) {
   const event = joined.event;
   if (!permission || !ownership) throw new Issue('Inbound permission or ownership readback is missing.', 403);
   const optOut = permission?.smsOptOut === true || joined.messageRecord.status === 'opt_out' ||
@@ -224,7 +224,7 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
   const suppressed = permission.globalDnd || permission.smsDnd || permission.locationSuppressed ||
     ownership.owner === 'suppressed' || optOut;
   // "asked" and "unsure" stop the reply without recording an opt-out: the private receiver holds them.
-  const held = heldKind(event.body, prefix) !== 'ordinary';
+  const held = heldKind(event.body, prefix, adText) !== 'ordinary';
   if (!suppressed && !held && ownership.owner === 'none' && ownership.activeAgentId != null) {
     throw new Issue('Inbound conversation ownership conflicts with an active agent.', 403);
   }
@@ -280,7 +280,11 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
   if (smsKind !== 2 && smsKind !== 20) throw new Issue('Signed inbound SMS subtype is unsupported.', 403);
   const prefix = (db.prepare('SELECT prefix FROM ats_campaign WHERE id=?').get(route.campaignId) as
     {prefix: string} | undefined)?.prefix;
-  const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs, prefix);
+  // The approved customer message is the one frozen in this revision's job, not the owner's later draft.
+  const run = db.prepare('SELECT job FROM ats_run WHERE campaign=? AND revision=?').get(route.campaignId, route.revision) as
+    {job: string} | undefined;
+  const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs, prefix,
+    run && JSON.parse(run.job).answers?.draft);
   // This fourth argument is server-derived and cannot be supplied by a legacy event body.
   const expires=Math.min(joined.event.atMs,payload.permission.observedAtMs,payload.ownership.observedAtMs)+FRESH_MS;
   const appText=payload.delivery?.kind==='inbound-app-account';

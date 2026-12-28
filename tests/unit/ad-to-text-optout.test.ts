@@ -137,5 +137,32 @@ test('a word off the harmless list is never answered',async()=>{
  for(const body of ['zzqx','how much is it zzqx','how much is it not','\u{1f44d}',''])assert.equal(verdict(body),'unsure',body);
  assert.equal(verdict('how much is it?'),'ordinary');
  assert.equal(heldKind('zzqx','BR7K'),'unsure');
- assert.equal(heldKind('zzqx BR7K-A-TEST234567','BR7K'),'ordinary');
+});
+
+// Stops the screen alone misses; only the word rule holds them.
+const WORD_RULE_STOPS=['buzz somebody else','go bug somebody else','yall need to chill','my inbox is closed to you'];
+const adLine="Here's my priority code: BR7K-A-TEST234567";
+
+test("the code does not lift the word rule from the customer's words",()=>{
+ for(const body of WORD_RULE_STOPS){
+  assert.equal(verdict(body,false),'ordinary',body);
+  assert.equal(heldKind(`${body}\n${adLine}`,'BR7K'),'unsure',body);
+ }
+});
+
+test('a made-up code lifts nothing from an unknown word',()=>{
+ for(const suffix of ['ZZZZZZZZZZ','2222222222'])assert.equal(heldKind(`zzqx BR7K-B-${suffix}`,'BR7K'),'unsure');
+});
+
+test('only the exact approved ad text is answered with an unknown word',()=>{
+ const ad='Hi! I saw your ad about zzqx roofing. How can I find out if I qualify?';
+ assert.equal(heldKind(`${ad}\n${adLine}`,'BR7K',ad),'ordinary');
+ assert.equal(heldKind(`  ${ad.toUpperCase()} \n\n${adLine}`,'BR7K',ad),'ordinary');
+ for(const body of [ad,`${ad} zzqx\n${adLine}`,`${ad}\nbuzz somebody else\n${adLine}`,`${ad.replace('zzqx','zzqy')}\n${adLine}`])
+  assert.equal(heldKind(body,'BR7K',ad),'unsure',body);
+ assert.equal(heldKind(`stop texting me\n${adLine}`,'BR7K','stop texting me'),'stop');
+ const campaign={companyId:'c',locationId:'l',campaignId:'k',revision:1,prefix:'BR7K',number:'+12025550123',answers:{draft:ad}};
+ const state={authenticated:true,suppressed:false,replyPermitted:true,optOut:false,duplicate:false,campaignActive:true};
+ assert.notEqual(evaluateInbound({companyId:'c',locationId:'l',to:campaign.number,channel:'SMS',direction:'inbound',
+  messageId:'m',contactId:'p',conversationId:'t',body:`${ad}\n${adLine}`},campaign,state).reason,'suppressed-or-permission-unknown');
 });

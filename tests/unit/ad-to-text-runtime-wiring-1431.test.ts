@@ -29,11 +29,11 @@ const p: Profile = {conversationResponder:'native_ghl',enabled:true, permissionR
   publicBase:'https://visits.example/api/ad-to-text'};
 const approvals = {plan:true, nativeTranslation:true, crmWrites:true, publish:true, paidGeneration:false};
 
-function fixture(qualify=false) {
+function fixture(qualify=false, draft='Can I learn more?') {
   const db = setup(new Database(':memory:'));
   const c = create(db, p, {offer:'Consultation', audience:'Local owners', goal:'guide', price:'100',
     facts:'One session', nextStep:'Read the details', destination:'https://offer.example/', owner:'Sales',
-    backupOwner:'Support', draft:'Can I learn more?', voice:'Warm', reply:'How can I help?',
+    backupOwner:'Support', draft, voice:'Warm', reply:'How can I help?',
     objection:'Listen', style:'2', founder:'Sample', timeZone:'UTC',
     ...(qualify?{goal:'qualify',question:'Your goal?',qualifyingAnswer:'Ready',
       crmField:'fit',qualifyPositiveValues:'Ready',stage:'Qualified'}:{})});
@@ -148,6 +148,19 @@ test('signed inbound runtime entry: exact signed custom-SMS join reaches events.
     assert.equal(outcome.decision, 'claimed');
     assert.equal(outcome.campaignId, c.id);
   });
+});
+
+test('signed inbound claims the approved ad text with an unknown word and holds a stop beside the code', () => {
+  const ad = 'Hi! I saw your ad about zzqx roofing.';
+  for (const [words, decision] of [[ad, 'claimed'], ['buzz somebody else', 'ignore']]) {
+    const {db, c, request} = fixture(false, ad);
+    submit(db, c, p, request);
+    const job = publish(db);
+    const code = c.prefix + '-A-6QX9T4K2MP';
+    register(db, p, {visitScope:job.visitScope, origin:'https://page.example', code});
+    const f = signedInboundFixture({code, event:{body:words + "\nHere's my priority code: " + code}});
+    withKeyring(f.keyring, () => assert.equal(acceptSignedInbound(db, p, f.payload as never).decision, decision, words));
+  }
 });
 
 test('signed inbound runtime entry fails closed for conflicting custom-SMS subtype', () => {
