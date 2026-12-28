@@ -41,17 +41,10 @@ const any = (...patterns) => `\\b(?:${patterns.join('|')})(?!\\w)`;
 
 const ANYWHERE = new RegExp(any(
   `${QUIT} ${VERB} ${ME}`,
-  `${QUIT} sending (?:me|us)${SOME}(?: (?:${MSGS}|stuff|things))?`,
-  `${QUIT} (?:sending )?(?:these|your) (?:${MSGS}|stuff)`,
-  `(?:you|u|just) ${QUIT} (?:texting|textin|txting|messaging|contacting)(?=$)`,
+  `${QUIT} sending (?:me|us)${SOME}(?: (?:${MSGS}|stuff|things)|(?=$| please| pls))`,
   `(?:please|pls|plz) ${STOP}(?=$)`,
-  'i (?:already )?(?:said|told (?:you|u)(?: to)?) stop',
+  `i (?:already )?(?:said|told (?:you|u)(?: to)?) stop(?=$| ${VERB})`,
   'leave me alone',
-  '(?:lose|delete|forget) my number',
-  '(?:take|remove) (?:me|my number) (?:off|from) (?:of )?(?:your|the|this|these) (?:\\w+ )?(?:list|texts|messages)',
-  '(?:remove me|take me off)(?=$| please$| pls$)',
-  'opt me out',
-  `(?:do not|don'?t|never) ${VERB} ${ME} (?:ever )?(?:again|anymore|any more)`,
 ), 'g');
 const SPANISH = new RegExp(any(
   'no me (?:escribas?|escriban|mandes?|manden|envies?|envien|contactes?|contacten|molestes?|molesten|textees?|texteen)'
@@ -67,6 +60,11 @@ const SPANISH = new RegExp(any(
 ), 'g');
 const DONE = '(?=$| please| pls| now| again| anymore| to | from | about )';
 const OPENING = new RegExp('^' + any(
+  `(?:(?:you|u) )?(?:just )?${QUIT} (?:texting|textin|txting|messaging|contacting)(?=$)`,
+  '(?:you can )?(?:lose|delete|forget) my number',
+  '(?:take|remove) (?:me|my number) (?:off|from) (?:of )?(?:your|the|this|these) (?:\\w+ )?(?:list|texts|messages)',
+  'opt me out',
+  `(?:do not|don'?t|never)(?: ever)? ${VERB} ${ME} (?:ever )?(?:again|anymore|any more)`,
   `(?:${QUIT}|cancel|end)${SOME} ${MSGS}${DONE}`,
   `(?:${QUIT}|cancel|end) (?:texting|textin|txting|messaging|contacting)(?: ${ME})?${DONE}`,
   `${QUIT} sending (?:(?:me|us)${SOME} )?(?:${MSGS}|stuff|these)${DONE}`,
@@ -93,73 +91,115 @@ const OPENING = new RegExp('^' + any(
 // A negation just in front cancels a request. "why don't you stop" loses its "why don't you" to LEAD first.
 const NEGATED = new RegExp("\\b(?:(?:don'?t|do not|never|not|no need to|won'?t|can'?t|cannot|didn'?t|doesn'?t)"
   + '(?: (?:ever|you|u|please|pls|just|want to|want you to|want u to))*'
-  + '|(?:they|he|she|customers|clients|leads|someone|somebody)(?: (?:say|says|said|reply|replies))+) $');
+  + '|(?:they|he|she|customers|clients|leads|people|prospects|everyone|someone|somebody)'
+  + '(?: (?:just|always|often|usually|sometimes|then|all|say|says|said|reply|replies))*) $');
 const NEGADO = /\b(?:no|nunca)(?: quiero que)? $/;
 
 // Rule 4. Spelling and filler are removed first, then nothing may be left over.
-const SPELLING = [
+const wordPatterns = pairs => pairs.map(([pattern, word]) =>
+  [new RegExp(`(?<![a-z0-9'])(?:${pattern})(?![a-z0-9'])`, 'g'), word]);
+const SPELLING = wordPatterns([
   ['st+o+p+|stp+|sotp|stahp|stawp|stpo', 'stop'],
   ['(?:un sub|uns(?:ub|us))(?:s?c|c|s)?r?i?b?e?d?', 'unsubscribe'],
   ['txt', 'text'], ['txts', 'texts'], ['txting|textin|txtin|texing|texin', 'texting'], ['msg|mssg', 'message'],
   ['msgs|mssgs|mesages|messeges', 'messages'], ['msging|messagin|messging|mesaging', 'messaging'],
   ['u', 'you'], ['ur', 'your'], ['remov', 'remove'], ['delet', 'delete'], ['numbr|num', 'number'],
-  ["dont|do not|can you not", "don't"], ['wanna', 'want to'],
-].map(([pattern, word]) => [new RegExp(`(?<![a-z0-9'])(?:${pattern})(?![a-z0-9'])`, 'g'), word]);
+  ["dont|do not", "don't"], ['wanna', 'want to'],
+]);
 const NOISE = new RegExp("(?<![a-z0-9'])(?:thank you|por favor|porfavor|porfa|gracias|right now|right away|from now on|for good|at all"
+  + '|from this point(?: on| forward)?|going forward|moving forward|in the future|effective immediately'
   + '|any ?more|the (?:hell|heck)|please|pls|plz|plez|kindly|thanks|thx|ty|ok|okay|k|hey|hi|hello|yes|yeah|just|now'
   + '|immediately|asap|already|forever|ever|again|seriously|honestly|actually|really|totally|completely|permanently'
-  + '|fucking|freaking|frickin|effing|damn|dang|darn|bloody|omg|omfg|wtf|smh|ugh|dude|man|bro|sir|ma\'am|maam|guys'
-  + "|idiot|jerk|asshole|loser|ya)(?![a-z0-9'])", 'g');
-const V = '(?:stop|quit|cease and desist|cease|desist|discontinue|halt|end|cancel|knock off|cut out)';
-const ING = '(?:texting|messaging|contacting|bothering|spamming|bugging|harassing)';
-const DW = '(?:me|us|my|the|these|this|those|your|any|all|more|further|of|automated|marketing)';
+  + '|respectfully|formally|hereby|possibly|fucking|freaking|frickin|effing|damn|dang|darn|bloody|omg|omfg|wtf|smh'
+  + "|ugh|dude|man|bro|sir|ma'am|maam|guys|idiot|jerk|asshole|loser|ya|hola|senor|senora|disculpe)(?![a-z0-9'])", 'g');
+// Polite wrappers, rewritten after the filler is gone.
+const PHRASES = wordPatterns([
+  ['(?:would|do) you mind not', "don't"], ['(?:would|do) you mind', 'can you'],
+  ['(?:can|could|will|would) you not', "don't"],
+]);
+const V = '(?:stop|stopping|stopped|quit|quitting|cease and desist|cease|ceasing|desist|discontinue|discontinuing|halt|end'
+  + '|ending|cancel|cancell?ing|terminate|suspend|knock off|cut out|(?:refrain|desist|cease) from)';
+const ING = '(?:texting|messaging|contacting|bothering|spamming|bugging|harassing|reaching out(?: to)?|writing(?: to)?'
+  + '|hitting up|communicating(?: with)?|receiving|getting)';
+const DO = '(?:text|message|contact|sms|disturb|reach out(?: to)?|write(?: to)?|hit up|hit (?:me|us) up|communicate with)';
+const DW = '(?:me|us|my|the|these|this|those|your|any|all|more|further|future|of|other|automated|marketing|promotional'
+  + '|sales|unwanted)';
 const DET = `(?:${DW} )`;
-const THINGS = '(?:text messages?|texts?|messages?|sms|notifications|alerts|updates|reminders|promos|promotions|ads|spam'
-  + '|stuff|things|crap|junk)';
+const THINGS = '(?:text messages?|texts?|messages?|sms|communications?|correspondence|contact|outreach|solicitations?'
+  + '|notifications|alerts|updates|reminders|promos|promotions|ads|spam|stuff|things|crap|junk)';
 const WHO = '(?:me|us|this number|this phone|my number|my phone|my cell)';
-const LIST = '(?:(?:your|the|this|these|that|our|any|all) )?(?:(?:contact|text|texting|sms|message|messaging|mailing'
-  + '|marketing|phone) )?(?:list|database|contacts|system|texts|messages|thread|campaign)';
-const ES_WRITE = '(?:escribas?|escriban|mandes?|manden|envies?|envien|contactes?|contacten|molestes?|molesten|textees?'
-  + '|texteen)';
+const TO = `(?: (?:to|on|at|with) ${WHO}| from (?:you|your (?:company|business)))`;
+const LIST = '(?:(?:your|the|this|these|that|our|my|any|all) )?'
+  + '(?:(?:contact|text|texting|sms|message|messaging|mailing|marketing|phone|subscriber|distribution|calling'
+  + '|customer) )?(?:lists?|database|contacts|system|texts|messages|thread|campaign|records?|files?|crm)';
+const MINE = '(?:me|this number|this phone|(?:all )?my (?:(?:personal|phone|cell|mobile|contact) )*'
+  + '(?:number|details|information|info|data|name|contacts?|cell|mobile|phone))';
+const OUT = `(?: (?:from|off|out of)(?: of)? ${LIST}| off| this)?`;
+const ES_STOP = '(?:deja|deje|dejen|dejes|dejar|para|pare|paren|pares|basta|cese|cesen|detenga|detengan)';
+const ES_INF = '(?:escribir|mandar|enviar|contactar|molestar|textear)(?:me|nos)?';
+const ES_DO = '(?:escriba|escribas|escriban|mande|mandes|manden|envie|envies|envien|contacte|contactes|contacten'
+  + '|moleste|molestes|molesten|textee|textees|texteen)(?:me|nos)?';
+const ES_THINGS = '(?: (?:mas|sus|estos|tus|los|de|mensajes|textos|sms|cosas|publicidad|nada))*';
+const ES_FROM = '(?: de (?:(?:la|su|tu|esta|sus) )?(?:lista|base de datos|contactos|mensajes|sistema))?';
 const PLAIN = new RegExp(
   "^(?:(?:no|nope|nah) (?=stop|quit|don't|leave|remove|take|unsubscribe))?"
   + "(?:(?:wrong number|not interested|i'?m not interested|i am not interested|nope|nah) )?"
-  + "(?:(?:can|could|will|would) you |why (?:don't|can't|won't) you |you (?:need|have|got) to "
+  + "(?:(?:can|could|will|would) you |why (?:don't|can't|won't) you |you (?:people )?(?:(?:need|have|got) to )?"
   + "|i (?:want|need|would like|wish) (?:you )?(?:to )?|i'd like (?:you )?(?:to )?|i'?m asking (?:you )?to "
   + '|i (?:said|told you(?: to)?|asked (?:you )?to|am asking you to) '
-  + '|how many times (?:do i have to|do i need to|must i) (?:say|tell you(?: to)?|ask you(?: to)?) )*'
+  + '|i (?:ask|request|am requesting|must ask) (?:that )?(?:you )?(?:to )?'
+  + '|this is (?:a |my )?(?:formal )?(?:request|notice) to '
+  + '|how many times (?:do i have to|do i need to|must i) (?:say|tell you(?: to)?|ask you(?: to)?) '
+  + '|(?:would it be|is it) possible (?:for you )?to |is there (?:any|a) way (?:for you to |you can |to )'
+  + '|any chance (?:you )?(?:can|could) '
+  + "|i(?:'d| would) (?:appreciate it|be grateful|prefer) if you (?:could |would )?)*"
   + '(?:' + [
-    `${V}(?: (?:it|this|that|sending(?: ${DW})*(?: ${THINGS})?|${ING}(?: ${WHO})?`
-      + `|${DET}*(?:${THINGS}|subscription|service)))?(?: (?:to|on|at) ${WHO})?`,
-    `(?:don't|never) (?:(?:text|message|contact|sms|disturb)(?: ${WHO})?|(?:bother|spam|bug|harass) ${WHO})`
-      + '(?: no more)?',
-    `(?:don't|never) send (?:(?:me|us)(?: ${DET}*(?:${THINGS}|anything))?|${DET}*(?:${THINGS}|anything))`,
-    `no (?:(?:more|further) )?(?:text messages?|texts?|messages?|sms|contact|texting|messaging|spam)`
-      + `(?: (?:to|on) ${WHO})?`,
-    `(?:remove|delete|erase|forget|lose) (?:me|my (?:phone )?number|this number)(?: from ${LIST})?`,
+    `${V}(?: (?:it|this|that|sending(?: ${DW})*(?: ${THINGS})?|${ING}(?: ${WHO})?(?: ${DET}*${THINGS})?`
+      + `|${DET}*(?:${THINGS}|subscription|service)))?${TO}?`,
+    '(?:can you )?make (?:it|this|these|them|the (?:texts|messages)) stop',
+    `(?:don't|never|not|no need to) (?:bother )?(?!receiving|getting)(?:${DO}(?: ${WHO})?|${ING}(?: ${WHO})?`
+      + `|(?:bother|spam|bug|harass) ${WHO})${TO}?(?: no more)?`,
+    `(?:don't|never|not) (?:send|sending)(?: (?:me|us))?(?: ${DET}*(?:${THINGS}|anything(?: else)?)`
+      + `| (?:of )?(?:these|those|this|that|them))?${TO}?`,
+    `no (?:(?:more|further) )?(?:text messages?|texts?|messages?|sms|contact|texting|messaging|spam)${TO}?`,
+    `(?:remove|removed|removing|delete|deleting|erase|forget|lose|scrub|purge|wipe|unlist|exclude) ${MINE}${OUT}`,
+    `(?:take|taking) ${MINE} (?:off|out of|of|from)(?: (?:(?:of )?${LIST}|this))?`,
     `(?:remove|delete|take) (?:from|off|of) ${LIST}`,
-    '(?:take (?:me|my number|this number) (?:off|out of|of|from)|get me off|i want (?:off|out of))'
-      + `(?: (?:(?:of )?${LIST}|this))?`,
-    `(?:i )?(?:want to |would like to |wish to )?be (?:removed|unsubscribed)(?: from ${LIST})?`,
-    `unsubscribe(?: me)?(?: from ${LIST})?`,
-    `(?:i |i'?m )?opt(?:ing)? (?:me )?out(?: of ${LIST})?`,
+    `(?:get me off|i want (?:off|out of))(?: (?:(?:of )?${LIST}|this))?`,
+    '(?:(?:can|could|may) i )?(?:i )?(?:want to |would like to |wish to )?(?:be|get) '
+      + `(?:removed|unsubscribed|taken(?= off))${OUT}`,
+    `(?:i )?(?:request|want) removal${OUT}`,
+    `(?:(?:can|could|may) i )?unsubscribe(?: me)?(?: from (?:${LIST}|${DET}*${THINGS}))?`,
+    `(?:(?:can|could|may) i |i |i'?m )?opt(?:ing)? (?:me )?out(?: (?:of|from) (?:${LIST}|${DET}*${THINGS}))?`,
     "(?:i )?(?:don't|no longer) (?:want|wish) (?:to (?:(?:receive|get) "
-      + `${DET}*${THINGS}|hear from you|be (?:contacted|texted|messaged))`
-      + `|${DET}*(?:texts?|messages?)|you to (?:text|message|contact) me)`,
+      + `${DET}*${THINGS}|hear from (?:you|this)|be (?:contacted|texted|messaged))`
+      + `|${DET}*(?:texts?|messages?|sms|promotions|communications?)`
+      + `|you (?:to )?(?:${DO}|${ING}|send|sending)(?: ${WHO})?(?: ${DET}*${THINGS})?)`,
+    `(?:i'?m |i am )?(?:no longer|not) interested in (?:(?:receiving|getting) )?${DET}*(?:texts|messages)`,
     'leave (?:me|us) (?:alone|be)|go away|get lost|(?:fuck|piss|buzz|screw) off|knock it off|cut it out'
       + '|lay off(?: me)?|stfu',
     `enough (?:with ${DET}*)?(?:texts|messages|texting|messaging)`,
-    // Spanish
-    'basta|alto|para|detente',
-    `(?:no me (?:llames|llamen) ni |(?:no|nunca) )(?:me )?${ES_WRITE}(?: (?:mas|mensajes|textos|nada))*`,
-    '(?:deja|deje|dejen|para|pare|paren|basta) de (?:escribir|mandar|enviar|textear|contactar|molestar)'
-      + '(?:me|nos)?(?: (?:mas )?(?:mensajes|textos))?',
-    '(?:deten|detengan|para|pare|paren|cancela|cancelen) (?:(?:los|las|mis|estos|sus) )?(?:mensajes|textos)',
-    'no quiero (?:recibir )?(?:(?:mas|sus|estos|tus|los) )*(?:mensajes|textos)',
-    '(?:quitame|quitenme|sacame|saquenme|borrame|borrenme|eliminame|eliminenme)'
-      + '(?: de (?:(?:la|su|tu|esta|sus) )?(?:lista|contactos|mensajes))?',
-    '(?:borra|borre|borren|quita|quite|quiten|elimina|eliminen) mi numero',
-    '(?:quiero )?(?:cancelar (?:la |mi )?suscripcion|dar(?:me)? de baja)|dame de baja|(?:dejame|dejenme) en paz',
+    // Spanish: an optional polite opening, then the request.
+    '(?:(?:me )?(?:puede|puedes|pueden|podria|podrias|podrian) |(?:quiero|necesito|deseo|quisiera) (?:que )?'
+      + '|(?:les|le) pido (?:que )?|favor de |me quiero )?(?:' + [
+      'basta|alto|para|detente',
+      `(?:no me (?:llames|llamen) ni |(?:no|nunca) )(?:me |nos )?${ES_DO}${ES_THINGS}`,
+      'no (?:me )?(?:vuelva|vuelvas|vuelvan) a ' + ES_INF + ES_THINGS,
+      'no me (?:sigas|siga|sigan) (?:escribiendo|mandando|enviando|contactando|molestando)' + ES_THINGS,
+      `no (?:escribirme|mandarme|enviarme|contactarme)${ES_THINGS}`,
+      `${ES_STOP} de (?:${ES_INF}|recibir)${ES_THINGS}`,
+      '(?:deten|detenga|detengan|para|pare|paren|cancela|cancele|cancelen|cancelar|anula|anule|anulen|anular)'
+        + ' (?:(?:los|las|mis|estos|sus|la|mi) )?(?:mensajes|textos|envios|suscripcion)',
+      'no (?:quiero|deseo) (?:recibir )?(?:(?:mas|sus|estos|tus|los) )*(?:mensajes|textos|publicidad)',
+      '(?:recibir )?(?:(?:mas|sus|estos|tus|los) )*(?:mensajes|textos|publicidad) no',
+      `(?:quita|quite|quiten|saca|saque|saquen|borra|borre|borren|elimina|elimine|eliminen)(?:me|nos)${ES_FROM}`,
+      `(?:quitar|sacar|borrar|eliminar)me${ES_FROM}`,
+      '(?:borra|borre|borren|borrar|quita|quite|quiten|quitar|elimina|elimine|eliminen|eliminar) '
+        + `(?:mi (?:numero|telefono|informacion|contacto)|mis datos)${ES_FROM}`,
+      '(?:dame|deme|denme|darme|dar) de baja|(?:solicito|pido|quiero) (?:la |mi )?baja|(?:la |mi )?baja',
+      '(?:dejame|dejeme|dejenme) en paz',
+      'no me (?:envien|envie|manden|mande) (?:mas )?publicidad',
+    ].join('|') + ')',
   ].join('|') + ')'
   + "(?: (?:wrong number|not interested|i'?m not interested|i am not interested|this is spam|this is annoying|you))?$");
 
@@ -168,7 +208,9 @@ function plainWords(flat) {
   if (found.length > 2 && found.every(word => word.length === 1)) found = [found.join('')]; // "s t o p"
   let text = found.join(' ');
   for (const [pattern, word] of SPELLING) text = text.replace(pattern, word);
-  const kept = text.replace(NOISE, ' ').split(' ').filter(Boolean);
+  text = text.replace(NOISE, ' ').split(' ').filter(Boolean).join(' ');
+  for (const [pattern, word] of PHRASES) text = text.replace(pattern, word);
+  const kept = text.split(' ').filter(Boolean);
   return kept.filter((word, i) => !i || word !== kept[i - 1]).join(' '); // "stop stop stop"
 }
 

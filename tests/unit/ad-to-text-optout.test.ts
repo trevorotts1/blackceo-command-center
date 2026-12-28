@@ -9,7 +9,7 @@ import {evaluateInbound} from '../../src/lib/ad-to-text/sms.mjs';
 
 // The same bytes and pin live in trevorotts1/openclaw-onboarding
 // (87-ad-to-text-system/crm/tests/optout-examples.json). Change both repos together.
-const PIN='c2e78dc87d897b71beeebc038dd7770d345d9bce9f7dae09461dc7a58c938b32';
+const PIN='c1164e05d0c2bb71226ff2a426a28a492b1e185e50af7fa1362e4971a1a297d4';
 const raw=readFileSync(join(__dirname,'../fixtures/ad-to-text-optout-examples.json'));
 const rows:{optOut:string[];notOptOut:string[]}=JSON.parse(raw.toString());
 
