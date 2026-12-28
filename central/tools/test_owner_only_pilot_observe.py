@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -123,6 +125,39 @@ class ObserveTest(unittest.TestCase):
             self.assertEqual(result, code, out.getvalue())
             self.assertIn(expected, out.getvalue())
             self.assertNotIn('PRIVATE', out.getvalue())
+
+    def cli(self, url, args, target='host.invalid:5432/db'):
+        env = dict(os.environ, **{sop.ENV_ENABLE: '1', sop.ENV_DB: url, sop.ENV_EXPECTED_TARGET: target,
+                                  sop.ENV_ALLOW_LOCAL_INSECURE: '1'})
+        tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'owner_only_pilot_observe.py')
+        done = subprocess.run([sys.executable, '-B', tool, *args], env=env, capture_output=True, text=True)
+        shown = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 2, shown)
+        self.assertNotIn('CANARY', shown, url)
+        self.assertNotIn('PASSWORD', shown, url)
+        return shown
+
+    def test_a_database_address_that_fails_never_shows_its_password(self):
+        public = os.path.join(os.path.dirname(self.key), 'operator.pub')
+        with open(public, 'w', encoding='ascii') as handle:
+            handle.write(base.OP_PUB)
+        args = ['--installation-id', base.INST, '--release-digest', base.REL, '--operator-public-key']
+        tls = '?sslmode=verify-full&sslrootcert=' + public
+        for url, target in (
+                ('"postgres://nobody:CANARYPASSWORD@host.invalid/db"', 'host.invalid:5432/db'),
+                ('postgres://nobody:CANARY#PASSWORD@host.invalid/db', 'host.invalid:5432/db'),
+                ('postgres://nobody:CANARYPASSWORD@[host.invalid/db', 'host.invalid:5432/db'),
+                ('postgres://nobody:CANARYPASSWORD@host.invalid/db' + tls, 'host.invalid:5432/db'),
+                ('postgres://nobody:CANARYPASSWORD@127.0.0.1:1/db', '127.0.0.1:1/db')):
+            # An early refusal, then a run that reaches the database call.
+            self.cli(url, args + ['/absent'], target)
+            self.cli(url, args + [public], target)
+
+    def test_a_key_or_address_typed_in_the_wrong_place_is_not_echoed(self):
+        url = 'postgres://nobody:CANARYPASSWORD@host.invalid/db'
+        args = ['--installation-id', base.INST, '--release-digest', base.REL, '--operator-public-key']
+        self.assertIn('--operator-public-key', self.cli(url, args + ['CANARY PRIVATE KEY']))
+        self.assertIn('bad command line', self.cli(url, args + ['/absent', url]))
 
 
 if __name__ == '__main__':

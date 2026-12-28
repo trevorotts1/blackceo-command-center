@@ -87,6 +87,8 @@ def main(argv=None, conn=None):
     ap.add_argument('--authority-public-key')
     ap.add_argument('--authority-private-key')
     ap.add_argument('--apply', action='store_true')
+    # argparse would quote a mistyped value, which may be an address or a key.
+    ap.error = lambda message: ap.exit(2, 'Refused: bad command line, see --help\n')
     a = ap.parse_args(argv)
     try:
         def text(path):
@@ -98,8 +100,14 @@ def main(argv=None, conn=None):
                                  text(a.authority_public_key), a.authority_private_key, a.apply, conn),
                          sort_keys=True))
         return 0
-    except (operator.OperatorError, od.DecisionError, issuer.IssueError, OSError) as exc:
+    except (operator.OperatorError, od.DecisionError, issuer.IssueError) as exc:
         print(json.dumps({'ok': False, 'error': str(exc)}, sort_keys=True))
+        return 2
+    except OSError as exc:
+        # str(exc) quotes the path typed, which may be a key pasted in the wrong place: name the flag.
+        flag = next((k for k, v in vars(a).items() if v and v == exc.filename), None)
+        error = type(exc).__name__ + (': cannot read --' + flag.replace('_', '-') if flag else '')
+        print(json.dumps({'ok': False, 'error': error}, sort_keys=True))
         return 2
     except Exception as exc:
         print(json.dumps({'ok': False, 'error': type(exc).__name__}, sort_keys=True))

@@ -37,7 +37,7 @@ const r = f.row
 await lite.query('INSERT INTO installations (id,scope,business,owner_hash,release_hash,media_hash,key_box,key_hash,epoch,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
   [r.id, r.scope, 'Synthetic', r.owner_hash, r.release_hash, '', 'box', 'k', r.epoch, r.active])
 // PGlite shares this process clock, so a disagreeing database clock is set on the answer.
-pg.Pool.prototype.query = async function (text, params) {
+if (!f.realDatabase) pg.Pool.prototype.query = async function (text, params) {
   const out = await lite.query(text, params)
   for (const row of out.rows) if ('db_now' in row) row.db_now = Number(row.db_now) + (f.databaseClockOffset ?? 0)
   return out
@@ -51,6 +51,7 @@ type Change = {
   fixture?: Record<string, unknown>
   args?: Record<string, string | null>
   dryRun?: boolean
+  env?: Record<string, string>
 };
 
 function world() {
@@ -123,7 +124,7 @@ function world() {
     try {
       return spawnSync(process.execPath, ['--import', 'tsx', '--import', pathToFileURL(preload).href,
         'tools/owner-only-guide-state.ts', ...argv, ...(change.dryRun ? ['--dry-run'] : [])],
-        {cwd: central, encoding: 'utf8', env: {PATH: process.env.PATH, ...env, GS1_FIXTURE: path('fixture.json')}});
+        {cwd: central, encoding: 'utf8', env: {PATH: process.env.PATH, ...env, ...change.env, GS1_FIXTURE: path('fixture.json')}});
     } finally { rmSync(preload, {force: true}); }
   }
   return {dir, path, args, run, done: () => rmSync(dir, {recursive: true, force: true})};
@@ -203,4 +204,34 @@ test('killed before the final rename: no state file, and the next run succeeds',
     const result = w.run();
     assert.equal(result.status, 0, result.stderr);
   } finally { w.done(); }
+});
+
+test('a database address that fails never shows its password', () => {
+  const addresses = [
+    '"postgres://nobody:CANARYPASSWORD@host.invalid/db"', // still in quotes
+    'postgres://nobody:CANARY#PASSWORD@host.invalid/db', // unencoded #
+    'postgres://nobody:CANARYPASSWORD@[host.invalid/db', // bad host
+    'postgres://nobody:CANARY%zzPASSWORD@host.invalid/db', // parses, then the driver rejects it
+    'postgres://nobody:CANARYPASSWORD@host.invalid/db', // parses, host does not resolve
+  ];
+  for (const DATABASE_URL of addresses) {
+    const w = world();
+    try {
+      // An early refusal that never needed the database, then a run that reaches the database call.
+      for (const [change, why] of [[{args: {packet: null}}, /--packet is required/], [{}, /^Refused: /m]] as const) {
+        const result = w.run({...change, env: {DATABASE_URL}, fixture: {realDatabase: true}});
+        const shown = result.stdout + result.stderr;
+        assert.equal(result.status, 1, shown);
+        assert.match(result.stderr, why);
+        assert.doesNotMatch(shown, /CANARY|PASSWORD/, DATABASE_URL);
+      }
+    } finally { w.done(); }
+  }
+});
+
+test('a key or address typed where a path goes is not echoed', () => {
+  refused({args: {'media-key-file': 'e'.repeat(64)}}, /cannot read --media-key-file/);
+  refused({args: {'operator-private-key': 'CANARY PRIVATE KEY'}}, /cannot read --operator-private-key/);
+  refused({args: {packet: 'postgres://nobody:CANARYPASSWORD@host.invalid/db'}}, /cannot read --packet/);
+  refused({args: {library: 'CANARY'}}, /cannot use manifest\.json/);
 });

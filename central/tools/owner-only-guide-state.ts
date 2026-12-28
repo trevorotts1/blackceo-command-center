@@ -9,6 +9,7 @@
 // It writes a file only; publishing it is owner_only_pilot_store_operator.py rotate|recover.
 import {createPrivateKey,createPublicKey,sign,verify} from 'node:crypto'
 import {existsSync,lstatSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
+import {basename} from 'node:path'
 import {isDeepStrictEqual,parseArgs} from 'node:util'
 import {db} from '../src/lib/core'
 import {releasePin,verifyIndex} from '../src/lib/media'
@@ -44,12 +45,15 @@ function ownerOnlyFile(path: string, label: string) {
   return readFileSync(path, 'utf8')
 }
 
+let given: Record<string, unknown> = {}
+
 async function run() {
   const names = ['packet', 'release-public-key', 'library', 'protected-receipt', 'signing-receipt',
     'media-public-key', 'owner-approval', 'media-key-file', 'operator-public-key', 'operator-private-key',
     'out', 'ttl-seconds']
   const {values} = parseArgs({options: {'dry-run': {type: 'boolean'},
     ...Object.fromEntries(names.map(n => [n, {type: 'string' as const}]))}})
+  given = values
   const arg = (name: string) => {
     const value = (values as Record<string, unknown>)[name]
     need(typeof value === 'string' && value, '--' + name + ' is required')
@@ -164,9 +168,19 @@ async function run() {
   console.log(JSON.stringify({ok: true, ...summary, out, stateSha256: ownerOnlyStoreStateSha256(state)}))
 }
 
+// An unhandled error object can carry the database address, password included: never let Node print one.
+process.on('uncaughtException', () => { console.error('Refused: unexpected error'); process.exit(1) })
+
 run().catch(e => {
-  // Only our own, the product readers' and file-system messages (which name a path) reach the terminal.
-  const known = e instanceof Refusal || typeof e?.path === 'string' || /^(actual-shape reader|owner-only|Guide library)/.test(e?.message)
-  console.error('Refused: ' + (known ? e.message : String(e?.code ?? e?.name ?? 'error')))
+  // Only our own and the product readers' messages reach the terminal. A file error quotes the path typed,
+  // which may be an address or a key pasted in the wrong place: name the flag (or our own file name) instead.
+  const flag = Object.keys(given).find(name => given[name] === e?.path)
+  const known = e instanceof Refusal || /^(actual-shape reader|owner-only|Guide library)/.test(e?.message)
+  console.error('Refused: ' + (typeof e?.path === 'string'
+    ? e.code + (flag ? ': cannot read --' + flag : ': cannot use ' + basename(e.path))
+    : known ? e.message : String(e?.code ?? e?.name ?? 'error')))
   process.exitCode = 1
-}).finally(async () => { if (process.env.DATABASE_URL) await db().end().catch(() => {}) })
+}).finally(async () => {
+  // db() itself throws on an address it cannot parse, so it sits inside the try.
+  try { if (process.env.DATABASE_URL) await db().end() } catch { /* nothing to say */ }
+})
