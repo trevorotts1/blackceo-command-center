@@ -263,9 +263,9 @@ const APP_LINE: string = APP.routeNumber
 
 type AppChange = {event?: object; record?: object; delivery?: object; route?: object}
 
-function appInput(change: AppChange = {}) {
+function appInput(change: AppChange = {}, copy: object = APP.signed) {
   const {key, privateKey} = keys()
-  const raw = Buffer.from(JSON.stringify({...APP.signed, ...change.event}))
+  const raw = Buffer.from(JSON.stringify({...copy, ...change.event}))
   return {
     rawBody: raw, signature: cryptoSign(null, raw, privateKey).toString('base64'), kid: key.kid, key,
     nowMs: APP.nowMs,
@@ -346,4 +346,42 @@ test('the old inbound-sms-destination kind still demands the number', () => {
   for (const delivery of [old, {...old, to: '+12025550133'}, {...old, to: APP_NAME}]) {
     assert.throws(() => joinSignedInboundMessage(appInput({delivery})), (e: unknown) => e instanceof InboundJoinBlocked)
   }
+})
+
+// ---- the signed copy as measured: "Custom", no `to`, no `from` ----
+
+test('the measured app copy joins, resolves to the route number and takes its sender from the record', () => {
+  assert.equal('to' in APP.signedAsMeasured || 'from' in APP.signedAsMeasured, false)
+  for (const event of [{}, {to: null, from: null}, {to: '', from: ''}]) {
+    const out = joinSignedInboundMessage(appInput({event}, APP.signedAsMeasured))
+    assert.equal(out.decision, 'joined')
+    if (out.decision !== 'joined') return
+    assert.equal(out.event.to, APP_LINE)
+    assert.equal(out.event.from, APP.crmRecordAsPosted.from)
+  }
+})
+
+test('the measured app copy is refused by name for each fault', () => {
+  const phoneLike = 'Store 2025550100'
+  const faults: [string, AppChange, string][] = [
+    ['SMS without from', {event: {messageType: 'SMS', to: APP_NAME}}, 'invalid-sender'],
+    ['SMS without to', {event: {messageType: 'SMS', from: APP.crmRecordAsRead.from}}, 'invalid-recipient'],
+    ['no provider id', {event: {conversationProviderId: ''}, record: {conversationProviderId: ''}, delivery: {conversationProviderId: ''}}, 'custom-sms-provider-missing'],
+    ['old kind, no signed to', {delivery: {kind: 'inbound-sms-destination', to: APP_LINE}}, 'app-copy-needs-app-account-receipt'],
+    ['record not kind 20', {record: {messageType: 'TYPE_SMS', type: 2}}, 'message-subtype-mismatch'],
+    ['phone-like name', {delivery: {recipientLabel: phoneLike}}, 'opaque-recipient-label-mismatch'],
+    ['receipt sender differs', {delivery: {from: '+12025550133'}}, 'delivery-identity-mismatch'],
+    ['record sender missing', {record: {from: ''}}, 'invalid-sender'],
+    ['signed sender differs', {event: {from: '+12025550133'}}, 'message-content-mismatch'],
+    ['signed name differs', {event: {to: 'Other Store'}}, 'inbound-label-line-receipt-mismatch'],
+  ]
+  assert.equal(joinSignedInboundMessage(appInput({}, APP.signedAsMeasured)).decision, 'joined') // control
+  for (const [label, change, reason] of faults) {
+    assert.throws(() => joinSignedInboundMessage(appInput(change, APP.signedAsMeasured)),
+      (e: unknown) => e instanceof InboundJoinBlocked && e.reason === reason, label)
+  }
+  const none = appInput({}, APP.signedAsMeasured)
+  delete none.delivery
+  assert.throws(() => joinSignedInboundMessage(none),
+    (e: unknown) => e instanceof InboundJoinBlocked && e.reason === 'app-copy-needs-app-account-receipt')
 })

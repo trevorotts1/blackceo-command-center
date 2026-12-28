@@ -97,7 +97,10 @@ function signedInboundFixture(over: Record<string, any> = {}) {
     messageType:'TYPE_CUSTOM_SMS', messageTypeId:20, messageTypeString:'TYPE_CUSTOM_SMS',
     conversationProviderId:'provider-1', status:'delivered', ...over.event,
   };
-  const raw = Buffer.from(JSON.stringify(event));
+  // The signed copy as HighLevel really sends an app text; the records below are unchanged by it.
+  const signedCopy = over.measured ? {...event, messageType:'Custom', messageTypeId:undefined,
+    messageTypeString:undefined, status:undefined, to:undefined, from:undefined} : event;
+  const raw = Buffer.from(JSON.stringify(signedCopy));
   const {privateKey, publicKey} = generateKeyPairSync('ed25519');
   const kid = 'fixture-kid-1';
   const keyRecord = {kid, algorithm:'Ed25519',
@@ -619,13 +622,13 @@ function appDelivery(dateAdded: string, observedAtMs: number) {
 }
 
 // One fresh campaign, one app text: the signed copy names the account, the posted record the route number.
-function appText(body?: (code: string) => string) {
+function appText(body?: (code: string) => string, measured = false) {
   const {db, c, request} = fixture();
   submit(db, c, p, request);
   const job = publish(db);
   const code = c.prefix + '-A-6QX9T4K2MP';
   register(db, p, {visitScope:job.visitScope, origin:'https://page.example', code});
-  const f = signedInboundFixture({code, event:{to:APP_NAME, ...(body ? {body:body(code)} : {})}});
+  const f = signedInboundFixture({code, measured, event:{to:APP_NAME, ...(body ? {body:body(code)} : {})}});
   f.payload.message.record.to = p.lines[0];
   const delivery = appDelivery(new Date(f.nowMs).toISOString(), f.nowMs);
   return {db, c, run:() => withKeyring(f.keyring, () => acceptSignedInbound(db, p, {...f.payload, delivery} as never))};
@@ -738,10 +741,10 @@ test('a STOP under the account name still suppresses with an outside responder e
 
 test('a late stop on an app line is recorded; a late question there is still refused', () => {
   for (const age of LATE) {
-    for (const stop of [true, false]) {
+    for (const [stop, measured] of [[true, false], [false, false], [true, true], [false, true]]) {
       const {db, code, owners} = live();
       const at = Date.now() - age, sent = new Date(at).toISOString();
-      const f = signedInboundFixture({event:{to:APP_NAME, body:stop ? 'STOP' : 'question ' + code, dateAdded:sent},
+      const f = signedInboundFixture({measured, event:{to:APP_NAME, body:stop ? 'STOP' : 'question ' + code, dateAdded:sent},
         permission:{observedAtMs:at}, ownership:{observedAtMs:at}});
       f.payload.message.record.to = p.lines[0];
       f.payload.message.observedAtMs = f.payload.conversation.observedAtMs = at;
@@ -753,4 +756,44 @@ test('a late stop on an app line is recorded; a late question there is still ref
       db.close();
     }
   }
+});
+
+test('the measured app copy (Custom, no to, no from) is claimed, and its STOP suppresses', () => {
+  const {c, run} = appText(undefined, true);
+  const claimed = run();
+  assert.equal(claimed.decision, 'claimed');
+  assert.equal(claimed.campaignId, c.id);
+  const stop = appText(() => 'STOP', true);
+  assert.notEqual(stop.run().decision, 'claimed');
+  assert.deepEqual(stop.db.prepare('SELECT owner FROM ats_owner WHERE location=? AND contact=?').all(p.locationId, 'person'),
+    [{owner:'suppressed'}]);
+});
+
+test('the measured app copy finds no line when the location has two route numbers', () => {
+  const two: Profile = {...p, lines:['+12025550123', '+12025550199']};
+  const db = setup(new Database(':memory:'));
+  let observed = Date.now();
+  const resolve = (recordTo: string, ...routes: [string, string, string][]) => {
+    reportRoutes(db, two, {pilot:two.pilotOnly, contactDigest:digest(JSON.stringify([])), observed:observed++,
+      routes:routes.map(([campaignId, prefix, number]) => ({campaignId, prefix, number, revision:1, expires:Date.now() + 90000}))});
+    return resolveSignedInboundRoute(db, two, {to:'', locationId:two.locationId, body:'hello WXYZ-A-6QX9T4K2MP'},
+      appDelivery(new Date().toISOString(), Date.now()) as never, Date.now(), recordTo);
+  };
+  assert.equal(resolve(two.lines[0], ['one', 'WXYZ', two.lines[0]])?.number, two.lines[0]); // control
+  assert.equal(resolve(two.lines[1], ['one', 'WXYZ', two.lines[0]]), null); // posted `to` is not the route number
+  assert.equal(resolve(two.lines[0], ['one', 'WXYZ', two.lines[0]], ['two', 'QRST', two.lines[1]]), null);
+});
+
+test('a STOP in the measured app copy makes no outside hand-off', () => {
+  withOutsideResponder((db, current) => {
+    const f = signedInboundFixture({measured:true, event:{to:APP_NAME, body:'STOP'}});
+    f.payload.message.record.to = p.lines[0];
+    const delivery = appDelivery(new Date(f.nowMs).toISOString(), f.nowMs);
+    const out = withKeyring(f.keyring, () => db.transaction(() => acceptSignedInbound(db, current, {...f.payload, delivery} as never)).immediate());
+    assert.notEqual(out.decision, 'handoff');
+    assert.notEqual(out.decision, 'claimed');
+    assert.equal(db.prepare('SELECT 1 FROM ats_responder_claim').get(), undefined);
+    assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE location=? AND contact=?').all(p.locationId, 'person'),
+      [{owner:'suppressed'}]);
+  });
 });

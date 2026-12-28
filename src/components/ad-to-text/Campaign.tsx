@@ -240,7 +240,7 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
   const active = ['building', 'testing'].includes(normalized);
   const commands: Command[] = normalized === 'archived' ? ['restore', 'duplicate']
     : normalized === 'paused' ? ['resume', 'archive', 'edit', 'duplicate', 'rollback']
-    : normalized === 'built' ? ['retry','edit','duplicate']
+    : normalized === 'built' ? ['retry','edit','duplicate', ...(session.contactsHeld ? ['pause' as const] : [])]
     : active ? ['pause', 'duplicate']
     : normalized === 'needs attention' ? ['retry', 'pause', 'edit', 'duplicate', 'archive']
     : ['edit', 'duplicate', 'pause', 'archive'];

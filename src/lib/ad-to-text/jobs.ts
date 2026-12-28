@@ -150,15 +150,23 @@ function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
  db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
  if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
 }
+// Contacts the assistant still answers. An update that ended unpublished clears live but keeps them.
+function contactsHeld(db:DB,campaignId:string){
+ return !!db.prepare("SELECT 1 FROM ats_owner WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").get(campaignId);
+}
 // Ends every reply this service sends or hands over. It never asks HighLevel.
 function stopReplies(db:DB,c:Campaign,runId:string){
  db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(c.id);
  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
  if((stopNote(db,c.id)??'not_told')==='not_told')setStopNote(db,c.id,runId,'bot_unknown');
 }
+// A Draft made by Edit serves and links no run; its notice hangs on the campaign's newest one.
+function noteRun(db:DB,c:Campaign,r:Run|undefined){
+ return c.live||r?.id||(db.prepare('SELECT id FROM ats_run WHERE campaign=? ORDER BY revision DESC LIMIT 1').get(c.id) as {id:string}).id;
+}
 // The same stop, also taking the current run away from any installer so it cannot open again.
 function stopRun(db:DB,c:Campaign,r:Run|undefined,issue:string){
- stopReplies(db,c,c.live||r!.id);
+ stopReplies(db,c,noteRun(db,c,r));
  if(r){
   db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?").run(issue,Date.now(),r.id);
   db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused'+adoptionSuffix(r),'{}',Date.now());
@@ -178,7 +186,7 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
+  liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
    :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
@@ -451,12 +459,10 @@ export function command(db:DB,p:Profile,b:Body){
    if(!db.inTransaction||p.enabled!==true)throw error;
    const c=campaign(db,p,String(b.campaignId)),r=c.runId?run(db,c.runId):undefined;
    const installing=c.status==='Building'&&r&&['install','resume'].includes(JSON.parse(r.job).command);
-   // An update that ended unpublished clears live but leaves its contacts with the bot.
-   const assigned=db.prepare("SELECT 1 FROM ats_owner WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").get(c.id);
    // Nothing serves, installs, keeps a contact or is held by an outside installer: keep the refusal.
-   if(!(c.live||installing||assigned||locked(db,c.id)))throw error;
+   if(!(c.live||installing||contactsHeld(db,c.id)||locked(db,c.id)))throw error;
    stopRun(db,c,r,'HighLevel was not asked to pause.'+(error instanceof Issue?' '+error.message:''));
-   if(stopNote(db,c.id)==='bot_unknown')setStopNote(db,c.id,c.live||r!.id,'not_told');
+   if(stopNote(db,c.id)==='bot_unknown')setStopNote(db,c.id,noteRun(db,c,r),'not_told');
    return {campaignId:c.id};
   }
  })();

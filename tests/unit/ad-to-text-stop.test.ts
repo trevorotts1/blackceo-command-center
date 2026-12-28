@@ -1,6 +1,7 @@
 import './_isolated-db';
 import {describe,it} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import Database from 'better-sqlite3';
 import {reportRoutes} from '../../src/lib/ad-to-text/receiver';
 import {campaign,create,setup,digest,type Profile} from '../../src/lib/ad-to-text/store';
@@ -162,6 +163,47 @@ describe('Ad to Text owner stop',()=>{
    }finally{x.db.close();}
   });
  }
+ for(const final of ['Needs attention','Built']){
+  for(const [grant,change] of Object.entries({same:{},changed:{permissionRevision:'second'}})){
+   it('pauses after an update ended '+final+' and then Edit, on the '+grant+' grant',()=>{
+    const x=published(),by={...p,...change};
+    try{
+     x.act('edit');
+     submit(x.db,x.now(),p,{revision:x.now().revision,capCents:0,
+      approvals:{plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false}});
+     const leased=lease(x.db,p,writer),refs={runId:leased.job.runId,fence:leased.fence};
+     reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+      {campaignId:x.c.id,prefix:leased.job.prefix,number:leased.job.number,revision:leased.job.revision,expires:Date.now()+90000}]});
+     deployment(x.db,p,{...refs,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',bindings:x.bindings});
+     progress(x.db,p,{...refs,eventId:'ended',final});
+     assert.equal(x.now().live,null);
+     // The update's card still has a contact on the bot, so it must offer Pause.
+     assert.equal(x.card(by).contactsHeld,true);
+     x.act('edit');
+     assert.equal(x.card(by).contactsHeld,true);
+     const runs=()=>x.db.prepare('SELECT * FROM ats_run ORDER BY revision').all(),before=runs();
+     x.pause(by);
+     x.stopped();
+     assert.deepEqual(runs(),before);
+     assert.equal(x.card(by).contactsHeld,false);
+     assert.equal(x.card(by).draft.status,'Needs attention');
+     assert.match(x.card(by).run?.issue||'',NOT_TOLD);
+     assert.match(x.card(by).run?.issue||'',MAY);
+     x.act('edit');
+     assert.equal(x.card(by).draft.status,'Draft');
+     assert.match(x.card(by).run?.issue||'',NOT_TOLD);
+    }finally{x.db.close();}
+   });
+  }
+ }
+ it('offers Pause and shows the stop notice on both screens',()=>{
+  for(const dir of ['src','central/src']){
+   const screen=(name:string)=>readFileSync(dir+'/components/ad-to-text/'+name+'.tsx','utf8');
+   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld) && <button'),dir);
+   assert.ok(screen('Workspace').includes('{draftMode && session.run?.issue && <p'),dir);
+   assert.ok(screen('Campaign').includes("session.contactsHeld ? ['pause' as const] : []"),dir);
+  }
+ });
  it('stops an edited draft that is still serving when the account needs review',()=>{
   const x=published(),changed={...p,permissionRevision:'second'};
   try{
