@@ -3,7 +3,7 @@ import {describe,it} from 'node:test';
 import assert from 'node:assert/strict';
 import {transfer} from '../../src/lib/ad-to-text/transfer';
 import Database from 'better-sqlite3';
-import {reportRoutes,requireRoute} from '../../src/lib/ad-to-text/receiver';
+import {inboundIssue,reportRoutes,requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {campaign,create,setup,digest,validCalendars,validPlan,type Profile} from '../../src/lib/ad-to-text/store';
 import {bindingDigest,certify,command,draft,lease as claim,list,progress,submit,requireOwnedResources} from '../../src/lib/ad-to-text/jobs';
 import {incoming,register,results,outcome,readOutcomeMapping,stopSource} from '../../src/lib/ad-to-text/events';
@@ -662,6 +662,32 @@ describe('Ad to Text control plane',()=>{
   assert.throws(()=>report(['stop-unclear','stop-unclear']));
   assert.throws(()=>report(['something-else']));
  });
+ const receiverReport=(db:ReturnType<typeof setup>,observed:number,inboundIssues?:object[])=>reportRoutes(db,p,{pilot:p.pilotOnly,
+  contactDigest:digest(JSON.stringify([])),observed,routes:[{campaignId:'sample',prefix:'ABCD',number:p.lines[0],revision:1,expires:Date.now()+90000}],
+  ...(inboundIssues&&{inboundIssues})});
+ const issue=(reason:string,observed:number)=>({campaignId:'sample',revision:1,reason,observed});
+ it('still takes route reports from a receiver that knows nothing about stops',()=>{
+  const db=setup(new Database(':memory:'));
+  try{
+   const now=Date.now();
+   assert.deepEqual(receiverReport(db,now-2),{acknowledged:true});
+   receiverReport(db,now-1,[issue('delivery_readback_missing',now-1)]);
+   assert.deepEqual(inboundIssue(db,p,'sample',1),{reason:'delivery_readback_missing',observed:now-1});
+   receiverReport(db,now,[]);
+   assert.equal(inboundIssue(db,p,'sample',1),undefined);
+  }finally{db.close();}
+ });
+ it('takes both issues for one campaign, shows the stop first and says there is another',()=>{
+  const db=setup(new Database(':memory:'));
+  try{
+   const now=Date.now();
+   const both=[issue('delivery_readback_missing',now),issue('stop-not-enforced',now)];
+   assert.deepEqual(receiverReport(db,now,both),{acknowledged:true});
+   assert.deepEqual(inboundIssue(db,p,'sample',1),{reason:'stop-not-enforced',observed:now,more:true});
+   assert.throws(()=>receiverReport(db,now+1,[...both,both[1]]));
+   assert.throws(()=>receiverReport(db,now+2,[issue('anything-else',now)]));
+  }finally{db.close();}
+ });
  it('rejects certified ad kits with malformed, blank or non-string copy',()=>{
   const evidence={folder:'f',page:'p',workflow:'w',nativeTranslation:'n',firstTurn:'1',secondTurn:'2',device:'d',goal:'g',isolation:'i',recovery:'r',reviewer:'v'};
   const build=(changes?:(item:Record<string,unknown>)=>void)=>{
@@ -928,6 +954,44 @@ describe('signed conversation responder is independent of SMS transport',()=>{
 });
 
 describe('human ownership and handoff closure',()=>{
+ it('lifts a permanent opt-out only when the receiver reports the customer opted back in',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db);
+  const code=c.prefix+'-A-6QX9T4K2MP';
+  register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+  const at=Date.now();
+  const event={atMs:at,campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',conversationId:'thread',channel:'SMS',body:code,direction:'inbound',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:false,provider:'ghl'};
+  assert.equal(incoming(db,p,{...event,messageId:'first'}).decision,'claimed');
+  incoming(db,p,{...event,body:'STOP',messageId:'stop',optOut:true});
+  const owner=()=>(db.prepare('SELECT owner FROM ats_owner').get() as {owner:string}|undefined)?.owner;
+  assert.equal(owner(),'suppressed');
+  assert.deepEqual(outcome(db,p,{campaignId:c.id,locationId:p.locationId,pilot:false,provider:'ghl',kind:'opted-in',confirmed:true,
+   eventId:'opted-in:'+c.id+':start',objectId:'person',contactId:'person',conversationId:'thread',atMs:at+1}),{accepted:true});
+  assert.notEqual(owner(),'suppressed');
+  db.close();
+ });
+ for(const [who,forget] of [['a person',false],['nobody known',true]] as const)
+ it('never lets opted-in lift a stop made by '+who,()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db), code=c.prefix+'-A-6QX9T4K2MP';
+  register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+  const at=Date.now();
+  const event={atMs:at,campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',conversationId:'thread',channel:'SMS',direction:'inbound',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:false,provider:'ghl'};
+  assert.equal(incoming(db,p,{...event,messageId:'first',body:code}).decision,'claimed');
+  incoming(db,p,{...event,messageId:'stop',body:forget?'STOP':'hello',replyPermitted:false,suppressed:true,optOut:true});
+  if(forget)db.prepare('DELETE FROM ats_stop_source').run(); // a database from before sources
+  const owner=()=>(db.prepare('SELECT owner FROM ats_owner').get() as {owner:string}|undefined)?.owner;
+  const start=(n:number)=>assert.deepEqual(outcome(db,p,{campaignId:c.id,locationId:p.locationId,pilot:false,provider:'ghl',kind:'opted-in',
+   confirmed:true,eventId:'opted-in:'+c.id+':'+n,objectId:'person',contactId:'person',conversationId:'thread',atMs:at+n}),{accepted:true});
+  start(1);
+  assert.equal(owner(),'suppressed');
+  db.prepare("UPDATE ats_owner SET owner='human-suppressed'").run();
+  start(2);
+  assert.equal(owner(),'human-suppressed');
+  db.close();
+ });
  it('persists observed human takeover across campaigns until a separate release, scoped to the contact',()=>{
   const {db,c,request}=fixture();
   submit(db,c,p,request);

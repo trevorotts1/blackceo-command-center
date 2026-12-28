@@ -4,7 +4,8 @@ import {scope} from './service-auth';
 const ttl=90000;
 const subject=(p:Profile)=>digest(JSON.stringify([scope(p),p.pilotOnly,[...(p.pilotContactIds||[])].sort()]));
 
-const inboundReasons=['stop-not-enforced','start-not-released','delivery_readback_missing','stop-unclear'];  // most urgent first
+// Most urgent first. A campaign may report one issue per reason.
+const inboundReasons=['stop-not-enforced','start-not-released','delivery_readback_missing','stop-unclear'];
 
 export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
  const now=Date.now(),key=subject(p);

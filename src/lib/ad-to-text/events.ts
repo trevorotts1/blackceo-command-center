@@ -580,12 +580,14 @@ export function outcome(db:DB,p:Profile,b:Input){
     .get(c.id,contact,thread,object,at);
   if(kind==='closed'&&!unresolved && db.prepare("DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='openclaw_inbound'").run(...args).changes)
    revokeHandoff(db,p,contact);
+  // START lifts only a stop the contact texted. A person's stop, or one with no source, stays.
+  const liftable=kind!=='opted-in'||stopSource(db,location,contact)==='customer';
   // The two independent holds may be cleared in either order, never by one event.
-  if(kind==='opted-in'||(kind==='released'&&!unresolved)){
+  if(liftable&&(kind==='opted-in'||(kind==='released'&&!unresolved))){
    db.prepare("UPDATE ats_owner SET owner=?,acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='human-suppressed'")
     .run(kind==='opted-in'?'human':'suppressed',at,...args);
   }
-  if(Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
+  if(liftable&&Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
  }
  return {accepted:!!inserted};
 }
