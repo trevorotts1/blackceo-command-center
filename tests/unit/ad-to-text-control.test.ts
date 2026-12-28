@@ -175,7 +175,7 @@ describe('Ad to Text control plane',()=>{
    stop('switched','hello',true);
    stop('both','hello',true); stop('both','STOP');
    stop('later','STOP'); stop('later','hello',true);
-   assert.deepEqual(['texted','switched','both','later','nobody'].map(by),['customer','person','person','person',undefined]);
+   assert.deepEqual(['texted','switched','both','later','nobody'].map(by),['customer','person','person','customer',undefined]);
    // A database from before sources: the stop rows survive and count as a person's.
    db.exec('DROP TABLE ats_stop_source');
    db.close();
@@ -969,6 +969,25 @@ describe('human ownership and handoff closure',()=>{
   assert.deepEqual(outcome(db,p,{campaignId:c.id,locationId:p.locationId,pilot:false,provider:'ghl',kind:'opted-in',confirmed:true,
    eventId:'opted-in:'+c.id+':start',objectId:'person',contactId:'person',conversationId:'thread',atMs:at+1}),{accepted:true});
   assert.notEqual(owner(),'suppressed');
+  db.close();
+ });
+ // The receiver's block turns Do Not Disturb on, so the customer's next text always arrives with the flag.
+ for(const [first,lifted] of [['a customer STOP',true],['a stop by a person',false],['a flag with nothing stored',false]] as const)
+ it('after '+first+' and a flagged ordinary text, opted-in '+(lifted?'lifts':'keeps')+' the stop',()=>{
+  const {db,c,request}=fixture();
+  submit(db,c,p,request);
+  const job=publish(db), code=c.prefix+'-A-6QX9T4K2MP';
+  register(db,p,{visitScope:job.visitScope,origin:'https://page.example',code});
+  const at=Date.now();
+  const event={atMs:at,campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',conversationId:'thread',channel:'SMS',direction:'inbound',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none',pilot:false,provider:'ghl'};
+  assert.equal(incoming(db,p,{...event,messageId:'first',body:code}).decision,'claimed');
+  const flagged={...event,replyPermitted:false,suppressed:true,optOut:true};
+  if(first!=='a flag with nothing stored')incoming(db,p,{...flagged,messageId:'stop',body:'STOP'});
+  if(first==='a stop by a person')db.prepare("UPDATE ats_stop_source SET source='person'").run();
+  incoming(db,p,{...flagged,atMs:at+1,messageId:'later',body:'what time?'});
+  assert.deepEqual(outcome(db,p,{campaignId:c.id,locationId:p.locationId,pilot:false,provider:'ghl',kind:'opted-in',confirmed:true,
+   eventId:'opted-in:'+c.id,objectId:'person',contactId:'person',conversationId:'thread',atMs:at+2}),{accepted:true});
+  assert.equal(db.prepare("SELECT count(*) FROM ats_owner WHERE owner='suppressed'").pluck().get(),lifted?0:1);
   db.close();
  });
  for(const [who,forget] of [['a person',false],['nobody known',true]] as const)

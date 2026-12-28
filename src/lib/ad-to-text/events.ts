@@ -128,7 +128,9 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  const stopText=heldKind(b.body,plan.prefix)==='stop';
  if(b.optOut===true||b.suppressed===true||stopText){
   if(!historical){
-   const source=stopSource(db,location,contact)==='person'||!stopText?'person':'customer';
+   // A standing stop keeps its source: the Do Not Disturb flag our own block sets arrives on the
+   // customer's next text. With nothing stored, a record made only from a flag is a person's.
+   const source=stopSource(db,location,contact)??(stopText?'customer':'person');
    // A new STOP must persist even before enrollment. A human hold survives opt-in.
    const saved=db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)
     VALUES(?,?,?,?,'suppressed',?) ON CONFLICT(location,contact) DO UPDATE SET
@@ -136,9 +138,10 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
     campaign=CASE WHEN owner IN ('human','human-suppressed') THEN campaign ELSE excluded.campaign END,
     thread=CASE WHEN owner IN ('human','human-suppressed') THEN thread ELSE excluded.thread END,
     acquired=excluded.acquired WHERE ats_owner.acquired<=excluded.acquired`).run(location,contact,target.id,thread,at);
-   if(saved.changes||source==='person')
+   if(saved.changes){
     db.prepare('INSERT OR REPLACE INTO ats_stop_source VALUES(?,?,?)').run(location,contact,source);
-   if(saved.changes)revokeHandoff(db,p,contact);
+    revokeHandoff(db,p,contact);
+   }
   }
   return ignore;
  }
