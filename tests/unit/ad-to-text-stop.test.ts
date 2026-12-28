@@ -5,92 +5,299 @@ import Database from 'better-sqlite3';
 import {reportRoutes} from '../../src/lib/ad-to-text/receiver';
 import {campaign,create,setup,digest,type Profile} from '../../src/lib/ad-to-text/store';
 import {command,lease,list,progress,submit} from '../../src/lib/ad-to-text/jobs';
+import {transfer} from '../../src/lib/ad-to-text/transfer';
 import {incoming,register} from '../../src/lib/ad-to-text/events';
 import {deployment} from '../../src/lib/ad-to-text/deployment';
+import {HANDOFF_REQUEST,consumeHandoff} from '../../src/lib/ad-to-text/responder-handoff';
+import {migrations} from '../../src/lib/db/migrations';
 
 const p:Profile={conversationResponder:'native_ghl',enabled:true,permissionRevision:'first',pilotOnly:false,tenantId:'sample-tenant',
- commandOrigin:'https://private.example',companyId:'example',ownerSubject:'owner',ownerContact:'owner',workspaceId:'default',
+ commandOrigin:'https://private.example',companyId:'example',ownerSubject:'owner',ownerChatId:'private',workspaceId:'sales',
  locationId:'demo',installationId:'local',domain:'page.example',lines:['+12025550123'],calendars:[],
- companyName:'Example',locationName:'Demo',guideBase:'',publicBase:'https://visits.example/api/ad-to-text'} as Profile;
-const approvals={plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false};
-const STOPPED=/Replies from Ad to Text are stopped\. In HighLevel the automation and the conversation bot may still be on/;
+ companyName:'Example',locationName:'Demo',guideBase:'',publicBase:'https://visits.example/api/ad-to-text'};
+const MAY=/may still be on[\s\S]*may still get replies/,NOT_TOLD=/HighLevel has not been told yet/;
+const writer={namePolicyVersion:'2'};
 
-function published(){
- const db=setup(new Database(':memory:'));
- const c=create(db,p,{offer:'Consultation',audience:'Local owners',goal:'guide',price:'100',facts:'One session',
+// A leased install that has opened enrollment at the provider but not reported Published yet.
+function installing(profile:Profile=p,prepared=true){
+ const db=setup(new Database(':memory:')),external=profile.conversationResponder==='openclaw';
+ const c=create(db,profile,{offer:'Consultation',audience:'Local owners',goal:'guide',price:'100',facts:'One session',
   nextStep:'Read the details',destination:'https://offer.example/',owner:'Sales',backupOwner:'Support',
   draft:'Can I learn more?',voice:'Warm',reply:'How can I help?',objection:'Listen',style:'2',founder:'Sample',timeZone:'UTC'});
- submit(db,c,p,{revision:c.revision,approvals,capCents:0});
- const {job,fence}=lease(db,p,{namePolicyVersion:'2'});
- reportRoutes(db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+ submit(db,c,profile,{revision:c.revision,capCents:0,
+  approvals:{plan:true,nativeTranslation:!external,crmWrites:true,publish:true,paidGeneration:false}});
+ const {job,fence}=lease(db,profile,writer);
+ reportRoutes(db,profile,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
   {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
- const bindings={funnelId:'funnel',funnelFolderId:'folder',stepId:'step',pageId:'page',workflowId:'workflow',agentId:'agent',
-  workflowDigest:'workflow-digest',pageContentDigest:'page-digest',skill44Receipt:'receipt',url:'https://'+p.domain+job.answers.path};
- for(const operation of ['deployment-prepare','deployment-open'])
-  deployment(db,p,{runId:job.runId,fence,operation,mode:'mutate',key:operation,bindings});
- progress(db,p,{runId:job.runId,fence,eventId:'publish',bindings:{...bindings,published:true},final:'Published'});
- // A contact the campaign has already assigned to the bot.
- let messages=0;
- const code=job.prefix+'-A-6QX9T4K2MP';
- register(db,p,{visitScope:job.visitScope,origin:'https://'+p.domain,code});
- const text=(at=Date.now())=>{
-  return incoming(db,p,{campaignId:c.id,revision:job.revision,locationId:p.locationId,contactId:'person',conversationId:'thread',
-   provider:'ghl',pilot:false,atMs:at,messageId:'message-'+(++messages),channel:'SMS',direction:'inbound',body:code,
-   to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none'}).decision;
- };
+ const bindings={funnelId:'funnel',funnelFolderId:'folder',stepId:'step',pageId:'page',workflowId:'workflow',
+  workflowDigest:'workflow-digest',pageContentDigest:'page-digest',skill44Receipt:'receipt',fragment:'<section></section>',url:'https://'+profile.domain+job.answers.path,
+  ...(external?{conversationResponder:'openclaw',responderDigest:job.responderDigest,workflowApi:'managed',workflowDriver:'skill44-draft'}
+   :{agentId:'agent'})};
+ if(external){
+  // The already-approved operator record a managed workflow needs.
+  migrations.find(m=>m.id==='177')!.up(db);
+  const hash=digest('intent'),event=db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)');
+  event.run(job.runId,'workflow-request',JSON.stringify({id:'request',hash}),Date.now());
+  db.prepare(`INSERT INTO launch_approvals(approval_id,tenant_id,client_identity_ref,kind,plan_hash,scope,expires_at,source_message_ref,created_at)
+   VALUES('fixture',?,?,'automation_write',?,'{}',?,'approval-request:request',?)`).run(profile.tenantId,profile.ownerSubject,'sha256:'+hash,
+   new Date(Date.now()+60000).toISOString(),new Date().toISOString());
+  event.run(job.runId,'external-approved',JSON.stringify({hash,responderDigest:job.responderDigest,approvalId:'fixture'}),Date.now());
+ }
+ const refs={runId:job.runId,fence};
+ const open=()=>deployment(db,profile,{...refs,operation:'deployment-open',mode:'mutate',key:'deployment-open',bindings});
+ const prepare=()=>deployment(db,profile,{...refs,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',bindings});
+ if(prepared)prepare();
+ const finish=(eventId='publish')=>progress(db,profile,{...refs,eventId,bindings:{...bindings,published:true},
+  kit:['A','B','C','D'].map(variant=>({variant})),final:'Published'});
+ const now=()=>campaign(db,profile,c.id);
+ const pause=(by:Profile=profile,seen=now().revision)=>command(db,by,{campaignId:c.id,command:'pause',revision:seen});
+ const act=(name:string)=>command(db,profile,{campaignId:c.id,command:name,revision:now().revision});
+ const card=(by:Profile=profile)=>list(db,by,c.id,'csrf');
+ const owners=()=>db.prepare('SELECT DISTINCT owner FROM ats_owner').all();
+ return {db,c,job,prepare,open,finish,now,pause,act,card,owners};
+}
+
+// Published, with one contact already assigned to the bot.
+function published(){
+ const x=installing();
+ x.open();x.finish();
+ const code=x.job.prefix+'-A-6QX9T4K2MP';
+ register(x.db,p,{visitScope:x.job.visitScope,origin:'https://'+p.domain,code});
+ let n=0;
+ const text=()=>incoming(x.db,p,{campaignId:x.c.id,revision:x.job.revision,locationId:p.locationId,contactId:'person',
+  conversationId:'thread',provider:'ghl',pilot:false,atMs:Date.now(),messageId:'message-'+(++n),channel:'SMS',direction:'inbound',
+  body:code,to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none'}).decision;
  assert.equal(text(),'claimed');
- const revision=()=>campaign(db,p,c.id).revision;
- const pause=(profile=p,seen=revision())=>command(db,profile,{campaignId:c.id,command:'pause',revision:seen});
  const stopped=()=>{
-  assert.equal(campaign(db,p,c.id).live,null);
-  assert.deepEqual(db.prepare('SELECT DISTINCT owner FROM ats_owner').all(),[{owner:'human'}]);
+  assert.equal(x.now().live,null);
+  assert.deepEqual(x.owners(),[{owner:'human'}]);
   assert.notEqual(text(),'claimed');
  };
- const card=(profile=p)=>list(db,profile,c.id,'csrf');
- return {db,c,pause,stopped,card,revision};
+ // The queued HighLevel hold, run by a worker that sends no bot state.
+ const hold=(extra:Record<string,unknown>={})=>{
+  const leased=lease(x.db,p,writer),refs={runId:leased.job.runId,fence:leased.fence,bindings:{...leased.job.bindings,published:false}};
+  deployment(x.db,p,{...refs,operation:'deployment-hold',mode:'mutate',key:'hold'});
+  progress(x.db,p,{...refs,eventId:'held',final:'Paused',...extra});
+ };
+ return {...x,text,stopped,hold};
 }
 
 describe('Ad to Text owner stop',()=>{
- it('stops on one click from a page that is out of date',()=>{
-  const {db,pause,stopped,card,revision}=published();
+ it('stops on one click from a page that is out of date, and a second click changes nothing',()=>{
+  const {db,pause,stopped,card,now}=published();
   try{
-   pause(p,revision()-1);
+   const seen=now().revision-1;
+   pause(p,seen);
    stopped();
-   assert.equal(card().run?.status,'Building');
-   assert.match(card().run?.issue||'',STOPPED);
+   const after=now();
+   pause(p,seen);
+   assert.deepEqual(now(),after);
+   assert.match(card().run?.issue||'',MAY);
   }finally{db.close();}
  });
- it('stops and says so when HighLevel cannot be asked to pause',()=>{
-  const {db,c,pause,stopped,card,revision}=published();
-  const changed={...p,permissionRevision:'second'};
+ for(const [name,change] of Object.entries({
+  grant:{permissionRevision:'second'},line:{lines:['+12025550199']},domain:{domain:'other.example'},
+  'pilot list':{pilotOnly:true,pilotContactIds:['person']},
+ })){
+  it('stops when the '+name+' changed since approval, and nothing restarts it',()=>{
+   const x=published(),changed={...p,...change};
+   try{
+    x.pause(changed);
+    x.stopped();
+    assert.equal(x.card(changed).draft.status,'Needs attention');
+    assert.match(x.card(changed).run?.issue||'',MAY);
+    assert.throws(()=>x.pause(changed),{status:409});
+    assert.equal(x.now().live,null);
+    assert.equal(lease(x.db,p,writer).job,null);
+    assert.throws(()=>x.act('retry'),/This work was paused/);
+    assert.throws(()=>x.act('resume'),{status:409});
+   }finally{x.db.close();}
+  });
+ }
+ for(const state of ['open','reconcile']){
+  it('stops while an installation transfer is '+state+', and finishing it cannot reopen the campaign',()=>{
+   const x=published(),{db,c,job}=x;
+   try{
+    const request={revision:x.now().revision};
+    const {transferId}=transfer(db,p,x.now(),'transfer',request) as {transferId:string};
+    const resources={funnelFolderId:'folder',mediaFolderId:'media',workflowFolderId:'flows',funnelId:'funnel',
+     stepId:'step',pageId:'page',agentId:'agent',workflowId:'workflow',url:'https://'+p.domain+job.answers.path};
+    const receipt={schema:'ad-to-text.return.v1',mode:'transfer',transferId,importId:'return',companyId:p.companyId,
+     locationId:p.locationId,workspaceId:p.workspaceId,runId:job.runId,campaignId:c.id,revision:request.revision,
+     planDigest:job.planDigest,operations:[],outcomes:[],unresolved:[],evidenceRefs:[],resourceBindings:resources};
+    const send=()=>transfer(db,p,x.now(),'import',{...request,receipt});
+    if(state==='reconcile')send();
+    x.pause();
+    x.stopped();
+    x.pause();
+    assert.match(x.card().run?.issue||'',NOT_TOLD);
+    if(state==='open')send();
+    const identity={...request,transferId,planDigest:job.planDigest,locationId:p.locationId};
+    transfer(db,p,x.now(),'reconcile',{...identity,externalStopped:true,pending:0,matches:true,observed:resources,
+     evidence:{folder:'f',owner:'o',definitions:'d',publication:'p',appointment:'a',outcomes:'out',intents:'i'}});
+    transfer(db,p,x.now(),'accept',identity);
+    assert.throws(()=>x.act('retry'),/This work was paused/);
+    assert.equal(lease(db,p,writer).job,null);
+    assert.equal(x.now().live,null);
+   }finally{db.close();}
+  });
+ }
+ it('stops an edited draft that is still serving when the account needs review',()=>{
+  const x=published(),changed={...p,permissionRevision:'second'};
   try{
-   pause(changed);
-   stopped();
-   assert.equal(card(changed).draft.status,'Needs attention');
-   assert.match(card(changed).run?.issue||'',STOPPED);
-   assert.match(card(changed).run?.issue||'',/fresh account review/);
-   assert.equal(lease(db,p,{namePolicyVersion:'2'}).job,null);
-   assert.throws(()=>command(db,p,{campaignId:c.id,command:'retry',revision:revision()}),{status:409});
-  }finally{db.close();}
+   x.act('edit');
+   x.pause(changed);
+   x.stopped();
+   assert.match(x.card(changed).run?.issue||'',NOT_TOLD);
+  }finally{x.db.close();}
  });
- it('keeps saying what may be on until HighLevel confirms the hold',()=>{
-  const {db,c,pause,stopped,card,revision}=published();
+ it('keeps the stop and says HighLevel was not told when its pause cannot be queued',()=>{
+  const boom="CREATE TRIGGER boom BEFORE INSERT ON ats_run BEGIN SELECT RAISE(ABORT,'boom'); END";
+  const x=published();
   try{
-   pause();
-   const failed=lease(db,p,{namePolicyVersion:'2'});
-   progress(db,p,{runId:failed.job.runId,fence:failed.fence,eventId:'failed',final:'Needs attention'});
-   stopped();
-   assert.match(card().run?.issue||'',STOPPED);
-   command(db,p,{campaignId:c.id,command:'retry',revision:revision()});
-   const held=lease(db,p,{namePolicyVersion:'2'});
-   const refs={runId:held.job.runId,fence:held.fence,bindings:{...held.job.bindings,published:false}};
-   deployment(db,p,{...refs,operation:'deployment-hold',mode:'mutate',key:'hold'});
-   progress(db,p,{...refs,eventId:'held',final:'Paused'});
-   assert.equal(card().run?.status,'Paused');
-   assert.equal(card().run?.issue,null);
-   // Nothing is on any more, so an old page is refused as before.
-   assert.throws(()=>pause(p,revision()-1),{status:409});
-   assert.equal(card().draft.status,'Paused');
-  }finally{db.close();}
+   x.db.exec(boom);
+   x.pause();
+   x.stopped();
+   assert.match(x.card().run?.issue||'',NOT_TOLD);
+   assert.doesNotMatch(x.card().run?.issue||'',/boom/);
+  }finally{x.db.close();}
+  const y=installing();
+  try{
+   y.db.exec(boom);
+   y.pause();
+   assert.throws(y.open,{status:409});
+   assert.throws(()=>y.finish(),{status:409});
+   assert.match(y.card().run?.issue||'',NOT_TOLD);
+  }finally{y.db.close();}
+ });
+ it('changes nothing when the stop itself fails part way',()=>{
+  const x=published();
+  try{
+   const all=()=>['ats_campaign','ats_run','ats_owner','ats_events'].map(t=>x.db.prepare('SELECT * FROM '+t).all());
+   const before=all();
+   x.db.exec("CREATE TRIGGER boom BEFORE INSERT ON ats_events BEGIN SELECT RAISE(ABORT,'boom'); END");
+   // Called without the route's transaction on purpose.
+   assert.throws(()=>x.pause({...p,permissionRevision:'second'}),/boom/);
+   assert.deepEqual(all(),before);
+  }finally{x.db.close();}
+ });
+ it('stops while a worker lease is still live',()=>{
+  const x=published();
+  try{
+   x.db.prepare('UPDATE ats_run SET untilMs=?').run(Date.now()+100000);
+   x.pause();
+   x.stopped();
+   assert.equal(lease(x.db,p,writer).job,null);
+  }finally{x.db.close();}
+ });
+ for(const prepared of [true,false]){
+  it('refuses a running installer and a retry already on the way ('+(prepared?'prepared':'nothing prepared yet')+')',()=>{
+   const x=installing(p,prepared);
+   try{
+    const seen=x.now().revision;
+    x.pause();
+    assert.throws(x.prepare,{status:409});
+    assert.throws(x.open,{status:409});
+    assert.throws(()=>x.finish(),{status:409});
+    x.db.prepare('UPDATE ats_run SET untilMs=0').run();
+    assert.throws(()=>command(x.db,p,{campaignId:x.c.id,command:'retry',revision:seen}),{status:409});
+    assert.throws(()=>x.act('retry'),{status:409});
+    // The only work left for a worker is the HighLevel hold, when there is something to hold.
+    assert.equal(lease(x.db,p,writer).job?.command,prepared?'pause':undefined);
+    assert.equal(x.now().live,null);
+   }finally{x.db.close();}
+  });
+ }
+ it('keeps the account checks in front of the stop',()=>{
+  const x=published();
+  try{
+   for(const other of [{locationId:'other'},{companyId:'other'},{workspaceId:'other'}])
+    assert.throws(()=>x.pause({...p,...other},x.now().revision),{status:404});
+   assert.throws(()=>x.pause({...p,enabled:false}),{status:409});
+   assert.equal(x.now().live,x.job.runId);
+   assert.deepEqual(x.owners(),[{owner:'native_ghl'}]);
+  }finally{x.db.close();}
+ });
+ it('cancels a reply that was being handed over',()=>{
+  const external:Profile={...p,conversationResponder:'openclaw',openclawAgentId:'signed-worker'};
+  const before=process.env.AD_TO_TEXT_RELEASE;
+  process.env.AD_TO_TEXT_RELEASE='test-release';
+  const x=installing(external);
+  try{
+   x.open();x.finish();
+   const code=x.job.prefix+'-A-6QX9T4K2MP',second=x.job.prefix+'-A-6QX9T4K2MR';
+   const reserve=(contactId:string,word:string)=>{
+    register(x.db,external,{visitScope:x.job.visitScope,origin:'https://'+p.domain,code:word});
+    const event={contactId,conversationId:'thread-'+contactId,messageId:'message-'+contactId,body:word,
+     from:'+12025550101',to:p.lines[0]};
+    const issued=x.db.transaction(()=>incoming(x.db,external,{...event,campaignId:x.c.id,revision:x.job.revision,
+     locationId:p.locationId,provider:'ghl',pilot:false,atMs:Date.now(),channel:'SMS',direction:'inbound',
+     replyPermitted:true,suppressed:false,optOut:false,owner:'none'},Date.now()+60000))() as {decision:string;claimId:string};
+    assert.equal(issued.decision,'handoff');
+    const send=(operation:string)=>x.db.transaction(()=>consumeHandoff(x.db,external,{schema:HANDOFF_REQUEST,operation,
+     claimId:issued.claimId,conversationResponder:'openclaw',locationId:p.locationId,campaignId:x.c.id,revision:x.job.revision,
+     contactId,conversationId:event.conversationId,messageId:event.messageId,receivingNumber:event.to,phone:event.from,
+     messageBody:event.body}))();
+    return send;
+   };
+   const taken=reserve('person',code),waiting=reserve('neighbor',second);
+   taken('handoff');taken('handoff-check');
+   x.pause(external,x.now().revision-1);
+   assert.throws(()=>taken('handoff-check'),{status:409});
+   assert.throws(()=>waiting('handoff'),{status:409});
+   assert.equal((x.db.prepare('SELECT count(*) n FROM ats_responder_claim WHERE consumed IS NOT NULL').get() as {n:number}).n,1);
+  }finally{
+   x.db.close();
+   if(before===undefined)delete process.env.AD_TO_TEXT_RELEASE;else process.env.AD_TO_TEXT_RELEASE=before;
+  }
+ });
+ it('keeps the notice through an old worker\'s "Paused", time and an edit, until a new publish',t=>{
+  const x=published();
+  try{
+   x.pause();
+   x.hold();
+   assert.equal(x.card().run?.status,'Paused');
+   assert.match(x.card().run?.issue||'',MAY);
+   const later=Date.now()+30*86400000;
+   const clock=t.mock.method(Date,'now',()=>later);
+   assert.match(x.card().run?.issue||'',MAY);
+   clock.mock.restore();
+   x.act('edit');
+   assert.match(x.card().run?.issue||'',MAY);
+  }finally{x.db.close();}
+  const y=published();
+  try{
+   y.pause();
+   y.hold();
+   y.act('resume');
+   assert.match(y.card().run?.issue||'',MAY);
+   const leased=lease(y.db,p,writer),refs={runId:leased.job.runId,fence:leased.fence},bindings={...leased.job.bindings};
+   reportRoutes(y.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+    {campaignId:y.c.id,prefix:leased.job.prefix,number:leased.job.number,revision:leased.job.revision,expires:Date.now()+90000}]});
+   for(const operation of ['deployment-resume-ready','deployment-open'])
+    deployment(y.db,p,{...refs,bindings,operation,mode:'mutate',key:operation});
+   progress(y.db,p,{...refs,eventId:'resumed',bindings:{...bindings,published:true},final:'Published'});
+   assert.equal(y.card().run?.issue,null);
+  }finally{y.db.close();}
+ });
+ it('changes the notice only on the state a stopping worker read back',()=>{
+  for(const confirmed of ['off','bot_off_unfinished']){
+   const x=published();
+   try{
+    x.pause();
+    const leased=lease(x.db,p,writer);
+    let n=0;
+    const says=(pauseState?:string)=>{
+     progress(x.db,p,{runId:leased.job.runId,fence:leased.fence,eventId:'state-'+(++n),...(pauseState===undefined?{}:{pauseState})});
+     return x.card().run?.issue||'';
+    };
+    assert.match(says('not_stopped'),/assistant is still on in HighLevel/);
+    assert.match(says(),/assistant is still on in HighLevel/);
+    assert.match(says('Error: provider text <script>'),MAY);
+    assert.doesNotMatch(x.card().run?.issue||'',/provider text/);
+    assert.match(says('bot_off_published'),/assistant is off in HighLevel\. The automation is still published/);
+    assert.equal(says(confirmed),'');
+   }finally{x.db.close();}
+  }
  });
 });

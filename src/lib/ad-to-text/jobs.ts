@@ -132,18 +132,37 @@ export function requireOwnedResources(db:DB,c:Campaign,bindings:Body){
 function view(c:Campaign){
  return {id:c.id,revision:c.revision,step:c.step,answers:JSON.parse(c.answers),status:c.status,prefix:c.prefix,runId:c.runId||undefined};
 }
-const STOPPED='Replies from Ad to Text are stopped. In HighLevel the automation and the conversation bot may still be on; switch both off there by hand.';
-
-// Ends every reply this service sends or hands over. It never asks HighLevel.
-function stopReplies(db:DB,id:string){
- db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(id);
- db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),id);
+// What HighLevel may still be doing after a stop (see the pauseState report in progress()).
+const HELD:Record<string,string>={
+ not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Switch the bot off and unpublish the automation there by hand.",
+ bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand.",
+ not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now.",
+ bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand.',
+};
+// Read back by the worker as bot off and automation unpublished. Only these clear the notice.
+const CONFIRMED_OFF=['off','bot_off_unfinished'];
+function stopNote(db:DB,campaignId:string):string|undefined{
+ const row=db.prepare("SELECT e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
+  .get(campaignId) as {data:string}|undefined;
+ return row&&JSON.parse(row.data).hold;
 }
-// The same stop, when the current run must also be taken away from its installer.
-function stopRun(db:DB,c:Campaign,r:Run,issue:string){
- stopReplies(db,c.id);
- db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?").run(issue,Date.now(),r.id);
- db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused'+adoptionSuffix(r),'{}',Date.now());
+function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
+ db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
+ if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
+}
+// Ends every reply this service sends or hands over. It never asks HighLevel.
+function stopReplies(db:DB,c:Campaign,runId:string){
+ db.prepare('UPDATE ats_campaign SET live=NULL WHERE id=?').run(c.id);
+ db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(Date.now(),c.id);
+ if((stopNote(db,c.id)??'not_told')==='not_told')setStopNote(db,c.id,runId,'bot_unknown');
+}
+// The same stop, also taking the current run away from any installer so it cannot open again.
+function stopRun(db:DB,c:Campaign,r:Run|undefined,issue:string){
+ stopReplies(db,c,c.live||r!.id);
+ if(r){
+  db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,fence=NULL,issue=?,updated=? WHERE id=?").run(issue,Date.now(),r.id);
+  db.prepare('INSERT OR IGNORE INTO ats_events VALUES(?,?,?,?)').run(r.id,'owner-paused'+adoptionSuffix(r),'{}',Date.now());
+ }
  db.prepare("UPDATE ats_campaign SET status='Needs attention' WHERE id=?").run(c.id);
 }
 
@@ -155,12 +174,12 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
  const liveJob=live&&JSON.parse(live.job);
- // Until HighLevel confirms the hold, say what may still be switched on there.
- const held=!!r&&!c.live&&!['Paused','Archived'].includes(c.status)&&(['pause','archive'].includes(JSON.parse(r.job).command)||!!ownerPaused(db,r));
+ const note=c.live?undefined:stopNote(db,c.id),notice=note?HELD[note]:undefined;
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(held||jobAuthorized(p,c,r))?{id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:held?[STOPPED,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}:undefined};
+  liveRevision:liveJob?.revision,inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
+   :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
  requireThat(raw && typeof raw==='object' && !Array.isArray(raw) && Object.keys(raw).length<100,'Please shorten your answers.');
@@ -423,16 +442,22 @@ function preparedPause(db:DB,c:Campaign,r:Run):Run|undefined{
 
 export function command(db:DB,p:Profile,b:Body){
  if(b.command!=='pause')return act(db,p,b);
- // The owner's stop may not be refused: when HighLevel cannot be asked to pause, our replies still end.
- try{return db.transaction(()=>act(db,p,b))();}
- catch(error){
-  if(!(error instanceof Issue))throw error;
-  const c=campaign(db,p,String(b.campaignId)),r=c.runId?run(db,c.runId):undefined;
-  const on=c.live||(c.status==='Building'&&r&&JSON.parse(r.job).command!=='pause');
-  if(!r||!on||locked(db,c.id))throw error;
-  stopRun(db,c,r,error.message);
-  return {campaignId:c.id};
- }
+ // One transaction: a crash leaves nothing changed, or stopped with its notice. Queuing the
+ // HighLevel pause is a savepoint inside it, so a failure there never undoes the stop.
+ return db.transaction(()=>{
+  try{return db.transaction(()=>act(db,p,b))();}
+  catch(error){
+   // SQLite ends the whole transaction on some errors; nothing can be written safely then.
+   if(!db.inTransaction||p.enabled!==true)throw error;
+   const c=campaign(db,p,String(b.campaignId)),r=c.runId?run(db,c.runId):undefined;
+   const installing=c.status==='Building'&&r&&['install','resume'].includes(JSON.parse(r.job).command);
+   // Nothing serves, installs or is held by an outside installer: keep the refusal.
+   if(!(c.live||installing||locked(db,c.id)))throw error;
+   stopRun(db,c,r,'HighLevel was not asked to pause.'+(error instanceof Issue?' '+error.message:''));
+   if(stopNote(db,c.id)==='bot_unknown')setStopNote(db,c.id,c.live||r!.id,'not_told');
+   return {campaignId:c.id};
+  }
+ })();
 }
 function act(db:DB,p:Profile,b:Body){
  requireThat(typeof b.command==='string','Choose an action.');
@@ -501,7 +526,8 @@ function act(db:DB,p:Profile,b:Body){
    source=prepared;
   }
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
-  if(['pause','archive','restore','rollback'].includes(cmd))stopReplies(db,c.id);
+  // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.
+  if(cmd==='pause'||(['archive','restore','rollback'].includes(cmd)&&c.live))stopReplies(db,c,c.live||source.id);
   return enqueue(db,{...c,revision:c.revision+1},p,b,cmd,source);
  }
  return {campaignId:c.id};
@@ -627,6 +653,13 @@ export function progress(db:DB,p:Profile,b:Body){
   requireThat(job.approvals.publish && bindings.published===true&&['workflowId','funnelId','funnelFolderId','pageId','stepId','url'].every(k=>bindings[k]),'Missing saved resources.');
   requireThat(safeHttps(bindings.url)&&bindings.url==='https://'+p.domain+job.answers.path,'Page address mismatch.');
   db.prepare('UPDATE ats_campaign SET live=? WHERE id=?').run(r.id,c.id);
+  // A new approved publish turns HighLevel on again; an earlier stop's notice no longer describes it.
+  setStopNote(db,c.id,r.id);
+ }
+ // Only a stopping run's own read-back changes the notice. A report without the code changes nothing.
+ if(b.pauseState!==undefined&&!['install','resume'].includes(job.command)){
+  const state=String(b.pauseState);
+  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)?state:'bot_unknown');
  }
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);
