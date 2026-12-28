@@ -8,6 +8,7 @@ export type Session = {
   pilotEveryMessage?: boolean;
   inboundIssue?: {reason: 'delivery_readback_missing'; observed: number};
   liveRevision?: number;
+  contactsHeld?: boolean;
   handoffs?: {id:string;state:string;due:number;assignee:string;overdue:number}[];
   commandOrigin: string; installationId: string;
   companyId: string; locationId: string; workspaceId: string; companyName: string;
