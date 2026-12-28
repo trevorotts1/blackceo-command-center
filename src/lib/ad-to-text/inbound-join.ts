@@ -86,7 +86,8 @@ export interface CrmConversationRecord {
 }
 
 export interface InboundDeliveryReceipt {
-  kind: 'inbound-sms-destination'
+  /** 'inbound-app-account': a texting app in this account; names no receiving line, so it has no `to`. */
+  kind: 'inbound-sms-destination' | 'inbound-app-account'
   channel: 'SMS'
   direction: 'inbound'
   evidenceRef: string
@@ -99,7 +100,7 @@ export interface InboundDeliveryReceipt {
   conversationProviderId: string
   from: string
   recipientLabel: string
-  to: string
+  to?: string
 }
 
 export interface InboundRoute {
@@ -354,10 +355,14 @@ export function resolveInboundDestination(original: ParsedInboundMessage, messag
   if (!delivery) blocked('inbound-label-line-receipt-missing')
   fresh({evidenceRef: delivery.evidenceRef, observedAtMs: delivery.observedAtMs, record: delivery as unknown as object},
         'delivery', nowMs, at, maxAge)
-  if (delivery.kind !== 'inbound-sms-destination' || delivery.channel !== 'SMS' || delivery.direction !== 'inbound') {
+  const app = delivery.kind === 'inbound-app-account'
+  if ((!app && delivery.kind !== 'inbound-sms-destination') || delivery.channel !== 'SMS' || delivery.direction !== 'inbound') {
     blocked('inbound-label-line-receipt-invalid')
   }
-  if (delivery.to !== target || delivery.recipientLabel !== labels[0]) blocked('inbound-label-line-receipt-mismatch')
+  // The app record claims no line: exactly 13 keys and no `to`. The signed copy names the account and the
+  // posted record carries the route's number, as confirm_delivery rewrites it.
+  if (app && ('to' in delivery || Object.keys(delivery).length !== 13 || parties[1] !== target)) blocked('inbound-app-account-receipt-mismatch')
+  if ((!app && delivery.to !== target) || delivery.recipientLabel !== labels[0]) blocked('inbound-label-line-receipt-mismatch')
   if (delivery.evidenceRef === message.evidenceRef) blocked('delivery-receipt-must-be-separate')
   if (Math.abs(timestampMs(delivery.dateAdded, 'delivery-date') - at) > 1000) blocked('delivery-date-mismatch')
   for (const key of ['locationId', 'messageId', 'conversationId', 'contactId', 'from', 'conversationProviderId'] as const) {
