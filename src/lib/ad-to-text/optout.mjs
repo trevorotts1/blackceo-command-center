@@ -422,7 +422,7 @@ export const CODE_LABEL = "Here's my priority code:";
 /** The verdict on what the customer wrote. The ad's code is taken out, with the punctuation around it and
  * the fixed label, and the rest is judged as if neither had been there. The code excuses no stop signal;
  * it only lifts the known-word rule, so the ad's own first text is never held for an unknown word.
- * @param {unknown} body @param {string} prefix the route's four-character code prefix
+ * @param {unknown} body @param {string} [prefix] the route's four-character code prefix, if known
  * @returns {'stop'|'asked'|'unsure'|'ordinary'} */
 export function heldKind(body, prefix) {
   if (typeof body !== 'string' || !/^[A-Z0-9]{4}$/.test(prefix || '')) return verdict(body);
