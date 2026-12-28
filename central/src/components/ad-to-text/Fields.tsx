@@ -323,6 +323,7 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
         <input inputMode="decimal" value={cap} onChange={e => setCap(e.target.value)} placeholder="0.00" />
       </label>}
       <small>{approval.paidGeneration ? 'The worker records provider cost and stops at your approved cap.' : 'Current approved creative spend is $0.'} You decide when to place the ads.</small>
+      {supplied.length === 0 && !(approval.paidGeneration && Number(cap) > 0) && <p className={s.note}>Before you build: this campaign has no pictures of your own and no spending limit. Add four pictures (two tall, two square) or set a spending limit, then press Build &amp; Publish.</p>}
     </fieldset>
     {steps.map((step, index) => {
       const issue = issueAt(index, answers, session);

@@ -1,4 +1,5 @@
 import './_isolated-db';
+import {readFileSync} from 'node:fs';
 import {describe,it} from 'node:test';
 import assert from 'node:assert/strict';
 import {transfer} from '../../src/lib/ad-to-text/transfer';
@@ -987,4 +988,19 @@ describe('Ad to Text booking and payment outcome state',()=>{
    kind:'refunded',amount:10000,currency:'USD',relatedObjectId:'v-pay'}).accepted,true);
   assert.equal(sellingStopped(db,p.locationId,'person',c.id,false),false);
  });
+});
+
+it('says what to add when a build with no pictures and no spending limit stops at the picture step',()=>{
+ const need='add four pictures (two tall, two square) or set a spending limit, then press Build';
+ for(const file of ['src/components/ad-to-text/Fields.tsx','central/src/components/ad-to-text/Fields.tsx'])
+  assert.ok(readFileSync(file,'utf8').toLowerCase().includes(need.toLowerCase()),file);
+ const {db,c,request}=fixture();
+ try{
+  submit(db,c,p,request);
+  const {job,fence}=lease(db,p);
+  progress(db,p,{runId:job.runId,fence,eventId:'no-pictures',stage:'creative',state:'blocked',final:'Needs attention'});
+  const issue=String((db.prepare('SELECT issue FROM ats_run WHERE id=?').get(job.runId) as {issue:string}).issue);
+  assert.ok(issue.includes(need),issue);
+  assert.equal(campaign(db,p,c.id).status,'Needs attention');
+ }finally{db.close();}
 });
