@@ -17,6 +17,7 @@
  * source_reader.py:message_read. No approximate matching and no settings.
  */
 import {createHash, createPublicKey, verify as verifySignature} from 'node:crypto'
+import {heldKind} from './optout.mjs'
 
 export class InboundJoinBlocked extends Error {
   readonly reason: string
@@ -381,7 +382,7 @@ export function joinSignedInboundMessage(input: JoinSignedInboundInput): Inbound
   const {message: original, evidenceRef: webhookEvidenceRef} = verifySignedInboundMessage(input)
   const at = timestampMs(original.dateAdded, 'message-time')
   // The record is read before exactJoin proves it is this message; it can only lift an age limit.
-  const stop = input.optOut === true || STOP.test(original.body) || original.status === 'opt_out' ||
+  const stop = input.optOut === true || STOP.test(original.body) || heldKind(original.body) === 'stop' || original.status === 'opt_out' ||
     input.message?.record?.status === 'opt_out'
   if ((!stop && at < nowMs - LIVE_WINDOW_PAST) || at > nowMs + LIVE_WINDOW_FUTURE) blocked('inbound-message-outside-live-window')
   const maxAge = stop ? Infinity : OBSERVATION_PAST

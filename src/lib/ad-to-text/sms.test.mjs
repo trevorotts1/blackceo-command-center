@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {visitCode, createDraft, parseCode, evaluateInbound} from './sms.mjs';
 
 const code = 'BR7K-A-6QX9T4K2MP';
-const body = 'Hi! Me + you & 50% off?\nRésumé 🎤';
+const body = 'Hi! Me + you & 50% back?\nRésumé 🎤';
 const number = '+12025550123';
 const rng = () => {
   let n = 0;
@@ -82,6 +82,11 @@ test('eligibility still needs a transactional claim and never sends a message', 
   assert.equal(decide({body:code.replace('-A-','-U-')}).variant,'U');
   assert.equal(decide({body:'My name is Maya'}).decision,'ignore');
   assert.equal(decide({body:code+' BR7K-B-BAD'}).decision,'review');
+});
+
+test('the earlier "50% off" ad text is now held for a person', () => {
+  const held = decide({body:'Hi! Me + you & 50% off?\nRésumé 🎤 '+code});
+  assert.deepEqual([held.decision,held.reason],['ignore','suppressed-or-permission-unknown']);
 });
 
 test('a syntactically valid invented code cannot earn verified attribution', () => {

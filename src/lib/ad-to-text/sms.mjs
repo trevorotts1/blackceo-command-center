@@ -1,5 +1,7 @@
 // Ad to Text handoff reference. No automatic sends or provider calls.
 // Bundle only the browser helpers into the hero. evaluateInbound belongs on the server.
+import {CODE_LABEL, heldKind} from './optout.mjs';
+
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const prefixPattern = /^[A-Z0-9]{4}$/;
 const exactCode = /^[A-Z0-9]{4}-[ABCDU]-[A-HJ-NP-Z2-9]{10}$/i;
@@ -63,7 +65,7 @@ export function createDraft(number, message, code, apple) {
       message.match(label) || message.match(candidate)) {
     throw new Error('Use a nonempty message without an existing code');
   }
-  const body = message.trim() + "\nHere's my priority code: " + code.toUpperCase();
+  const body = message.trim() + '\n' + CODE_LABEL + ' ' + code.toUpperCase();
   return {body, href: 'sms:' + number + (apple ? '&' : '?') + 'body=' + encodeURIComponent(body)};
 }
 
@@ -109,7 +111,7 @@ export function evaluateInbound(event = {}, campaign = {}, state = {}) {
     return result('ignore', 'untrusted-or-mismatched-route');
   }
   if (state.suppressed !== false || state.replyPermitted !== true ||
-      state.optOut !== false || /^\s*(?:stop|unsubscribe|cancel|end|quit|stopall)\b/i.test(event.body)) {
+      state.optOut !== false || heldKind(event.body, campaign.prefix) !== 'ordinary') {
     return result('ignore', 'suppressed-or-permission-unknown');
   }
   if (state.duplicate !== false) return result('ignore', 'duplicate-or-unknown');

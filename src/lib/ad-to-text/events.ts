@@ -1,7 +1,7 @@
 import {responderMatches,external} from './responder-binding';
 import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation,sellingStopped,withdrawPaidClaims} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
-import {STOP} from './inbound-join';
+import { heldKind } from './optout.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
 import { type DB, type Profile, type Run, type Campaign, campaign, digest, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
@@ -83,6 +83,14 @@ export function requirePilotContact(p:Profile,b:Input){
  requireThat(b.pilot===true&&Array.isArray(p.pilotContactIds)&&p.pilotContactIds.includes(contact),
    'This contact is outside the approved pilot.',403);
 }
+/** Who made the standing stop: 'customer' only for their own text; a stop with no source is a person's. */
+export function stopSource(db:DB,location:string,contact:string):'customer'|'person'|undefined{
+ const row=db.prepare(`SELECT s.source FROM ats_owner o LEFT JOIN ats_stop_source s USING(location,contact)
+   WHERE o.location=? AND o.contact=? AND o.owner IN ('suppressed','human-suppressed')`).get(location,contact) as
+   {source:string|null}|undefined;
+ return row&&(row.source==='customer'?'customer':'person');
+}
+
 export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  requirePilotContact(p,b);
  const now=Date.now(),location=p.locationId, contact=field(b.contactId), thread=field(b.conversationId), id=field(b.messageId);
@@ -97,7 +105,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  // Only when a caller supplies a HighLevel subtype: accept the two reviewed SMS
  // spellings (2 standard, 20 custom-provider) and fail closed on conflict/unknown.
  if (['messageType','messageTypeId','messageTypeString'].some(k => b[k] !== undefined) && smsMessageTypeId(b) === null) return ignore;
- const stop=b.optOut===true||STOP.test(String(b.body));
+ const stop=b.optOut===true||heldKind(String(b.body))==='stop';
  if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||(!stop&&at<now-120000)||at>now+5000)))return ignore;
  if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
  const target=campaign(db,p,b.campaignId);
@@ -118,8 +126,12 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
    .run(at,location,contact,target.id,thread,at);
  }
- if(stop||b.suppressed===true){
+ const stopText=heldKind(b.body,plan.prefix)==='stop';
+ if(stopText||b.optOut===true||b.suppressed===true){
   if(!historical){
+   // A standing stop keeps its source: the Do Not Disturb flag our own block sets arrives on the
+   // customer's next text. With nothing stored, a record made only from a flag is a person's.
+   const source=stopSource(db,location,contact)??(stopText?'customer':'person');
    // A new STOP must persist even before enrollment, and even when a later text was claimed first.
    // A human hold survives opt-in.
    db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)
@@ -128,6 +140,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
     campaign=CASE WHEN owner IN ('human','human-suppressed') THEN campaign ELSE excluded.campaign END,
     thread=CASE WHEN owner IN ('human','human-suppressed') THEN thread ELSE excluded.thread END,
     acquired=MAX(ats_owner.acquired,excluded.acquired)`).run(location,contact,target.id,thread,at);
+   db.prepare('INSERT OR REPLACE INTO ats_stop_source VALUES(?,?,?)').run(location,contact,source);
    revokeHandoff(db,p,contact);
   }
   return ignore;
@@ -570,12 +583,14 @@ export function outcome(db:DB,p:Profile,b:Input){
     .get(c.id,contact,thread,object,at);
   if(kind==='closed'&&!unresolved && db.prepare("DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='openclaw_inbound'").run(...args).changes)
    revokeHandoff(db,p,contact);
+  // START lifts only a stop the contact texted. A person's stop, or one with no source, stays.
+  const liftable=kind!=='opted-in'||stopSource(db,location,contact)==='customer';
   // The two independent holds may be cleared in either order, never by one event.
-  if(kind==='opted-in'||(kind==='released'&&!unresolved)){
+  if(liftable&&(kind==='opted-in'||(kind==='released'&&!unresolved))){
    db.prepare("UPDATE ats_owner SET owner=?,acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='human-suppressed'")
     .run(kind==='opted-in'?'human':'suppressed',at,...args);
   }
-  if(Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
+  if(liftable&&Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
  }
  return {accepted:!!inserted};
 }
