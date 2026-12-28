@@ -210,7 +210,16 @@ function signedHeld(ctx, env, manifest) {
   check(typeof services.permissionRevision === 'string' && services.permissionRevision.trim() &&
     !services.permissionRevision.startsWith('setup-') &&
     services.publicBase === 'https://' + visits + '/api/ad-to-text');
-  check(Object.keys(services).every(k => ['permissionRevision','calendars','domain','prefill','publicBase'].includes(k)));
+  check(Object.keys(services).every(k => ['permissionRevision','calendars','domain','prefill','publicBase',
+    'pilotEveryMessage','conversationResponder'].includes(k)));
+  check(!Object.hasOwn(services,'pilotEveryMessage') || typeof services.pilotEveryMessage === 'boolean');
+  for (const source of [services, identity]) {
+    check(!Object.hasOwn(source,'conversationResponder') ||
+      ['native_ghl','openclaw','crm_sender_pro'].includes(source.conversationResponder));
+  }
+  for (const k of ['pilotEveryMessage','conversationResponder']) {
+    check(!Object.hasOwn(services,k) || !Object.hasOwn(identity,k) || identity[k] === services[k]);
+  }
   check(equal(profile,{...identity,...scope,commandOrigin:settings.CC_PUBLIC_URL,...services}));
   check(equal(read(path.join(registration,'pilot-roster.json')), [profile]));
   const ccRevision = installedRevision(cc,env);
@@ -250,6 +259,22 @@ function signedHeld(ctx, env, manifest) {
   const operator = text(path.join(registration,'folder-operator.key')).replace(/\n$/, '');
   check(/^[a-f0-9]{64}$/.test(operator) && !Object.values(keys).includes(operator));
   release.MC_API_TOKEN = operator;
+  // Without it every signed text gets 403. Open mode requires a usable key;
+  // held is the recovery start, so it never refuses over this file.
+  phase = 'GHL verification keyring';
+  try {
+    const keyring = text(path.join(registration,'ghl-keyring-path.txt')).replace(/\n$/, '');
+    // Same record rules as loadGhlVerificationKey in signed-inbound.ts.
+    const usable = Object.entries(read(keyring).keys).some(([kid,k]) => /^[A-Za-z0-9_-]{1,128}$/.test(kid) &&
+      k?.kid === kid && k.algorithm === 'Ed25519' && k.active === true &&
+      typeof k.publicKey === 'string' && k.publicKey !== '' &&
+      typeof k.expiresAt === 'number' && k.expiresAt * 1000 > Date.now());
+    check(usable || !ctx.open);
+    release.AD_TO_TEXT_GHL_KEYRING = keyring;
+  } catch (error) {
+    if (ctx.open) throw error;
+    console.error('[ad-to-text-pilot] Held without a readable GHL keyring. Signed texts will be refused.');
+  }
   phase = 'preview transport';
   const file = path.join(registration,'vercel-preview.key');
   // Independent owner-only destination pin; the signed packet must match it.
@@ -288,7 +313,7 @@ function main() {
   checkSource();
   const manifest = verifyBuild(clean);
   verifyBinding(ctx);
-  const release = mode === '--start-disabled' ? {} : signedHeld(ctx,clean,manifest);
+  const release = mode === '--start-disabled' ? {} : signedHeld({...ctx, open: mode === '--start-signed-open'},clean,manifest);
   phase = 'final isolation and loopback startup';
   checkSource();
   check(!exists(path.join(board,'mission-control.lock')) && !exists(path.join(board,'blocked.json')));

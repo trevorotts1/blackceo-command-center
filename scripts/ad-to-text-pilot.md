@@ -26,6 +26,10 @@ env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" "$NODE" scripts/ad-to-text-pilot.
 
 Held mode enables the verified pilot connector with AD_TO_TEXT_STOP_BUILDS=1 and is the normal choice. It can authenticate authorized pilot services. A hold blocks new builds only. Existing authorized operations may still run. There is no production mode here.
 
+### Incoming text verification keys
+
+Signed inbound texts are verified against the GHL public key file. Write its absolute path, followed by a newline, to `$BOARD/registration/ghl-keyring-path.txt`, mode 0600. The key file itself must also be a private 0600 file, in the usual `{"keys": {...}}` format. It holds public keys, not secrets. Signed-open startup refuses unless at least one key is active, unexpired Ed25519. Signed-held startup never refuses over this file, so recovery stays available: it passes any readable key file through, and otherwise warns and starts with signed texts refused.
+
 ### Open intake for an attended session
 
 This needs the owner's explicit go for this session, quoted in the ledger before the command runs. A successful signed-held start must come first. Before opening, confirm that no unfinished run is waiting, because a worker can claim it as soon as intake opens. Stop the held server with Ctrl-C, then run:
@@ -36,7 +40,19 @@ env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" "$NODE" scripts/ad-to-text-pilot.
 
 This mode runs every signed-held check on the same signed packet and differs only in setting AD_TO_TEXT_STOP_BUILDS=0. Record the command in the ledger. After signing in again, open `/ad-to-text/board` and confirm that the "Campaign builds are paused" banner is absent. Do not probe submit to test it: an accepted request starts a real build.
 
-To close, pause the campaign in the product and stop the worker once idle. Stop the open server with Ctrl-C, start again with `--start-signed-held`, and confirm that the banner is back. In an emergency, stopping the server alone closes intake.
+To close, pause the campaign in the product with the worker running. Some states never reach Paused. Unless every campaign is Paused or was never installed, set the pilot workflow to Draft in the CRM and switch off the bot on the test contact; a hold does not stop existing enrollment. Stop the worker once idle, stop the open server with Ctrl-C, start again with `--start-signed-held`, and confirm that the banner is back.
+
+#### Emergency stop
+
+Do not just stop the server. A published workflow keeps sending each new text to it, and with the server gone nobody answers. In order:
+
+1. In the CRM, set the pilot workflow to Draft and confirm it.
+2. In the CRM, switch off or unassign the bot on the test contact, and stop any external responder. A person takes over the inbox, including any STOP.
+3. If the server is up, press Pause.
+4. Stop the worker.
+5. If the server is healthy, restart it with `--start-signed-held`. If the server is the problem, stop it only after step 1 is confirmed.
+
+Keep the receiver running. If the CRM cannot be reached for step 1, leave the server running, press Pause, tell the owner, and set Draft as soon as the CRM is back.
 
 ### Protected preview
 
