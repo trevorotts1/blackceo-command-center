@@ -991,10 +991,12 @@ describe('Ad to Text booking and payment outcome state',()=>{
 });
 
 it('points a build with no pictures of its own to the upload, unless it has a paid limit',()=>{
- const need='under Use your own ad images (two tall, two square)';
+ const need='under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080)';
  for(const file of ['src/components/ad-to-text/Fields.tsx','central/src/components/ad-to-text/Fields.tsx']){
   const screen=readFileSync(file,'utf8');
   assert.ok(screen.includes(need)&&screen.includes('<h3>Use your own ad images</h3>'),file);
+  // The note names the paid box by its real label, so it appears in both places.
+  assert.equal(screen.split('Approve paid creative generation up to the cap below').length,3,file);
  }
  for(const [paidGeneration,capCents,pointsToUpload] of [[false,0,true],[true,0,true],[true,500,false]] as const){
   const {db,c,request}=fixture();
