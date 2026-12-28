@@ -67,9 +67,9 @@ export async function campaignsOnBox(): Promise<CampaignsOnBox> {
 let running: Promise<Said | null> | null = null;
 
 /** The whole move. The caller has already checked the registered owner and the owner's yes. Two presses at once share one run. */
-export async function moveCampaigns(): Promise<void> {
+export async function moveCampaigns(timeout = 90_000): Promise<void> {
   // Under the 100 seconds Cloudflare waits for an answer. A move cut here goes on where it stopped when it is asked for again.
-  running ??= runMove('--campaigns-only', 90_000).finally(() => {
+  running ??= runMove('--campaigns-only', timeout).finally(() => {
     running = null;
   });
   const said = await running;

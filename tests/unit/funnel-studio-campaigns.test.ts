@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { JSDOM } from 'jsdom';
 import { signTenantGrant } from '../../src/lib/auth/tenant-context';
 import { getDb } from '../../src/lib/db';
@@ -34,6 +36,7 @@ Object.assign(process.env, {
 const skill = path.join(home, 'skills', '86-ultimate-funnel-ai');
 const state = path.join(home, 'state.json');
 const realFetch = globalThis.fetch;
+const realExecFile = cp.execFile;
 const json = (body: unknown, status: number) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 const ENGINE = `
@@ -75,6 +78,24 @@ async function request(method: 'GET' | 'POST', body?: unknown, subject: string |
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
 const YES = { owner_approved: true, what: 'campaigns' };
+
+test('linking an empty box bounds its automatic move separately from the owner-pressed move', async (t) => {
+  const timeouts: number[] = [];
+  t.after(() => {
+    cp.execFile = realExecFile;
+    syncBuiltinESMExports();
+  });
+  cp.execFile = ((_file: string, args: string[], options: { timeout?: number }, callback: (err: null, stdout: string) => void) => {
+    timeouts.push(options.timeout ?? 0);
+    callback(null, JSON.stringify(args.includes('--look') ? { state: 'done', campaigns: 0, pages: 0, quizzes: 0, moved: false } : { state: 'done' }));
+    return {} as cp.ChildProcess;
+  }) as typeof cp.execFile;
+  syncBuiltinESMExports();
+
+  assert.equal((await request('POST', { owner_approved: true })).status, 201);
+  assert.equal((await request('POST', YES)).status, 200);
+  assert.deepEqual(timeouts, [30_000, 30_000, 90_000]);
+});
 
 beforeEach(async () => {
   fs.mkdirSync(path.join(skill, 'ufa', 'campaign', 'commands'), { recursive: true });
