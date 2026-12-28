@@ -198,8 +198,9 @@ export function isLabeledRecipient(value: unknown): boolean {
  */
 export function inboundSmsKind(record: Record<string, unknown>, webhook: boolean): 2 | 20 | 'SMS' | null {
   const label = record.messageType
-  if (typeof label !== 'string' || !SMS_LABELS.has(label)) return null
-  const fixed: Record<string, 2 | 20> = {TYPE_SMS: 2, CUSTOM_SMS: 20, TYPE_CUSTOM_SMS: 20}
+  // "Custom" is a signed copy's label only; the CRM records must still say kind 20 themselves.
+  if (typeof label !== 'string' || (!SMS_LABELS.has(label) && !(webhook && label === 'Custom'))) return null
+  const fixed: Record<string, 2 | 20> = {TYPE_SMS: 2, CUSTOM_SMS: 20, TYPE_CUSTOM_SMS: 20, Custom: 20}
   let subtype: 2 | 20 | undefined = fixed[label]
   if ('messageTypeString' in record) {
     const name = record.messageTypeString
@@ -289,8 +290,14 @@ export function verifySignedInboundMessage(input: VerifySignedInboundInput): {me
   text(message.conversationId, 'conversation')
   text(message.contactId, 'contact')
   if (typeof message.body !== 'string' || message.body.length >= 16_000) blocked('invalid-message-body')
-  if (typeof message.from !== 'string' || !E164.test(message.from)) blocked('invalid-sender')
-  if (typeof message.to !== 'string' || !message.to) blocked('invalid-recipient')
+  // A texting app's copy ("Custom") may name neither party; '' until withRecordParties fills it.
+  const app = o.messageType === 'Custom'
+  if (app) {
+    message.from ??= ''
+    message.to ??= ''
+  }
+  if (!(app && message.from === '') && (typeof message.from !== 'string' || !E164.test(message.from))) blocked('invalid-sender')
+  if (!(app && message.to === '') && (typeof message.to !== 'string' || !message.to)) blocked('invalid-recipient')
   timestampMs(message.dateAdded, 'message-time')
   if (inboundSmsKind(o, true) === null) blocked('not-inbound-sms')
   return {message, evidenceRef: 'ghl:' + input.kid + ':' + createHash('sha256').update(raw).digest('hex')}
@@ -367,22 +374,38 @@ export function resolveInboundDestination(original: ParsedInboundMessage, messag
 }
 
 /**
+ * HighLevel signs a texting app's text with no `to` and no `from`. Only an app-account receipt may
+ * stand in: it gives the name, the message record gives the sender.
+ */
+function withRecordParties(signed: ParsedInboundMessage, message: ExactObservation<CrmMessageRecord>,
+                           delivery: InboundDeliveryReceipt | null | undefined): ParsedInboundMessage {
+  if (signed.from && signed.to) return signed
+  if (delivery?.kind !== 'inbound-app-account') blocked('app-copy-needs-app-account-receipt')
+  const from = signed.from || message.record.from
+  if (typeof from !== 'string' || !E164.test(from)) blocked('invalid-sender')
+  const to = signed.to || delivery.recipientLabel
+  if (!signed.to && !isLabeledRecipient(to)) blocked('opaque-recipient-label-mismatch')
+  return {...signed, from, to}
+}
+
+/**
  * Full signed InboundMessage -> exact CRM join. Returns the message fact for
  * the existing events.incoming() gate (after the caller adds independent
  * permission/ownership facts); does not claim or send.
  */
 export function joinSignedInboundMessage(input: JoinSignedInboundInput): InboundJoinResult {
   const nowMs = input.nowMs ?? Date.now()
-  const {message: original, evidenceRef: webhookEvidenceRef} = verifySignedInboundMessage(input)
-  const at = timestampMs(original.dateAdded, 'message-time')
+  const {message: signed, evidenceRef: webhookEvidenceRef} = verifySignedInboundMessage(input)
+  const at = timestampMs(signed.dateAdded, 'message-time')
   if (at < nowMs - LIVE_WINDOW_PAST || at > nowMs + LIVE_WINDOW_FUTURE) blocked('inbound-message-outside-live-window')
-  if (typeof input.route?.locationId !== 'string' || input.route.locationId !== original.locationId ||
+  if (typeof input.route?.locationId !== 'string' || input.route.locationId !== signed.locationId ||
       typeof input.route.campaignId !== 'string' || !input.route.campaignId ||
       !Number.isSafeInteger(input.route.revision) || input.route.revision < 1 ||
       typeof input.route.pilot !== 'boolean') blocked('invalid-route-scope')
   const message = fresh(input.message, 'message', nowMs, at)
   const conversation = fresh(input.conversation, 'conversation', nowMs, at)
   if (input.delivery && input.delivery.evidenceRef === conversation.evidenceRef) blocked('delivery-receipt-must-be-separate')
+  const original = withRecordParties(signed, message, input.delivery)
   exactJoin(original, message, conversation)
   const target = resolveInboundDestination(original, message, input.route, input.delivery, nowMs)
   if (target === null) return {decision: 'ignore', reason: 'different-receiving-line'}

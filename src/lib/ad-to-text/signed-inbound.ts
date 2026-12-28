@@ -149,9 +149,11 @@ export function resolveSignedInboundRoute(db: DB, p: Profile, message: {to: stri
   // Two literal recipients must agree. A label on either side needs an
   // independent delivery to select the line. The exact join below still
   // verifies the receipt's identity, freshness, evidence and SMS subtype.
-  const recipients = [message.to, recordTo === undefined ? message.to : recordTo];
-  const direct = E164.test(message.to) && recipients[1] === message.to;
-  let line = message.to;
+  // A texting app's copy signs no `to` (''): the app record's name and the posted record decide.
+  const signedTo = message.to || (delivery?.kind === 'inbound-app-account' ? delivery.recipientLabel : '');
+  const recipients = [signedTo, recordTo === undefined ? signedTo : recordTo];
+  const direct = E164.test(signedTo) && recipients[1] === signedTo;
+  let line = signedTo;
   if (!direct) {
     if (!delivery || !isLabeledRecipient(delivery.recipientLabel) ||
         !recipients.includes(delivery.recipientLabel)) return null;
