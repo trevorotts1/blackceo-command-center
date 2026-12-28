@@ -90,7 +90,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     requireThat(delegated||await verifyCsrfToken(cookie),'Refresh your page to start.',403);
     return json(db.transaction(()=>{
      const data=list(db,p,query.get('campaignId'),csrf);
-     if(data.run && ['Building','Needs attention'].includes(data.run.status)){
+     if(data.run && !data.run.held && ['Building','Needs attention'].includes(data.run.status)){
        data.run.issue=workflowReviewHint(db,p,data.run.id)??data.run.issue;
      }
      return {...data,transfer:transferInfo(db,campaign(db,p,data.draft.id))};
