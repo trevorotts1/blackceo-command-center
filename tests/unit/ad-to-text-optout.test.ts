@@ -92,6 +92,21 @@ test('a discount is a price, not a stop signal',()=>{
  assert.equal(verdict('take 2 off'),'unsure');
 });
 
+test('each line and sentence is judged on its own too',()=>{
+ for(const words of ['stop texting me','STOP','please remove me','take my number off','can I stop by?',"I'm done."]){
+  const end=/[.?]$/.test(words)?words:`${words}.`;
+  for(const body of [`Hello there. ${end}`,`${end} Thank you so much for all of your help today.`,
+    `I saw the 50% off deal. ${end}`,`${end} What time do you open on Saturday?`,`Hello there\n${words}\nthank you`,
+    `Is it $20.00? ${end} See www.example.com/a.html`])assert.notEqual(verdict(body),'ordinary',body);
+ }
+ // One sentence records a stop only where main records the whole text.
+ assert.equal(verdict('STOP. Thanks a lot for everything you did'),'stop');
+ assert.equal(verdict('Thanks a lot. STOP'),'asked');
+ for(const body of ['Hi there. How much is it? Thank you.','Is Dr. Lee in? I want to book at 5 p.m. on Friday.',
+   'It is $20.00 a session.\nSee you at 12 St. Paul St. tomorrow! Great.',
+   'I filled out www.example.com/offer.html; can you check it?'])assert.equal(verdict(body),'ordinary',body);
+});
+
 test('the inbound gate uses the shared rule',()=>{
  const campaign={companyId:'c',locationId:'l',campaignId:'k',revision:1,prefix:'BR7K',number:'+12025550123'};
  const event={companyId:'c',locationId:'l',to:campaign.number,channel:'SMS',direction:'inbound',

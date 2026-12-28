@@ -333,10 +333,26 @@ function signal(plain) {
     || /(?![a-z])\p{L}/u.test(plain); // a script the rule cannot read
 }
 
-/** "stop" is recorded; "asked" and "unsure" hold the contact; "ordinary" is answered.
+// A line or sentence ends at a break, or at . ! ? ; before a space: not inside a price or a web address, and not
+// after an abbreviation or an initial.
+const BOUNDARY = /[\r\n\u2028\u2029]+|(?<=[.!?;])(?<!(?<![\p{L}\p{N}])(?:mr|mrs|ms|dr|dra|lic|st|ave|apt|blvd|rd|sr|jr|sra|srta|vs|etc|approx|[a-hj-z])\.)[ \t\xa0]+/iu;
+const STRICTEST = ['stop', 'asked', 'unsure', 'ordinary'];
+
+/** "stop" is recorded; "asked" and "unsure" hold the contact; "ordinary" is answered. The whole text is
+ * judged, and each line and sentence on its own; the strictest answer wins. A sentence alone records a
+ * stop only where main's own rule records the whole text.
  * @param {unknown} body @returns {'stop'|'asked'|'unsure'|'ordinary'} */
 export function verdict(body) {
   if (typeof body !== 'string') return 'ordinary';
+  const whole = judge(body), parts = body.split(BOUNDARY);
+  if (parts.length === 1) return whole;
+  let worst = STRICTEST[Math.min(...parts.filter(part => part.trim()).map(part => STRICTEST.indexOf(judge(part))), 3)];
+  if (worst === 'stop' && !MAIN.test(body)) worst = 'asked';
+  return STRICTEST.indexOf(worst) < STRICTEST.indexOf(whole) ? worst : whole;
+}
+
+/** @returns {'stop'|'asked'|'unsure'|'ordinary'} */
+function judge(body) {
   const plain = cleaned(body);
   if (optedOut(body)) return MAIN.test(body) || ALONE.test(bare(words(foreignAsWord(plain)))) ? 'stop' : 'asked';
   return MAIN.test(body) || signal(words(plain)) ? 'unsure' : 'ordinary';
