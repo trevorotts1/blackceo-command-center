@@ -99,7 +99,9 @@ test('native exports distinguish declining a name from declining the offer and e
       assert.match(instructions, /six turns stay unresolved, pause and hand over/);
       assert.match(instructions, /Pricing is unavailable. Do not quote a price/);
       assert.doesNotMatch(instructions, /price Pending owner decision/);
-      assert.match(priced.get(name)!, /approved price \$49/);
+      assert.match(priced.get(name)!, /Saved price, not approved \(do not state it\): "\$49"/);
+      assert.match(instructions, /no reply may be sent/);
+      assert.doesNotMatch(priced.get(name)!, /State the approved price/);
     }
   }
 });
@@ -182,7 +184,14 @@ const orderFiles = ['Other-AI-Playbook.md', 'automation/workflow.md', 'agent/con
 function assertReadOnly(entries: Map<string, string>) {
   for (const name of orderFiles) assert.match(entries.get(name)!, readOnly, name);
   const playbook = entries.get('Other-AI-Playbook.md')!;
-  assert.match(playbook.split('\n\n')[1], readOnly);
+  assert.match(playbook.split('\n\n')[1], /^## Your task right now$/);
+  assert.match(playbook.split('\n\n')[2], readOnly);
+  assert.match(playbook, /## Reference only, do not perform: recover interrupted work\n\n\*\*STOP\./);
+  assert.doesNotMatch(playbook, /## Recover interrupted work|Work is active|authorizes a transfer/);
+  assert.match(playbook, /only route to authority: the registered owner approves the plan inside Command Center, then chooses Transfer installation/);
+  assert.match(playbook, /Everything below this block is inactive, including "Recover interrupted work"/);
+  assert.match(playbook, /This package carries no name or sign-in for that account/);
+  assert.match(JSON.parse(entries.get('evidence/installation.json')!).readOnly, readOnly);
   assert.doesNotMatch(playbook, liveOrder);
   assert.doesNotMatch(playbook, /Work in the signed-in|Complete the entire implementation|## Complete the implementation|## Final phase only/);
   assert.match(playbook, /## Reference only, do not perform: the implementation/);
@@ -216,7 +225,7 @@ test('a draft packet is read-only, has no glued text and says what is left out a
   assertReadOnly(entries);
   const playbook = entries.get('Other-AI-Playbook.md')!;
   assert.match(playbook, /STOP\. This campaign is an unapproved draft\./);
-  assert.match(playbook, /choose Transfer installation/);
+  assert.match(playbook, /then chooses Transfer installation there/);
   assert.doesNotMatch(playbook, /attached|in the brief\.|direct booking or sales actions|Pending creation\.|same-name object/);
   assert.match(playbook, /reused only on an exact match/);
   assert.match(playbook, /This goal has no booking or sales action/);
@@ -232,13 +241,41 @@ test('a draft packet is read-only, has no glued text and says what is left out a
   for (const [name, content] of entries) {
     if (name.endsWith('.md')) assert.doesNotMatch(content, /\.\./, name);
   }
+  for (const name of orderFiles) {
+    assert.match(entries.get(name)!, /No facts or price are approved yet, so no reply may be sent/, name);
+    assert.doesNotMatch(entries.get(name)!, /State the approved price|If a booking requires it|Private pilot: claim only/, name);
+  }
+  assert.match(playbook, /Deliver now: nothing in the account.*Return only the provided return\.json/);
+  // every file in the ZIP is named in the playbook
+  for (const name of entries.keys()) assert.ok(playbook.includes(name.startsWith('page/') ? 'page/' : name === 'Other-AI-Playbook.md' ? 'This playbook' : name), name);
+});
+
+test('a pilot packet states the test-contact limit the claim enforces, without contact IDs', async () => {
+  setup(db);
+  const pilot = { ...owner, pilotOnly: true, pilotContactIds: ['secret-pilot-contact'] };
+  const entries = files(await exportCampaign(db, pilot, create(db, pilot, saved)));
+  assert.match(entries.get('automation/workflow.md')!, /claim only the approved pilot test contacts\. .*refuses every other contact/);
+  assert.doesNotMatch([...entries.values()].join('\n'), /secret-pilot-contact/);
+});
+
+test('a reference-only responder packet marks every order file and its recovery section', async () => {
+  setup(db);
+  const external = { ...owner, conversationResponder: 'openclaw' as const };
+  const entries = files(await exportCampaign(db, external, create(db, external, saved)));
+  for (const name of orderFiles) assert.match(entries.get(name)!, readOnly, name);
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook.split('\n\n')[1], /^## Your task right now$/);
+  assert.match(playbook.split('\n\n')[2], readOnly);
+  assert.match(playbook, /There is no route to authority through this package/);
+  assert.doesNotMatch(playbook, /Transfer installation|holding a transfer/);
+  assert.match(playbook, /do not perform: recover interrupted work\n\n\*\*STOP\./);
 });
 
 test('an approved download with no open transfer is read-only in every file that gives orders', async () => {
   const { packet } = approvedPlan();
   const entries = await packet();
   assertReadOnly(entries);
-  assert.match(entries.get('Other-AI-Playbook.md')!, /belongs to the existing worker/);
+  assert.match(entries.get('Other-AI-Playbook.md')!, /approval recorded in brief\.json is not authority for you/);
 });
 
 test('an open unexpired transfer is the one state with full instructions', async () => {
@@ -252,6 +289,13 @@ test('an open unexpired transfer is the one state with full instructions', async
   assert.match(playbook, /This is a transfer/);
   assert.match(playbook, /Accepting a transfer needs all nine/);
   assert.match(playbook, /Live authority comes only from the open transfer, until/);
+  assert.match(playbook.split('\n\n')[1], /^## Your task right now$/);
+  assert.match(playbook.split('\n\n')[2], /^\*\*Work is active\.\*\* Transfer open-handoff hands you revision 1 of this plan until /);
+  assert.match(playbook, /- Limits: only this campaign, revision, location and receiving line/);
+  assert.match(playbook, /Spending cap 0 cents; paid generation is not approved/);
+  assert.match(playbook, /## Recover interrupted work\n\n- /);
+  assert.match(playbook, /State the approved price: "Free test\. No sale"/);
+  assert.doesNotMatch(playbook, /no reply may be sent|Everything below this block is inactive/);
   for (const name of orderFiles) assert.doesNotMatch(entries.get(name)!, /STOP\./, name);
   db.prepare("UPDATE ats_transfer SET expires=1 WHERE id='open-handoff'").run();
   assertReadOnly(await packet());
