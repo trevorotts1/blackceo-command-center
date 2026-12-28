@@ -196,8 +196,9 @@ function installedRevision(dir, env) {
   return id;
 }
 
-// Additional mode for an independently approved, signed pilot cutover.
-// Intake remains closed. No production packet or trust anchor from argv.
+// Both signed modes for an independently approved pilot cutover. The packet is
+// always held; only main() admits new builds, in --start-signed-open.
+// No production packet or trust anchor from argv.
 function signedHeld(ctx, env, manifest) {
   phase = 'paired release and registered profile';
   const {board, folder, settings, visits, who, scope, raw} = ctx;
@@ -274,7 +275,7 @@ function checkSource() {
 function main() {
   process.umask(0o077);
   const [mode,board] = process.argv.slice(2);
-  check(process.argv.length === 4 && ['--start-disabled','--start-signed-held'].includes(mode));
+  check(process.argv.length === 4 && ['--start-disabled','--start-signed-held','--start-signed-open'].includes(mode));
   check(!process.execArgv.length && !process.env.NODE_OPTIONS && !process.env.NODE_PATH);
   check(typeof process.execve === 'function' && process.getuid() !== 0);
   check(!/vitest|node:test|\.test\.ts/.test(process.execPath + ' ' + cc));
@@ -287,12 +288,13 @@ function main() {
   checkSource();
   const manifest = verifyBuild(clean);
   verifyBinding(ctx);
-  const release = mode === '--start-signed-held' ? signedHeld(ctx,clean,manifest) : {};
+  const release = mode === '--start-disabled' ? {} : signedHeld(ctx,clean,manifest);
   phase = 'final isolation and loopback startup';
   checkSource();
   check(!exists(path.join(board,'mission-control.lock')) && !exists(path.join(board,'blocked.json')));
   const env = {...clean, ...release,
-    AD_TO_TEXT_ISOLATED_HOST:'1', AD_TO_TEXT_PILOT_ONLY:'1', AD_TO_TEXT_STOP_BUILDS:'1',
+    AD_TO_TEXT_ISOLATED_HOST:'1', AD_TO_TEXT_PILOT_ONLY:'1',
+    AD_TO_TEXT_STOP_BUILDS: mode === '--start-signed-open' ? '0' : '1',
     MC_CSRF_COOKIE_SECRET:randomBytes(32).toString('hex'),
     MC_INTERVIEW_COOKIE_SECRET:randomBytes(32).toString('hex'),
   };

@@ -1,6 +1,6 @@
 # Run a private Ad to Text pilot connector
 
-Use this entry point only on a dedicated Command Center worktree with the isolated host instrumentation and middleware. Keep the standard dashboard and its listener, env files, supervisor and gateway intact. This command starts one foreground Next production process on loopback port 4087. It never opens intake, updates existing phone settings, provisions network routes, loads general credentials or starts other services.
+Use this entry point only on a dedicated Command Center worktree with the isolated host instrumentation and middleware. Keep the standard dashboard and its listener, env files, supervisor and gateway intact. This command starts one foreground Next production process on loopback port 4087. It admits new builds only in the explicit `--start-signed-open` mode below. It never updates existing phone settings, provisions network routes, loads general credentials or starts other services.
 
 ## Disabled startup
 
@@ -24,7 +24,19 @@ Install the independently trusted Ed25519 SubjectPublicKeyInfo public PEM at the
 env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" "$NODE" scripts/ad-to-text-pilot.cjs --start-signed-held "$BOARD"
 ```
 
-Signed mode enables the verified pilot connector with AD_TO_TEXT_STOP_BUILDS=1. It can authenticate authorized pilot services. A hold blocks new builds only. Existing authorized operations may still run. Use the separate supervised cutover process for any decision to admit new traffic. There is no production mode or intake override here.
+Held mode enables the verified pilot connector with AD_TO_TEXT_STOP_BUILDS=1 and is the normal choice. It can authenticate authorized pilot services. A hold blocks new builds only. Existing authorized operations may still run. There is no production mode here.
+
+### Open intake for an attended session
+
+This needs the owner's explicit go for this session, quoted in the ledger before the command runs. A successful signed-held start must come first. Before opening, confirm that no unfinished run is waiting, because a worker can claim it as soon as intake opens. Stop the held server with Ctrl-C, then run:
+
+```sh
+env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" "$NODE" scripts/ad-to-text-pilot.cjs --start-signed-open "$BOARD"
+```
+
+This mode runs every signed-held check on the same signed packet and differs only in setting AD_TO_TEXT_STOP_BUILDS=0. Record the command in the ledger. After signing in again, open `/ad-to-text/board` and confirm that the "Campaign builds are paused" banner is absent. Do not probe submit to test it: an accepted request starts a real build.
+
+To close, pause the campaign in the product and stop the worker once idle. Stop the open server with Ctrl-C, start again with `--start-signed-held`, and confirm that the banner is back. In an emergency, stopping the server alone closes intake.
 
 ### Protected preview
 
