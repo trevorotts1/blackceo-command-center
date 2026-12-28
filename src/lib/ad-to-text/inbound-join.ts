@@ -124,6 +124,8 @@ export interface JoinSignedInboundInput extends VerifySignedInboundInput {
   message: ExactObservation<CrmMessageRecord>
   conversation: ExactObservation<CrmConversationRecord>
   delivery?: InboundDeliveryReceipt | null
+  /** The CRM opt-out readback, which the message itself may not show. */
+  optOut?: boolean
 }
 
 export interface JoinedInboundEvent {
@@ -170,6 +172,8 @@ const LIVE_WINDOW_PAST = 120_000
 const LIVE_WINDOW_FUTURE = 5_000
 const OBSERVATION_PAST = 120_000
 const MAX_BODY = 65_536
+/** A stop is recorded however late it arrives; every other text keeps the age limits above. */
+export const STOP = /^\s*(stopall|stop|unsubscribe|cancel|end|quit)\b/i
 
 function blocked(reason: string): never {
   throw new InboundJoinBlocked(reason)
@@ -234,14 +238,15 @@ function timestampMs(value: unknown, label: string): number {
   return ms
 }
 
-function fresh<T>(observation: ExactObservation<T> | undefined | null, label: string, nowMs: number, at: number): ExactObservation<T> {
+function fresh<T>(observation: ExactObservation<T> | undefined | null, label: string, nowMs: number, at: number,
+                  maxAge = OBSERVATION_PAST): ExactObservation<T> {
   if (!observation || typeof observation.evidenceRef !== 'string' || !observation.evidenceRef.trim()) {
     blocked('missing-' + label + '-evidence')
   }
   if (typeof observation.observedAtMs !== 'number' || !Number.isInteger(observation.observedAtMs)) {
     blocked('invalid-' + label + '-observation-time')
   }
-  if (observation.observedAtMs < nowMs - OBSERVATION_PAST || observation.observedAtMs > nowMs + LIVE_WINDOW_FUTURE ||
+  if (observation.observedAtMs < nowMs - maxAge || observation.observedAtMs > nowMs + LIVE_WINDOW_FUTURE ||
       observation.observedAtMs < at - LIVE_WINDOW_FUTURE) blocked('stale-' + label + '-observation')
   if (!observation.record || typeof observation.record !== 'object') blocked('missing-' + label + '-record')
   return observation
@@ -332,7 +337,7 @@ export function exactJoin(original: ParsedInboundMessage, message: ExactObservat
  */
 export function resolveInboundDestination(original: ParsedInboundMessage, message: ExactObservation<CrmMessageRecord>,
                                            route: InboundRoute, delivery: InboundDeliveryReceipt | null | undefined,
-                                           nowMs: number): string | null {
+                                           nowMs: number, maxAge = OBSERVATION_PAST): string | null {
   if (!route || typeof route.number !== 'string' || !E164.test(route.number)) blocked('invalid-route-number')
   const target = route.number
   const record = message.record
@@ -348,7 +353,7 @@ export function resolveInboundDestination(original: ParsedInboundMessage, messag
   const at = timestampMs(original.dateAdded, 'message-time')
   if (!delivery) blocked('inbound-label-line-receipt-missing')
   fresh({evidenceRef: delivery.evidenceRef, observedAtMs: delivery.observedAtMs, record: delivery as unknown as object},
-        'delivery', nowMs, at)
+        'delivery', nowMs, at, maxAge)
   if (delivery.kind !== 'inbound-sms-destination' || delivery.channel !== 'SMS' || delivery.direction !== 'inbound') {
     blocked('inbound-label-line-receipt-invalid')
   }
@@ -370,16 +375,20 @@ export function joinSignedInboundMessage(input: JoinSignedInboundInput): Inbound
   const nowMs = input.nowMs ?? Date.now()
   const {message: original, evidenceRef: webhookEvidenceRef} = verifySignedInboundMessage(input)
   const at = timestampMs(original.dateAdded, 'message-time')
-  if (at < nowMs - LIVE_WINDOW_PAST || at > nowMs + LIVE_WINDOW_FUTURE) blocked('inbound-message-outside-live-window')
+  // The record is read before exactJoin proves it is this message; it can only lift an age limit.
+  const stop = input.optOut === true || STOP.test(original.body) || original.status === 'opt_out' ||
+    input.message?.record?.status === 'opt_out'
+  if ((!stop && at < nowMs - LIVE_WINDOW_PAST) || at > nowMs + LIVE_WINDOW_FUTURE) blocked('inbound-message-outside-live-window')
+  const maxAge = stop ? Infinity : OBSERVATION_PAST
   if (typeof input.route?.locationId !== 'string' || input.route.locationId !== original.locationId ||
       typeof input.route.campaignId !== 'string' || !input.route.campaignId ||
       !Number.isSafeInteger(input.route.revision) || input.route.revision < 1 ||
       typeof input.route.pilot !== 'boolean') blocked('invalid-route-scope')
-  const message = fresh(input.message, 'message', nowMs, at)
-  const conversation = fresh(input.conversation, 'conversation', nowMs, at)
+  const message = fresh(input.message, 'message', nowMs, at, maxAge)
+  const conversation = fresh(input.conversation, 'conversation', nowMs, at, maxAge)
   if (input.delivery && input.delivery.evidenceRef === conversation.evidenceRef) blocked('delivery-receipt-must-be-separate')
   exactJoin(original, message, conversation)
-  const target = resolveInboundDestination(original, message, input.route, input.delivery, nowMs)
+  const target = resolveInboundDestination(original, message, input.route, input.delivery, nowMs, maxAge)
   if (target === null) return {decision: 'ignore', reason: 'different-receiving-line'}
   const record = message.record
   return {
