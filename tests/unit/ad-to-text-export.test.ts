@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { getDb } from '../../src/lib/db';
 import { exportCampaign } from '../../src/lib/ad-to-text/export';
-import { setup, create, campaign as load, run, type Campaign, type Profile } from '../../src/lib/ad-to-text/store';
-import { submit } from '../../src/lib/ad-to-text/jobs';
+import { setup, create, campaign as load, run, digest, type Campaign, type Profile } from '../../src/lib/ad-to-text/store';
+import { command, submit } from '../../src/lib/ad-to-text/jobs';
+import { transfer } from '../../src/lib/ad-to-text/transfer';
 
 const db = getDb();
 const profile: Profile = {
@@ -175,61 +176,118 @@ const saved = {
 };
 const liveOrder = /verify the first reply and report the actual live status/;
 
-test('a draft packet forbids live work, has no glued text and says what is left out and what returns', async () => {
+const readOnly = /STOP\. .*Read-only reference: do not create, change, publish or send anything in the account/;
+const orderFiles = ['Other-AI-Playbook.md', 'automation/workflow.md', 'agent/conversation.md'];
+
+function assertReadOnly(entries: Map<string, string>) {
+  for (const name of orderFiles) assert.match(entries.get(name)!, readOnly, name);
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook.split('\n\n')[1], readOnly);
+  assert.doesNotMatch(playbook, liveOrder);
+  assert.doesNotMatch(playbook, /Work in the signed-in|Complete the entire implementation|## Complete the implementation|## Final phase only/);
+  assert.match(playbook, /## Reference only, do not perform: the implementation/);
+}
+
+function approvedPlan() {
   setup(db);
   const draft = create(db, owner, saved);
-  const entries = files(await exportCampaign(db, owner, draft));
+  submit(db, draft, owner, { revision: draft.revision, approvals, capCents: 0 });
+  const current = () => load(db, owner, draft.id);
+  const row = () => run(db, current().runId)!;
+  const packet = async () => files(await exportCampaign(db, owner, current(), row()));
+  const job = JSON.parse(row().job);
+  // The installer saved a page; no installer work is in progress.
+  const built = (change: object = {}) => {
+    db.prepare("UPDATE ats_run SET job=?, bindings=?, status='Built', untilMs=0 WHERE id=?")
+      .run(JSON.stringify({ ...job, ...change }), JSON.stringify({ fragment: '<section>saved</section>' }), row().id);
+    db.prepare("UPDATE ats_campaign SET status='Built' WHERE id=?").run(draft.id);
+  };
+  const handoff = (id: string, expires = Date.now() + 60_000, state = 'open', receipt: object = {}) =>
+    db.prepare('INSERT INTO ats_transfer VALUES(?,?,?,?,?,?,?)').run(id, draft.id, row().revision, job.planDigest, expires, state,
+      JSON.stringify({ owner: digest(owner.ownerSubject), runId: row().id, workspaceId: owner.workspaceId, ...receipt }));
+  const act = (action: string, body: object) =>
+    transfer(db, owner, current(), action, { revision: current().revision, ...body });
+  return { draft, job, current, row, packet, built, handoff, act };
+}
+
+test('a draft packet is read-only, has no glued text and says what is left out and what returns', async () => {
+  setup(db);
+  const entries = files(await exportCampaign(db, owner, create(db, owner, saved)));
+  assertReadOnly(entries);
   const playbook = entries.get('Other-AI-Playbook.md')!;
-  assert.match(playbook.split('\n\n')[1], /STOP\. This campaign is an unapproved draft\. Do not create, change, publish or send/);
-  assert.doesNotMatch(playbook, liveOrder);
-  assert.doesNotMatch(playbook, /Work in the signed-in/);
-  for (const name of ['automation/workflow.md', 'agent/conversation.md']) {
-    assert.match(entries.get(name)!, /unapproved draft\. Reference only/, name);
-  }
-  assert.doesNotMatch(playbook, /attached|in the brief\.|direct booking or sales actions|Pending creation\./);
+  assert.match(playbook, /STOP\. This campaign is an unapproved draft\./);
+  assert.match(playbook, /choose Transfer installation/);
+  assert.doesNotMatch(playbook, /attached|in the brief\.|direct booking or sales actions|Pending creation\.|same-name object/);
+  assert.match(playbook, /reused only on an exact match/);
   assert.match(playbook, /This goal has no booking or sales action/);
   assert.match(playbook, /They are not in this package/);
   assert.match(playbook, /## Left out on purpose/);
   assert.match(playbook, /Test contacts are not included/);
   assert.match(playbook, /10 characters from ABCDEFGHJKLMNPQRSTUVWXYZ23456789/);
-  assert.match(playbook, /instructions only \(transferId null\), so Command Center will not import/);
+  assert.match(playbook, /Command Center will not import any file from it/);
+  assert.match(playbook, /status goes in publication and firstReply/);
   assert.match(playbook, /firstReply is unconfirmed or verified/);
+  assert.match(playbook, /Inside return\.json itself/);
+  assert.doesNotMatch(playbook, /only return\.json (can be|is) imported|needs all nine/);
   for (const [name, content] of entries) {
     if (name.endsWith('.md')) assert.doesNotMatch(content, /\.\./, name);
   }
 });
 
-test('an approved plan gets full instructions, and loses them when the approval expires', async () => {
-  setup(db);
-  const draft = create(db, owner, saved);
-  submit(db, draft, owner, { revision: draft.revision, approvals, capCents: 0 });
-  const current = () => load(db, owner, draft.id);
-  const packet = async () => files(await exportCampaign(db, owner, current(), run(db, current().runId)));
+test('an approved download with no open transfer is read-only in every file that gives orders', async () => {
+  const { packet } = approvedPlan();
+  const entries = await packet();
+  assertReadOnly(entries);
+  assert.match(entries.get('Other-AI-Playbook.md')!, /belongs to the existing worker/);
+});
 
-  const approved = await packet();
-  const playbook = approved.get('Other-AI-Playbook.md')!;
-  assert.match(playbook, /Work in the signed-in Convert and Flow Go High Level location/);
+test('an open unexpired transfer is the one state with full instructions', async () => {
+  const { built, handoff, packet, job } = approvedPlan();
+  built({ originalExpiry: job.expires, expires: 1 });
+  handoff('open-handoff');
+  const entries = await packet();
+  const playbook = entries.get('Other-AI-Playbook.md')!;
   assert.match(playbook, liveOrder);
-  assert.match(playbook, /does not hand over control/);
-  assert.doesNotMatch(playbook, /STOP\./);
-  assert.doesNotMatch(approved.get('automation/workflow.md')!, /Reference only/);
-  assert.ok(JSON.parse(approved.get('brief.json')!).approvals.expires);
+  assert.match(playbook, /paste the saved installation fragment/);
+  assert.match(playbook, /This is a transfer/);
+  assert.match(playbook, /Accepting a transfer needs all nine/);
+  assert.match(playbook, /Live authority comes only from the open transfer, until/);
+  for (const name of orderFiles) assert.doesNotMatch(entries.get(name)!, /STOP\./, name);
+  db.prepare("UPDATE ats_transfer SET expires=1 WHERE id='open-handoff'").run();
+  assertReadOnly(await packet());
+});
 
-  const r = run(db, current().runId)!;
-  const job = JSON.parse(r.job);
-  const write = (change: object) => db.prepare('UPDATE ats_run SET job=?, bindings=? WHERE id=?')
-    .run(JSON.stringify({ ...job, ...change }), JSON.stringify({ fragment: '<section>saved</section>' }), r.id);
-  write({});
-  db.prepare("INSERT INTO ats_transfer VALUES(?,?,?,?,?,'open',?)")
-    .run('fixture-transfer', draft.id, r.revision, job.planDigest, Date.now() + 60_000, '{}');
-  const handed = (await packet()).get('Other-AI-Playbook.md')!;
-  assert.match(handed, /paste the saved installation fragment/);
-  assert.match(handed, /This is a transfer/);
-  assert.doesNotMatch(handed, /does not hand over control|STOP\./);
+test('a campaign the owner paused while the installer was building is read-only', async () => {
+  const { current, packet, row } = approvedPlan();
+  command(db, owner, { command: 'pause', campaignId: current().id, revision: current().revision });
+  assert.equal(JSON.parse(row().job).command, 'install');
+  assertReadOnly(await packet());
+});
 
-  db.prepare('DELETE FROM ats_transfer WHERE id=?').run('fixture-transfer');
-  write({ originalExpiry: job.expires, expires: 1 });
-  const expired = (await packet()).get('Other-AI-Playbook.md')!;
-  assert.match(expired, /STOP\. No current installation approval covers this package/);
-  assert.doesNotMatch(expired, liveOrder);
+test('a used or revoked transfer is read-only while it awaits reconcile or acceptance', async () => {
+  for (const spend of ['import', 'cancel-transfer']) {
+    const { built, handoff, packet, act } = approvedPlan();
+    built();
+    handoff(spend);
+    const issued = JSON.parse((await packet()).get('return.json')!);
+    act(spend, spend === 'import' ? { receipt: issued } : { transferId: spend });
+    for (const state of ['reconcile', 'reviewed']) {
+      db.prepare('UPDATE ats_transfer SET state=? WHERE id=?').run(state, spend);
+      assertReadOnly(await packet());
+    }
+  }
+});
+
+test('accepting a returned transfer after expiry neither restores orders nor moves the approval expiry', async () => {
+  const { job, built, handoff, packet, act, row } = approvedPlan();
+  built({ originalExpiry: job.expires, expires: 1 });
+  const bindings = Object.fromEntries(['funnelFolderId', 'mediaFolderId', 'workflowFolderId', 'funnelId', 'stepId',
+    'pageId', 'agentId', 'workflowId'].map(key => [key, 'adopted-' + key]));
+  handoff('adopted', Date.now() + 60_000, 'reviewed',
+    { reviewed: Date.now(), bindings: { ...bindings, url: 'https://example.invalid' + job.answers.path } });
+  act('accept', { transferId: 'adopted' });
+  assert.equal(JSON.parse(row().job).adoptionOnly, true);
+  const entries = await packet();
+  assertReadOnly(entries);
+  assert.equal(JSON.parse(entries.get('brief.json')!).approvals.expires, new Date(job.expires).toISOString());
 });

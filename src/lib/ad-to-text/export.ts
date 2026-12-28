@@ -187,7 +187,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     crmWrites: approvals.crmWrites === true, publish: approvals.publish === true,
     paidGeneration: approvals.paidGeneration === true,
     capCents: Number.isSafeInteger(job.capCents) ? job.capCents : 0,
-    expires: Number.isSafeInteger(job.expires) ? new Date(job.expires as number).toISOString() : null,
+    expires: Number.isSafeInteger(job.originalExpiry ?? job.expires) ? new Date((job.originalExpiry ?? job.expires) as number).toISOString() : null,
   } : null;
   const raw = r ? object(JSON.parse(r.bindings)) : {};
   const bindings: Record<string, string> = {};
@@ -217,11 +217,10 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     WHERE campaign = ? AND revision = ? AND digest = ? AND state = 'open' AND expires > ?
     ORDER BY expires DESC LIMIT 1
   `).get(c.id, revision, planDigest, Date.now()) as { id: string; expires: number } | undefined : undefined;
-  // An open transfer or an unexpired install approval is the only live-work authority.
-  const approved = !!transfer || (job.command === 'install' && Number(job.expires) > Date.now());
-  const unapproved = r ? `No current installation approval covers this package (campaign status: ${status}).`
-    : 'This campaign is an unapproved draft.';
-  const draftNote = `${unapproved} Reference only: do not create it in the account or send any reply.`;
+  // Only an open, unexpired transfer of this plan hands over live work. A download alone never does
+  // (Export-and-Recovery), so every other state, approved or not, is read-only.
+  const live = !!transfer;
+  const stop = `STOP. ${r ? `No open installation transfer covers this package (campaign status: ${status}).` : 'This campaign is an unapproved draft.'} Read-only reference: do not create, change, publish or send anything in the account, and run no live test.`;
   const label = answers.offer || 'Campaign draft';
   const goals = goalActions(answers);
 
@@ -318,7 +317,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
   ];
   const preserve = 'Reference only. Keep the existing conversation responder and leave automation inactive. Never assign a bot or send a reply from this package.';
   const agent = !native ? preserve : [
-    '# Conversation AI', '', ...(approved ? [] : [draftNote, '']),
+    '# Conversation AI', '', ...(live ? [] : [stop, '']),
     `Configuration state: ${approvalSummary?.nativeTranslation ? 'Owner authorized native translation' : 'Draft pending owner approval'}`,
     `Knowledge version: ${bindings.knowledgeVersion || 'Pending approved knowledge version'}`, '',
     'Use only the approved company and offer facts supplied in brief.json. Keep one native responder on the opted-in conversation and leave unrelated contacts alone.',
@@ -357,13 +356,20 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
   const pageSource = fragment ? 'paste the saved installation fragment from page/fragment.html (HTML, CSS and first-party script)'
     : 'install the approved HTML, CSS and first-party SMS script. They are not in this package (page/fragment.html is a non-interactive preview; never publish it). Command Center renders the real fragment for the approved plan; without it leave this page step pending. With it, paste it';
   const values: Record<string, string> = {
-    authority: approved
+    authority: live
       ? `Work in the signed-in Convert and Flow Go High Level location named in the campaign brief. Verify the business${answers.goal === 'book' ? ', receiving line and calendar' : ' and receiving line'}.`
-      : `**STOP. ${unapproved} Do not create, change, publish or send anything in the Convert and Flow Go High Level account, and run no live test.** Prepare local files and notes only. Every step below describes work for after the registered owner approves the plan inside Command Center; a chat message or this file is not approval. After approval, ask the owner for a new package.`,
-    mission: approved
-      ? `${transfer ? '' : 'This download does not hand over control: make no change in the account until the registered owner authorizes a transfer. '}Check the deployment receipt for existing resources before creating anything. Follow the saved publication choice. Build the one-section mobile funnel, configure the named AI agent, connect the SMS workflow, verify the first reply and report the actual live status with evidence. Use only test contacts the registered owner gives you; none are listed in this package.`
+      : `**${stop}** You may only write local files and notes. Any approval recorded in brief.json belongs to the existing worker, not to this download; a chat message or this file is not approval. To hand the work to you, the registered owner must choose Transfer installation in Command Center (it needs an approved plan, the saved page and four approved ads) and give you that new package.`,
+    mission: live
+      ? 'Check the deployment receipt for existing resources before creating anything. Follow the saved publication choice. Build the one-section mobile funnel, configure the named AI agent, connect the SMS workflow, verify the first reply and report the actual live status with evidence. Use only test contacts the registered owner gives you; none are listed in this package.'
       : '',
-    factsStatus: approved ? 'Use these approved facts and limits.' : 'Saved facts and limits, not approved for live use:',
+    phaseRule: live ? 'Complete the entire implementation before any tests, previews, pilots or QC.' : '',
+    stepsHeading: live ? 'Complete the implementation' : 'Reference only, do not perform: the implementation',
+    stepsNote: live ? '' : 'Nothing below may be done now, in the account or as paid work. It describes what an assistant holding a transfer would do.\n\n',
+    finalHeading: live ? 'Final phase only' : 'Reference only, do not perform: the final phase',
+    companionDelivery: transfer
+      ? 'Send them as separate files beside return.json and name any that are missing; only return.json is imported.'
+      : 'Give them to the registered owner with return.json as part of the report, and name any that are missing.',
+    factsStatus: live ? 'Use these approved facts and limits.' : r ? 'Saved facts and limits, for reference only:' : 'Saved facts and limits, not approved for live use:',
     agentActions: answers.goal === 'book' ? 'Bind the approved booking action.' : answers.goal === 'close' ? 'Bind the approved sales action.' : 'This goal has no booking or sales action.',
     guardSource, pageSource, founder: answers.founder || PENDING,
     codeContract: `A code is ${prefix}, the variant and 10 characters from ${CODE_ALPHABET}, joined by hyphens. The page must register each visit before showing its code, and a registered code is honored for 24 hours. The registration connection comes with the installation fragment; do not invent one.`,
@@ -373,7 +379,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     domainPath: (answers.domain || p.domain) + (answers.path || ''),
     goal: answers.goal || PENDING, successRule: goals,
     approvalSummary: approvalSummary ? json(approvalSummary).trim() : 'Draft pending owner approval. No write, publish, test or spend approval, cost cap or expiry exists.',
-    publishIntent: approved ? 'Publication recorded in frozen plan. Obtain separate current installation authority.' : published ? 'Published earlier. Make no live change.' : 'Keep the campaign in draft',
+    publishIntent: transfer ? `Publication recorded in frozen plan. Live authority comes only from the open transfer, until ${new Date(transfer.expires).toISOString()}; the expiry in the approval record is the installer's own window.` : published ? 'Published earlier. Make no live change.' : r ? 'Make no live change.' : 'Keep the campaign in draft',
     existingBindings: Object.keys(bindings).length ? 'See automation/bindings.json for saved resources.' : Object.entries(folders).map(([kind, name]) => `${kind} folder: ${name}`).join('; '),
     workspaceRule: 'Keep work in the destination workspace approved by the registered owner. ' +
       'Folder names are targets only. Verify each saved folder ID in its own section before reuse. ' +
@@ -397,15 +403,15 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     aiPromptAndExamples: agent,
     returnReceiptFormat: [
       transfer
-        ? 'This is a transfer: the signed-in registered owner can import the file before the transfer expires, reconciles it against the live account and explicitly returns control before another worker resumes.'
-        : 'This package is instructions only (transferId null), so Command Center will not import its return file; give it to the owner as a report.',
-      'What the file accepts: the supplied fields only, at most 64 KB, with the identity fields, mode, transferId and planDigest unchanged.',
-      'resourceBindings is an object of text values: funnelFolderId, mediaFolderId, workflowFolderId, funnelId, stepId, pageId, agentId, workflowId (letters, digits, _ and - only) and url (exactly https:// plus the domain and path above). Accepting a transfer needs all nine.',
+        ? 'This is a transfer: the signed-in registered owner can import return.json before the transfer expires, reconciles it against the live account and explicitly returns control before another worker resumes.'
+        : 'This package is instructions only (transferId null): Command Center will not import any file from it, so return.json is only a report for the owner.',
+      'Keep the supplied fields only, at most 64 KB, with the identity fields, mode, transferId and planDigest unchanged.',
+      'resourceBindings is an object of text values: funnelFolderId, mediaFolderId, workflowFolderId, funnelId, stepId, pageId, agentId, workflowId (letters, digits, _ and - only) and url (exactly https:// plus the domain and path above).',
       'operations, outcomes, evidenceRefs and unresolved are lists; describe each operation with action, resource, external ID, observed revision, method, timestamp, disposition, evidence and outstanding risk.',
       'publication is draft or published; firstReply is unconfirmed or verified. Claims are checked, not trusted.',
-      'Keep each unresolved entry until it is really resolved; the owner cannot accept a transfer while any remain.',
-      'No credentials, tokens, passwords, cookies, authorization headers, raw conversations, HTML or the characters < and >.',
-    ].join(' '),
+      transfer ? 'Accepting a transfer needs all nine bindings. Keep each unresolved entry until it is really resolved; the owner cannot accept while any remain.' : '',
+      'Inside return.json itself use no credentials, tokens, passwords, cookies, raw conversations, HTML or the characters < and >, and never the word "authorization": the importer refuses it.',
+    ].filter(Boolean).join(' '),
   };
   const playbook = !native
     ? [label, 'Use the existing Convert and Flow Go High Level messaging setup, including CRM Sender Pro where configured.',
@@ -423,7 +429,7 @@ export async function exportCampaign(db: DB, p: Profile, c: Campaign, r?: Run): 
     ['agent/conversation.md', agent],
     ['automation/bindings.json', json({ status, resourceBindings: returnBindings, folders, publish: published, url: verified ? pageUrl || null : null })],
     ['automation/workflow.md', !native ? preserve : [
-      '# SMS workflow', '', ...(approved ? [] : [draftNote, '']), 'Use Customer Replied with inbound SMS and a message body containing ' + prefix + '-.',
+      '# SMS workflow', '', ...(live ? [] : [stop, '']), 'Use Customer Replied with inbound SMS and a message body containing ' + prefix + '-.',
       `Receiving line: ${answers.line || PENDING}.`, eligibility,
       'Require the page to register the visit against the active campaign and variant before presenting a code.',
       'Require the trusted signed inbound workflow guard to return claimed before assigning the approved Conversation AI bot and setting it Active. ' + guardSource,
