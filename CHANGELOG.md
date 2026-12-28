@@ -1,3 +1,7 @@
+## [v8.0.95] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.94
+
+- Merge pull request #1170 from trevorotts1/batch/blackceo-command-center/20261228-142221-n1
+
 ## [v8.0.94] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.93
 
 - Merge batch #1168: #1166 Move fix (account guard verified, link move timeout 30s)
