@@ -105,6 +105,19 @@ test('a yes relayed by an agent from chat is refused',async()=>{
   assert.equal(again.status,'pending'); assert.notEqual(again.requestId,first.requestId);
 });
 
+test('the owner\'s own chat yes is refused: only the button counts',async()=>{
+  // The chat door records a chat id, never the owner's sign-in, so plant the record: a real
+  // button yes by the owner, changed only in that its source is a verified chat message.
+  const first=await approved();
+  const real=db.prepare('SELECT * FROM launch_approvals WHERE approval_id=?').get(row(first.requestId).approval_id);
+  const chat={...real,approval_id:'11111111-1111-4111-8111-111111111111',
+    source_message_ref:real.source_message_ref+':chat:telegram:'+p.ownerChatId+':55'};
+  const cols=Object.keys(chat);
+  db.prepare(`INSERT INTO launch_approvals (${cols.join()}) VALUES (${cols.map(()=>'?').join()})`).run(...cols.map(k=>chat[k]));
+  db.prepare('UPDATE approval_requests SET approval_id=? WHERE request_id=?').run(chat.approval_id,first.requestId);
+  assert.equal((await call()).status,'refused');
+});
+
 test('a signed-in teammate who is not the owner does not count',async()=>{
   const first=await call();
   assert.equal(approve(first.requestId,teammate).status,200);

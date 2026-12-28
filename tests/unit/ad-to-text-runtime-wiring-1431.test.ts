@@ -246,9 +246,11 @@ test('events/inbound classifier: exact marked envelope only, legacy stays legacy
   assert.equal(classifySignedInboundBody({schema:SIGNED_INBOUND_ENVELOPE_SCHEMA, signedInbound:null}), 'invalid');
 });
 
-test('edge6 keeps exactly 7 service roles and 21 destinations; no signed-inbound action or path', () => {
+test('edge6 keeps exactly 7 service roles and 22 destinations (setup-approval the 22nd); no signed-inbound action or path', () => {
   assert.equal(Object.entries(actions).filter(([, list]) => list.length > 0).length, 7);
-  assert.equal(Object.values(actions).reduce((n, list) => n + list.length, 0), 21);
+  assert.ok(actions.WRITER.includes('setup-approval'));
+  assert.equal(Object.values(actions).flat().filter(a => a !== 'setup-approval').length, 21, 'only setup-approval was added to the 21');
+  assert.equal(Object.values(actions).flat().length, 22);
   assert.equal(Object.values(actions).some(list => list.includes('signed-inbound')), false);
   assert.equal(existsSync('src/app/api/ad-to-text/signed-inbound'), false);
 });

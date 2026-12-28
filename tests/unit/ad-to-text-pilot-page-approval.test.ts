@@ -110,6 +110,12 @@ test('a finished, paused, edited or expired build is refused',async()=>{
   try{ await refused(sent(),'release no longer approved'); }finally{ process.env.AD_TO_TEXT_RELEASE_SIGNATURE=kept; }
 });
 
+test('a build whose job is no longer authorized is refused',async()=>{
+  // Permission changed since the job was issued; status, revision and expiry are all still good.
+  await withRow('ats_run',"job=json_set(job,'$.permissionRevision','managed-0')",runId,()=>refused(sent(),'not authorized'));
+  assert.equal((await ask(sent())).code,200,'the same request is taken once the job is authorized again');
+});
+
 test('nobody unsigned can ask or answer',async()=>{
   assert.equal((await ask(sent(),{})).code,403);
   assert.equal((await ask(sent(),{authorization:'Bearer wrong'})).code,403);
