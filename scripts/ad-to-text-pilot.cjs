@@ -43,7 +43,9 @@ function noLiveHolder(file) {
   const raw = text(file);
   // Power loss can leave it empty; startup-lock.ts counts that as stale too.
   if (raw === '') return true;
-  if (!/^[1-9]\d*\n?$/.test(raw)) return false;
+  // The server writes "<pid>\n". Without the newline the number may be cut short,
+  // and proving that PID dead says nothing about the writer.
+  if (!/^[1-9]\d*\n$/.test(raw)) return false;
   try {
     process.kill(Number(raw), 0);
     return false;

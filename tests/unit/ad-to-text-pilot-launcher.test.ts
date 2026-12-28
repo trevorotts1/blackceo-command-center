@@ -263,9 +263,29 @@ describe('ad-to-text pilot launcher leftover lock',()=>{
     }
   });
 
+  it('refuses a half-written lock: digits with no newline, even for a dead process',()=>{
+    const dir=temp(),dead=String(deadPid());
+    for(const content of [dead,dead.slice(0,-1),dead.slice(0,1)]){
+      assert.equal(real().noLiveHolder(lockFile(dir,content)),false,JSON.stringify(content));
+    }
+  });
+
+  // The server's own takeover would steal this one; the launcher is deliberately stricter.
+  it('refuses a PID reused by an unrelated live program',async()=>{
+    const other=spawn('/bin/sleep',['30']);
+    try{
+      assert.equal(real().noLiveHolder(lockFile(temp(),other.pid+'\n')),false);
+    }finally{
+      const gone=new Promise(done=>other.once('exit',done));
+      other.kill();
+      await gone;
+    }
+    assert.equal(real().noLiveHolder(lockFile(temp(),other.pid+'\n')),true,'free again once it exits');
+  });
+
   it('refuses a malformed, oversized, unreadable or redirected lock',()=>{
     const dir=temp(),dead=deadPid();
-    for(const content of ['\n',' ','0\n','-1\n','abc',dead+'abc',dead+' '+dead,' '+dead,dead+'\n\n','99999999999\n','4294967297\n']){
+    for(const content of ['\n',' ','0\n','-1\n','abc',dead+'abc',dead+' '+dead,' '+dead,dead+'\n\n','\0\0\0\0\0\0',dead+'\0','99999999999\n','4294967297\n']){
       assert.equal(real().noLiveHolder(lockFile(dir,content)),false,JSON.stringify(content));
     }
     const file=lockFile(dir,dead+'\n',0o644);
