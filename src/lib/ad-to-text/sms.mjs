@@ -1,6 +1,6 @@
 // Ad to Text handoff reference. No automatic sends or provider calls.
 // Bundle only the browser helpers into the hero. evaluateInbound belongs on the server.
-import {optedOut} from './optout.mjs';
+import {heldKind} from './optout.mjs';
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const prefixPattern = /^[A-Z0-9]{4}$/;
@@ -111,7 +111,7 @@ export function evaluateInbound(event = {}, campaign = {}, state = {}) {
     return result('ignore', 'untrusted-or-mismatched-route');
   }
   if (state.suppressed !== false || state.replyPermitted !== true ||
-      state.optOut !== false || optedOut(event.body)) {
+      state.optOut !== false || heldKind(event.body, campaign.prefix) !== 'ordinary') {
     return result('ignore', 'suppressed-or-permission-unknown');
   }
   if (state.duplicate !== false) return result('ignore', 'duplicate-or-unknown');

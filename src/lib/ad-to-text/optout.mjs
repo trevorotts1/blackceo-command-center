@@ -233,13 +233,16 @@ function requested(clause, question) {
   return found.some(m => !asking || TRAIL.test(core.slice(m.index + m[0].length)));
 }
 
+// As Python reads it: "ß" folds to "ss".
+const cleaned = body => body.toLowerCase().replace(/ß/g, 'ss').normalize('NFKD').replace(/[\p{Mn}\p{Cf}]/gu, '')
+  .replace(/[\u2018\u2019\u02bc\u00b4`\u2032]/g, "'");
+// Any other foreign letter still counts as part of a word.
+const foreignAsWord = text => text.replace(/(?![\x00-\x7f])[\p{L}\p{N}]/gu, '_');
+
 /** @param {unknown} body an inbound text. @returns {boolean} */
 export function optedOut(body) {
   if (typeof body !== 'string') return false;
-  // As Python reads it: "ß" folds to "ss", and any other foreign letter still counts as part of a word.
-  const text = body.toLowerCase().replace(/ß/g, 'ss').normalize('NFKD').replace(/[\p{Mn}\p{Cf}]/gu, '')
-    .replace(/(?![\x00-\x7f])[\p{L}\p{N}]/gu, '_')
-    .replace(/[\u2018\u2019\u02bc\u00b4`\u2032]/g, "'");
+  const text = foreignAsWord(cleaned(body));
   const flat = words(text);
   if (ALONE.test(bare(flat))) return true;
   const plain = [...flat].length <= 160 ? plainWords(flat) : ''; // a plain stop is short
@@ -254,4 +257,58 @@ export function optedOut(body) {
     }
   }
   return false;
+}
+
+// A text the rule above does not read as a stop may still be one. The same list as Skill 87: add to
+// both, and never remove a signal to hold fewer texts. MAIN is matched as Python matches it.
+const MAIN = /^[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(?:stopall|stop|unsubscr[i\u0130\u0131]be|cancel|end|qu[i\u0130\u0131]t)(?![\p{L}\p{N}_])/iu;
+const SIGNAL_STARTS = ('stop unsub cancel quit cease desist halt discontinu terminat remov delet eras block report spam harass '
+  + 'annoy bother pester consent permission lawyer attorney legal complain unwanted solicit anymore fuck fck '
+  + 'fuk stfu basta baja borr elimin molest desuscri suscrip '
+  + 'disturb scam scram junk acos abogad demand denunci bloque fastidi equivocad').split(' ');
+const SIGNAL_WORDS = new Set(('opt optout opting sue dnc tcpa fcc wtf alto pare paren parar deja deje dejen dejame '
+  + 'dejeme dejenme shut screw piss hate harto harta').split(' '));
+const NO_WORDS = new Set('no not never nunca without cannot dont cant wont didnt doesnt wouldnt shouldnt isnt'.split(' '));
+const CONTACT_STARTS = ('text txt messag msg sms contact send writ reach call number phone list mensaje texto '
+  + 'escrib mand envi numero lista llam').split(' ');
+const WANT_WORDS = new Set(('more longer mas want need wish interested interest quiero deseo interesa interesado '
+  + 'interesada').split(' '));
+const SHORT_WORDS = new Set('done enough leave alone away lost off end forget lose bye adios'.split(' '));
+
+function signal(plain) {
+  let text = (foreignAsWord(plain).match(/[a-z0-9']+/g) || []).join(' ');
+  for (const [pattern, word] of SPELLING) text = text.replace(pattern, word);
+  const found = text.split(' ').filter(Boolean);
+  const starts = (word, list) => list.some(start => word.startsWith(start));
+  const negated = found.some(word => NO_WORDS.has(word) || word.endsWith("n't"));
+  const short = text.replace(NOISE, ' ').split(' ').filter(Boolean);
+  return found.some(word => starts(word, SIGNAL_STARTS) || SIGNAL_WORDS.has(word))
+    || (negated && found.some(word => starts(word, CONTACT_STARTS)))
+    || (negated && found.length <= 8 && found.some(word => WANT_WORDS.has(word)))
+    || (found.includes('wrong') && found.includes('number'))
+    || (short.length <= 6 && short.some(word => SHORT_WORDS.has(word)))
+    || /(?![a-z])\p{L}/u.test(plain); // a script the rule cannot read
+}
+
+/** "stop" is recorded; "asked" and "unsure" hold the contact; "ordinary" is answered.
+ * @param {unknown} body @returns {'stop'|'asked'|'unsure'|'ordinary'} */
+export function verdict(body) {
+  if (typeof body !== 'string') return 'ordinary';
+  const plain = cleaned(body);
+  if (optedOut(body)) return MAIN.test(body) || ALONE.test(bare(words(foreignAsWord(plain)))) ? 'stop' : 'asked';
+  return MAIN.test(body) || signal(words(plain)) ? 'unsure' : 'ordinary';
+}
+
+/** `verdict` of a text on this live route, where the ad's exact code excuses "unsure" only. The ad wrote
+ * the words around its code, so every piece left after taking the code out is judged too; stricter wins.
+ * @param {unknown} body @param {string} prefix the route's four-character code prefix
+ * @returns {'stop'|'asked'|'unsure'|'ordinary'} */
+export function heldKind(body, prefix) {
+  const kind = verdict(body);
+  if (typeof body !== 'string' || !/^[A-Z0-9]{4}$/.test(prefix || '')) return kind;
+  const pieces = body.split(new RegExp(
+    `(?<![\\p{L}\\p{N}_-])${prefix}-[ABCDU]-[A-HJ-NP-Z2-9]{10}(?![\\p{L}\\p{N}_-])`, 'iu'));
+  if (pieces.length === 1) return kind;
+  const kinds = [kind, ...pieces.map(piece => piece.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean).map(verdict)];
+  return kinds.includes('stop') ? 'stop' : kinds.includes('asked') ? 'asked' : 'ordinary';
 }

@@ -142,6 +142,7 @@ export function setup(db:DB=getDb()){
   CREATE TABLE IF NOT EXISTS ats_responder_thread (
     subject TEXT PRIMARY KEY, binding TEXT NOT NULL, lastAt INTEGER NOT NULL, accepted INTEGER
   );
+  CREATE TABLE IF NOT EXISTS ats_stop_source (location TEXT, contact TEXT, source TEXT NOT NULL,PRIMARY KEY(location,contact));
   CREATE TABLE IF NOT EXISTS ats_owner (
     location TEXT, contact TEXT, campaign TEXT, thread TEXT, owner TEXT, acquired INTEGER,
     PRIMARY KEY(location,contact)

@@ -264,6 +264,10 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
       {['published','verified'].includes(normalized) && <p className={s.muted}>To restore a prior verified version, pause this campaign first.</p>}
       {run?.issue && <p className={s.error} role="alert">{run.issue}</p>}
       {session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go High Level before replying.</p>}
+      {session.inboundIssue?.reason === 'stop-unclear' && <p className={s.error} role="alert">A customer’s text may be asking to stop. Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.</p>}
+      {session.inboundIssue?.reason === 'stop-not-enforced' && <p className={s.error} role="alert">A customer asked to stop, and the CRM has not confirmed the block. Replies from any outside agent are paused.</p>}
+      {session.inboundIssue?.reason === 'start-not-released' && <p className={s.error} role="alert">A customer asked to get texts again, but their block could not be fully lifted. Check that contact’s Do Not Disturb setting in your CRM.</p>}
+      {session.inboundIssue?.more && <p className={s.error} role="alert">There is also another problem with this campaign’s texts.</p>}
       {run && <ol className={s.stageList}>{stages.map(([key, label]) => <li key={key}>
         <span className={s.stageDot} data-state={run.stages[key] || 'waiting'}/><strong>{label}</strong>
         <span>{stageNames[run.stages[key]] || 'Waiting'}</span>

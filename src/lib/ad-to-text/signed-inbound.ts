@@ -28,7 +28,7 @@ import {
 } from './inbound-join';
 import {smsMessageTypeId} from './sms-trigger';
 import {parseCode} from './sms.mjs';
-import {optedOut} from './optout.mjs';
+import {heldKind} from './optout.mjs';
 import {incoming,codeReferencePrefixes} from './events';
 import {type DB, type Profile, Issue, requireThat, digest} from './store';
 import {scope} from './service-auth';
@@ -192,7 +192,7 @@ function requireBoolean(value: unknown, name: string) {
  * (base/onb/crm/inbound.py:232-248) without reading any provider setting here.
  */
 export function mergeInboundAuthority(joined: JoinedInbound, permission: InboundPermissionRead,
-                                      ownership: InboundOwnershipRead, nowMs = Date.now()) {
+                                      ownership: InboundOwnershipRead, nowMs = Date.now(), prefix = '') {
   const event = joined.event;
   if (!permission || !ownership) throw new Issue('Inbound permission or ownership readback is missing.', 403);
   for (const seen of [permission, ownership]) {
@@ -212,13 +212,15 @@ export function mergeInboundAuthority(joined: JoinedInbound, permission: Inbound
     throw new Issue('Inbound ownership value is unknown.', 403);
   }
   const optOut = permission.smsOptOut || joined.messageRecord.status === 'opt_out' ||
-    event.status === 'opt_out' || optedOut(event.body);
+    event.status === 'opt_out' || heldKind(event.body, prefix) === 'stop';
   const suppressed = permission.globalDnd || permission.smsDnd || permission.locationSuppressed ||
     ownership.owner === 'suppressed' || optOut;
-  if (!suppressed && ownership.owner === 'none' && ownership.activeAgentId != null) {
+  // "asked" and "unsure" stop the reply without recording an opt-out: the private receiver holds them.
+  const held = heldKind(event.body, prefix) !== 'ordinary';
+  if (!suppressed && !held && ownership.owner === 'none' && ownership.activeAgentId != null) {
     throw new Issue('Inbound conversation ownership conflicts with an active agent.', 403);
   }
-  const replyPermitted = permission.replyPermitted && !suppressed;
+  const replyPermitted = permission.replyPermitted && !suppressed && !held;
   const activeAgentId = ownership.owner === 'openclaw' ? ownership.activeAgentId :
     ownership.owner === 'native_ghl' && typeof ownership.activeAgentId === 'string' &&
     ownership.activeAgentId.trim() ? ownership.activeAgentId.trim() : undefined;
@@ -268,7 +270,9 @@ export function acceptSignedInbound(db: DB, p: Profile, payload: SignedInboundPa
   // (2 standard / 20 custom-provider) from the exact message record.
   const smsKind = smsMessageTypeId(joined.messageRecord);
   if (smsKind !== 2 && smsKind !== 20) throw new Issue('Signed inbound SMS subtype is unsupported.', 403);
-  const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs);
+  const prefix = (db.prepare('SELECT prefix FROM ats_campaign WHERE id=?').get(route.campaignId) as
+    {prefix: string} | undefined)?.prefix;
+  const authority = mergeInboundAuthority(joined, payload.permission, payload.ownership, nowMs, prefix);
   // This fourth argument is server-derived and cannot be supplied by a legacy event body.
   const expires=Math.min(joined.event.atMs,payload.permission.observedAtMs,payload.ownership.observedAtMs)+FRESH_MS;
   return incoming(db, p, {...joined.event, ...authority},expires) as SignedInboundOutcome;

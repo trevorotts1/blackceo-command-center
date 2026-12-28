@@ -4,6 +4,8 @@ import {scope} from './service-auth';
 const ttl=90000;
 const subject=(p:Profile)=>digest(JSON.stringify([scope(p),p.pilotOnly,[...(p.pilotContactIds||[])].sort()]));
 
+const inboundReasons=['stop-not-enforced','start-not-released','delivery_readback_missing','stop-unclear'];  // most urgent first
+
 export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
  const now=Date.now(),key=subject(p);
  const denied='Private route report does not match the installation.';
@@ -26,15 +28,15 @@ export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
   routes.set(r.campaignId,[r.revision,r.number,r.prefix,r.expires]);
  }
  if(b.inboundIssues!==undefined){
-  requireThat(Array.isArray(b.inboundIssues)&&b.inboundIssues.length<=2000,denied,409);
+  requireThat(Array.isArray(b.inboundIssues)&&b.inboundIssues.length<=2000*inboundReasons.length,denied,409);
   const seen=new Set<string>();
   for(const issue of b.inboundIssues){
    const route=issue&&routes.get(issue.campaignId) as unknown[]|undefined;
    requireThat(route&&Object.keys(issue).sort().join(',')==='campaignId,observed,reason,revision'&&
-    issue.reason==='delivery_readback_missing'&&issue.revision===route[0]&&
+    inboundReasons.includes(issue.reason)&&issue.revision===route[0]&&
     Number.isSafeInteger(issue.observed)&&issue.observed>0&&issue.observed<=b.observed&&
-    !seen.has(issue.campaignId),denied,409);
-   seen.add(issue.campaignId);
+    !seen.has(issue.campaignId+' '+issue.reason),denied,409);
+   seen.add(issue.campaignId+' '+issue.reason);
   }
   db.prepare('DELETE FROM ats_inbound_issue WHERE subject=?').run(key);
   for(const issue of b.inboundIssues)db.prepare('INSERT INTO ats_inbound_issue VALUES(?,?,?,?,?)')
@@ -54,7 +56,9 @@ export function requireRoute(db:DB,p:Profile,job:Record<string,unknown>){
 }
 
 export function inboundIssue(db:DB,p:Profile,campaign:string,revision:number){
- const row=db.prepare('SELECT reason,observed FROM ats_inbound_issue WHERE subject=? AND campaign=? AND revision=?')
-  .get(subject(p),campaign,revision) as {reason:string;observed:number}|undefined;
- return row?.reason==='delivery_readback_missing'?{reason:row.reason,observed:row.observed}:undefined;
+ const rows=(db.prepare('SELECT reason,observed FROM ats_inbound_issue WHERE subject=? AND campaign=? AND revision=?')
+  .all(subject(p),campaign,revision) as {reason:string;observed:number}[])
+  .filter(row=>inboundReasons.includes(row.reason))
+  .sort((x,y)=>inboundReasons.indexOf(x.reason)-inboundReasons.indexOf(y.reason));
+ return rows[0]&&{reason:rows[0].reason,observed:rows[0].observed,...(rows.length>1&&{more:true})};
 }

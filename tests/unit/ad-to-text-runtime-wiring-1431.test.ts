@@ -181,6 +181,20 @@ test('mergeInboundAuthority derives the canonical permission flags from exact sc
   assert.equal(mergeInboundAuthority(joined, {...permission,smsOptOut:true}, {...ownership,activeAgentId:'existing'}, 5000).optOut,true);
 });
 
+test('a held text stops the reply without recording an opt-out', () => {
+  const read = {locationId:'loc', contactId:'person', conversationId:'thread', receivingNumber:'+12025550123',
+    observedAtMs:5000};
+  const merge = (body: string, prefix = 'BR7K') => mergeInboundAuthority({event:{...read, to:read.receivingNumber,
+    messageId:'m', body, atMs:1000, pilot:false}, messageRecord:{status:'delivered'}} as never,
+    {...read, replyPermitted:true, globalDnd:false, smsDnd:false, locationSuppressed:false, smsOptOut:false},
+    {...read, owner:'none'}, 5000, prefix);
+  for (const [body, replyPermitted, stop] of [['can I stop by?', false, false], ['please remove me', false, false],
+      ['BR7K-A-TEST234567 please remove me', false, false], ['STOP', false, true], ['BR7K-A-TEST234567 can I stop by?', true, false],
+      ['what time?', true, false]] as const) {
+    assert.deepEqual(merge(body), {replyPermitted, suppressed:stop, optOut:stop, owner:'none'}, body);
+  }
+});
+
 test('sms type gate accepts both reviewed SMS spellings and rejects conflict/unknown', () => {
   assert.equal(smsMessageTypeId({messageType:'TYPE_CUSTOM_SMS', messageTypeId:20, messageTypeString:'TYPE_CUSTOM_SMS'}), 20);
   assert.equal(smsMessageTypeId({messageType:'SMS', messageTypeId:2}), 2);

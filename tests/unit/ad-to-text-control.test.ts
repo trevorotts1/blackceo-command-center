@@ -6,7 +6,10 @@ import Database from 'better-sqlite3';
 import {reportRoutes,requireRoute} from '../../src/lib/ad-to-text/receiver';
 import {campaign,create,setup,digest,validCalendars,validPlan,type Profile} from '../../src/lib/ad-to-text/store';
 import {bindingDigest,certify,command,draft,lease as claim,list,progress,submit,requireOwnedResources} from '../../src/lib/ad-to-text/jobs';
-import {incoming,register,results,outcome,readOutcomeMapping} from '../../src/lib/ad-to-text/events';
+import {incoming,register,results,outcome,readOutcomeMapping,stopSource} from '../../src/lib/ad-to-text/events';
+import {rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {recordHandoff} from '../../src/lib/ad-to-text/handoff';
 import {resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound';
 import {sellingStopped} from '../../src/lib/ad-to-text/responder-handoff';
@@ -124,11 +127,69 @@ describe('Ad to Text control plane',()=>{
     /tells the system to stop texting/);
    submit(db,c,p,request);
    publish(db);
-   assert.equal(incoming(db,p,{campaignId:c.id,revision:c.revision,locationId:p.locationId,contactId:'person',
-    conversationId:'thread',provider:'ghl',pilot:false,atMs:Date.now(),messageId:'own-words',channel:'SMS',direction:'inbound',
-    body:'por favor no me escriban m\u00e1s',to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none'}).decision,'ignore');
-   assert.deepEqual(db.prepare('SELECT owner FROM ats_owner WHERE contact=?').get('person'),{owner:'suppressed'});
+   const text=(messageId:string,body:string)=>incoming(db,p,{campaignId:c.id,revision:c.revision,locationId:p.locationId,
+    contactId:'person',conversationId:'thread',provider:'ghl',pilot:false,atMs:Date.now(),messageId,channel:'SMS',
+    direction:'inbound',body,to:p.lines[0],replyPermitted:true,suppressed:false,optOut:false,owner:'none'}).decision;
+   const owner=()=>db.prepare('SELECT owner FROM ats_owner WHERE contact=?').get('person');
+   // The customer's own words are not answered; the private receiver holds them. A stop command is recorded.
+   assert.equal(text('own-words','por favor no me escriban m\u00e1s'),'ignore');
+   assert.equal(owner(),undefined);
+   assert.equal(text('command','STOP'),'ignore');
+   assert.deepEqual(owner(),{owner:'suppressed'});
   }finally{db.close();}
+ });
+ // The receiver's payload for a held contact: no reply, not suppressed, no opt-out.
+ it('sends nothing to a held contact, records no opt-out, and answers again after the release',()=>{
+  const {db,c,request}=fixture();
+  try{
+   submit(db,c,p,request);
+   const job=publish(db), at=Date.now();
+   let n=0;
+   const send=(body:string,replyPermitted:boolean)=>incoming(db,p,{campaignId:c.id,revision:c.revision,
+    locationId:p.locationId,contactId:'person',conversationId:'thread',provider:'ghl',pilot:false,atMs:at+ ++n,
+    messageId:'held-'+n,channel:'SMS',direction:'inbound',body,to:p.lines[0],replyPermitted,suppressed:false,
+    optOut:false,owner:'none'}).decision;
+   const code=c.prefix+'-A-6QX9T4K2MP';
+   register(db,p,{visitScope:job.visitScope,origin:'https://'+p.domain,code});
+   assert.equal(send('please remove me',false),'ignore');
+   assert.equal(send(code,false),'ignore');
+   assert.equal(db.prepare('SELECT count(*) n FROM ats_owner').pluck().get(),0);
+   assert.equal(send(code,true),'claimed');
+  }finally{db.close();}
+ });
+ it('stores who made each stop, lets a person win, and reads a stop with no source as a person\'s',()=>{
+  const file=join(tmpdir(),'ats-stop-source-'+process.pid+'.sqlite');
+  const {c,request}=fixture();
+  let db=setup(new Database(file));
+  try{
+   const made=create(db,p,JSON.parse(c.answers));
+   submit(db,made,p,request);
+   publish(db);
+   let n=0;
+   const stop=(contactId:string,body:string,suppressed=false)=>incoming(db,p,{campaignId:made.id,revision:made.revision,
+    locationId:p.locationId,contactId,conversationId:'t-'+contactId,provider:'ghl',pilot:false,atMs:Date.now()+ ++n,
+    messageId:'stop-'+n,channel:'SMS',direction:'inbound',body,to:p.lines[0],replyPermitted:!suppressed,suppressed,
+    optOut:false,owner:'none'}).decision;
+   const by=(contact:string)=>stopSource(db,p.locationId,contact);
+   stop('texted','STOP');
+   stop('switched','hello',true);
+   stop('both','hello',true); stop('both','STOP');
+   stop('later','STOP'); stop('later','hello',true);
+   assert.deepEqual(['texted','switched','both','later','nobody'].map(by),['customer','person','person','person',undefined]);
+   // A database from before sources: the stop rows survive and count as a person's.
+   db.exec('DROP TABLE ats_stop_source');
+   db.close();
+   db=setup(new Database(file));
+   assert.equal(by('texted'),'person');
+   stop('texted','STOP');
+   assert.equal(by('texted'),'person');
+   // A lifted stop does not leave its source behind.
+   db.prepare("DELETE FROM ats_owner WHERE contact='switched'").run();
+   stop('switched','STOP');
+   db.close();
+   db=setup(new Database(file));
+   assert.equal(by('switched'),'customer');
+  }finally{db.close(); rmSync(file,{force:true});}
  });
  it('keeps a human takeover on the claimed thread after a newer record-only text',()=>{
   const {db,c,request}=fixture();
@@ -585,6 +646,21 @@ describe('Ad to Text control plane',()=>{
   const listed=list(db,p,c.id,'fixture-csrf');
   assert.equal(listed.liveRevision,resumed.revision);
   assert.deepEqual(listed.inboundIssue,{reason:'delivery_readback_missing',observed});
+  let later=observed;
+  const report=(reasons:string[])=>reportRoutes(db,p,{pilot:p.pilotOnly,contactDigest:digest(JSON.stringify([])),
+   observed:++later,routes:[{campaignId:c.id,prefix:c.prefix,number:p.lines[0],revision:resumed.revision,
+   expires:Date.now()+90000}],inboundIssues:reasons.map(reason=>({campaignId:c.id,revision:resumed.revision,reason,observed}))});
+  // Both orders: one reason never hides that there is another, and the more urgent one is shown.
+  for(const [reasons,shown] of [[['delivery_readback_missing','stop-unclear'],'delivery_readback_missing'],
+    [['stop-unclear','delivery_readback_missing'],'delivery_readback_missing'],
+    [['stop-unclear','stop-not-enforced'],'stop-not-enforced']] as const){
+   report([...reasons]);
+   assert.deepEqual(list(db,p,c.id,'fixture-csrf').inboundIssue,{reason:shown,observed,more:true});
+  }
+  report(['stop-unclear']);
+  assert.deepEqual(list(db,p,c.id,'fixture-csrf').inboundIssue,{reason:'stop-unclear',observed});
+  assert.throws(()=>report(['stop-unclear','stop-unclear']));
+  assert.throws(()=>report(['something-else']));
  });
  it('rejects certified ad kits with malformed, blank or non-string copy',()=>{
   const evidence={folder:'f',page:'p',workflow:'w',nativeTranslation:'n',firstTurn:'1',secondTurn:'2',device:'d',goal:'g',isolation:'i',recovery:'r',reviewer:'v'};
