@@ -23,6 +23,7 @@ test('the shared opt-out examples are unchanged and both lists agree with the ru
 
 // The same bytes and pin live in trevorotts1/openclaw-onboarding
 // (87-ad-to-text-system/crm/tests/verdict-examples.json). Change both repos together.
+// "no thanks" moved from ordinary to unsure: a bare decline ends contact, so a person decides.
 test('the shared four-answer examples are unchanged and the rule gives each answer',()=>{
  const bytes=readFileSync(join(__dirname,'../fixtures/ad-to-text-verdict-examples.json'));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),'eed328af5ec0a18e2fda004f46c728ab70b902fddc2340845dacee9246855118');

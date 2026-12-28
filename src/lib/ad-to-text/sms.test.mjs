@@ -84,6 +84,11 @@ test('eligibility still needs a transactional claim and never sends a message', 
   assert.equal(decide({body:code+' BR7K-B-BAD'}).decision,'review');
 });
 
+test('the earlier "50% off" ad text is now held for a person', () => {
+  const held = decide({body:'Hi! Me + you & 50% off?\nRésumé 🎤 '+code});
+  assert.deepEqual([held.decision,held.reason],['ignore','suppressed-or-permission-unknown']);
+});
+
 test('a syntactically valid invented code cannot earn verified attribution', () => {
   const event = {body:'BR7K-B-ZZZZZZZZZZ'};
   const absent = {visitStatus:'absent'};
