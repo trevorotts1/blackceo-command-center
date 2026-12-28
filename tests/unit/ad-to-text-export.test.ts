@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { getDb } from '../../src/lib/db';
 import { exportCampaign } from '../../src/lib/ad-to-text/export';
-import { setup, type Campaign, type Profile } from '../../src/lib/ad-to-text/store';
+import { setup, create, campaign as load, run, digest, type Campaign, type Profile } from '../../src/lib/ad-to-text/store';
+import { command, submit } from '../../src/lib/ad-to-text/jobs';
+import { transfer } from '../../src/lib/ad-to-text/transfer';
 
 const db = getDb();
 const profile: Profile = {
@@ -97,7 +99,9 @@ test('native exports distinguish declining a name from declining the offer and e
       assert.match(instructions, /six turns stay unresolved, pause and hand over/);
       assert.match(instructions, /Pricing is unavailable. Do not quote a price/);
       assert.doesNotMatch(instructions, /price Pending owner decision/);
-      assert.match(priced.get(name)!, /approved price \$49/);
+      assert.match(priced.get(name)!, /Saved price, not approved \(do not state it\): "\$49"/);
+      assert.match(instructions, /no reply may be sent/);
+      assert.doesNotMatch(priced.get(name)!, /State the approved price/);
     }
   }
 });
@@ -159,4 +163,175 @@ test('draft playbook identifies the intended CRM folder without inventing saved 
   assert.doesNotMatch(playbook, /find Pending creation/);
   assert.deepEqual(JSON.parse(entries.get('automation/bindings.json')!).resourceBindings, {});
   assert.equal(JSON.parse(entries.get('return.json')!).mode, 'instructions-only');
+});
+
+const owner: Profile = {
+  ...profile, conversationResponder: 'native_ghl', enabled: true, permissionRevision: 'first',
+  tenantId: 'fixture-tenant', commandOrigin: 'https://private.example.invalid',
+};
+const approvals = { plan: true, nativeTranslation: true, crmWrites: true, publish: true, paidGeneration: false };
+const saved = {
+  offer: 'Consultation', audience: 'Local owners', goal: 'guide', price: 'Free test. No sale.', facts: 'One session',
+  nextStep: 'Explain the code. Do not send links.', destination: 'https://example.invalid/offer', owner: 'Sales',
+  backupOwner: 'Support', draft: 'Can I learn more?', voice: 'Warm', reply: 'How can I help?', objection: 'Gentle',
+  style: '2', founder: 'Sample', timeZone: 'UTC', line: owner.lines[0],
+};
+const liveOrder = /verify the first reply and report the actual live status/;
+
+const readOnly = /STOP\. .*Read-only reference: do not create, change, publish or send anything in the account/;
+const orderFiles = ['Other-AI-Playbook.md', 'automation/workflow.md', 'agent/conversation.md'];
+
+function assertReadOnly(entries: Map<string, string>) {
+  for (const name of orderFiles) assert.match(entries.get(name)!, readOnly, name);
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook.split('\n\n')[1], /^## Your task right now$/);
+  assert.match(playbook.split('\n\n')[2], readOnly);
+  assert.match(playbook, /## Reference only, do not perform: recover interrupted work\n\n\*\*STOP\./);
+  assert.doesNotMatch(playbook, /## Recover interrupted work|Work is active|authorizes a transfer/);
+  assert.match(playbook, /only route to authority: the registered owner approves the plan inside Command Center, then chooses Transfer installation/);
+  assert.match(playbook, /Everything below this block is inactive, including "Recover interrupted work"/);
+  assert.match(playbook, /This package carries no name or sign-in for that account/);
+  assert.match(JSON.parse(entries.get('evidence/installation.json')!).readOnly, readOnly);
+  assert.doesNotMatch(playbook, liveOrder);
+  assert.doesNotMatch(playbook, /Work in the signed-in|Complete the entire implementation|## Complete the implementation|## Final phase only/);
+  assert.match(playbook, /## Reference only, do not perform: the implementation/);
+}
+
+function approvedPlan() {
+  setup(db);
+  const draft = create(db, owner, saved);
+  submit(db, draft, owner, { revision: draft.revision, approvals, capCents: 0 });
+  const current = () => load(db, owner, draft.id);
+  const row = () => run(db, current().runId)!;
+  const packet = async () => files(await exportCampaign(db, owner, current(), row()));
+  const job = JSON.parse(row().job);
+  // The installer saved a page; no installer work is in progress.
+  const built = (change: object = {}) => {
+    db.prepare("UPDATE ats_run SET job=?, bindings=?, status='Built', untilMs=0 WHERE id=?")
+      .run(JSON.stringify({ ...job, ...change }), JSON.stringify({ fragment: '<section>saved</section>' }), row().id);
+    db.prepare("UPDATE ats_campaign SET status='Built' WHERE id=?").run(draft.id);
+  };
+  const handoff = (id: string, expires = Date.now() + 60_000, state = 'open', receipt: object = {}) =>
+    db.prepare('INSERT INTO ats_transfer VALUES(?,?,?,?,?,?,?)').run(id, draft.id, row().revision, job.planDigest, expires, state,
+      JSON.stringify({ owner: digest(owner.ownerSubject), runId: row().id, workspaceId: owner.workspaceId, ...receipt }));
+  const act = (action: string, body: object) =>
+    transfer(db, owner, current(), action, { revision: current().revision, ...body });
+  return { draft, job, current, row, packet, built, handoff, act };
+}
+
+test('a draft packet is read-only, has no glued text and says what is left out and what returns', async () => {
+  setup(db);
+  const entries = files(await exportCampaign(db, owner, create(db, owner, saved)));
+  assertReadOnly(entries);
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook, /STOP\. This campaign is an unapproved draft\./);
+  assert.match(playbook, /then chooses Transfer installation there/);
+  assert.doesNotMatch(playbook, /attached|in the brief\.|direct booking or sales actions|Pending creation\.|same-name object/);
+  assert.match(playbook, /reused only on an exact match/);
+  assert.match(playbook, /This goal has no booking or sales action/);
+  assert.match(playbook, /They are not in this package/);
+  assert.match(playbook, /## Left out on purpose/);
+  assert.match(playbook, /Test contacts are not included/);
+  assert.match(playbook, /10 characters from ABCDEFGHJKLMNPQRSTUVWXYZ23456789/);
+  assert.match(playbook, /Command Center will not import any file from it/);
+  assert.match(playbook, /status goes in publication and firstReply/);
+  assert.match(playbook, /firstReply is unconfirmed or verified/);
+  assert.match(playbook, /Inside return\.json itself/);
+  assert.doesNotMatch(playbook, /only return\.json (can be|is) imported|needs all nine/);
+  for (const [name, content] of entries) {
+    if (name.endsWith('.md')) assert.doesNotMatch(content, /\.\./, name);
+  }
+  for (const name of orderFiles) {
+    assert.match(entries.get(name)!, /No facts or price are approved yet, so no reply may be sent/, name);
+    assert.doesNotMatch(entries.get(name)!, /State the approved price|If a booking requires it|Private pilot: claim only/, name);
+  }
+  assert.match(playbook, /Deliver now: nothing in the account.*Return only the provided return\.json/);
+  // every file in the ZIP is named in the playbook
+  for (const name of entries.keys()) assert.ok(playbook.includes(name.startsWith('page/') ? 'page/' : name === 'Other-AI-Playbook.md' ? 'This playbook' : name), name);
+});
+
+test('a pilot packet states the test-contact limit the claim enforces, without contact IDs', async () => {
+  setup(db);
+  const pilot = { ...owner, pilotOnly: true, pilotContactIds: ['secret-pilot-contact'] };
+  const entries = files(await exportCampaign(db, pilot, create(db, pilot, saved)));
+  assert.match(entries.get('automation/workflow.md')!, /claim only the approved pilot test contacts\. .*refuses every other contact/);
+  assert.doesNotMatch([...entries.values()].join('\n'), /secret-pilot-contact/);
+});
+
+test('a reference-only responder packet marks every order file and its recovery section', async () => {
+  setup(db);
+  const external = { ...owner, conversationResponder: 'openclaw' as const };
+  const entries = files(await exportCampaign(db, external, create(db, external, saved)));
+  for (const name of orderFiles) assert.match(entries.get(name)!, readOnly, name);
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook.split('\n\n')[1], /^## Your task right now$/);
+  assert.match(playbook.split('\n\n')[2], readOnly);
+  assert.match(playbook, /There is no route to authority through this package/);
+  assert.doesNotMatch(playbook, /Transfer installation|holding a transfer/);
+  assert.match(playbook, /do not perform: recover interrupted work\n\n\*\*STOP\./);
+});
+
+test('an approved download with no open transfer is read-only in every file that gives orders', async () => {
+  const { packet } = approvedPlan();
+  const entries = await packet();
+  assertReadOnly(entries);
+  assert.match(entries.get('Other-AI-Playbook.md')!, /approval recorded in brief\.json is not authority for you/);
+});
+
+test('an open unexpired transfer is the one state with full instructions', async () => {
+  const { built, handoff, packet, job } = approvedPlan();
+  built({ originalExpiry: job.expires, expires: 1 });
+  handoff('open-handoff');
+  const entries = await packet();
+  const playbook = entries.get('Other-AI-Playbook.md')!;
+  assert.match(playbook, liveOrder);
+  assert.match(playbook, /paste the saved installation fragment/);
+  assert.match(playbook, /This is a transfer/);
+  assert.match(playbook, /Accepting a transfer needs all nine/);
+  assert.match(playbook, /Live authority comes only from the open transfer, until/);
+  assert.match(playbook.split('\n\n')[1], /^## Your task right now$/);
+  assert.match(playbook.split('\n\n')[2], /^\*\*Work is active\.\*\* Transfer open-handoff hands you revision 1 of this plan until /);
+  assert.match(playbook, /- Limits: only this campaign, revision, location and receiving line/);
+  assert.match(playbook, /Spending cap 0 cents; paid generation is not approved/);
+  assert.match(playbook, /## Recover interrupted work\n\n- /);
+  assert.match(playbook, /State the approved price: "Free test\. No sale"/);
+  assert.doesNotMatch(playbook, /no reply may be sent|Everything below this block is inactive/);
+  for (const name of orderFiles) assert.doesNotMatch(entries.get(name)!, /STOP\./, name);
+  db.prepare("UPDATE ats_transfer SET expires=1 WHERE id='open-handoff'").run();
+  assertReadOnly(await packet());
+});
+
+test('a campaign the owner paused while the installer was building is read-only', async () => {
+  const { current, packet, row } = approvedPlan();
+  command(db, owner, { command: 'pause', campaignId: current().id, revision: current().revision });
+  assert.equal(JSON.parse(row().job).command, 'install');
+  assertReadOnly(await packet());
+});
+
+test('a used or revoked transfer is read-only while it awaits reconcile or acceptance', async () => {
+  for (const spend of ['import', 'cancel-transfer']) {
+    const { built, handoff, packet, act } = approvedPlan();
+    built();
+    handoff(spend);
+    const issued = JSON.parse((await packet()).get('return.json')!);
+    act(spend, spend === 'import' ? { receipt: issued } : { transferId: spend });
+    for (const state of ['reconcile', 'reviewed']) {
+      db.prepare('UPDATE ats_transfer SET state=? WHERE id=?').run(state, spend);
+      assertReadOnly(await packet());
+    }
+  }
+});
+
+test('accepting a returned transfer after expiry neither restores orders nor moves the approval expiry', async () => {
+  const { job, built, handoff, packet, act, row } = approvedPlan();
+  built({ originalExpiry: job.expires, expires: 1 });
+  const bindings = Object.fromEntries(['funnelFolderId', 'mediaFolderId', 'workflowFolderId', 'funnelId', 'stepId',
+    'pageId', 'agentId', 'workflowId'].map(key => [key, 'adopted-' + key]));
+  handoff('adopted', Date.now() + 60_000, 'reviewed',
+    { reviewed: Date.now(), bindings: { ...bindings, url: 'https://example.invalid' + job.answers.path } });
+  act('accept', { transferId: 'adopted' });
+  assert.equal(JSON.parse(row().job).adoptionOnly, true);
+  const entries = await packet();
+  assertReadOnly(entries);
+  assert.equal(JSON.parse(entries.get('brief.json')!).approvals.expires, new Date(job.expires).toISOString());
 });

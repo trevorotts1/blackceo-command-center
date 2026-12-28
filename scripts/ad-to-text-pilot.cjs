@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash, randomBytes} = require('node:crypto');
-const {execFileSync} = require('node:child_process');
+const {execFileSync, spawnSync} = require('node:child_process');
 const {isDeepStrictEqual: equal} = require('node:util');
 const cc = path.resolve(__dirname, '..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -34,6 +34,43 @@ function text(file) {
 }
 const read = file => JSON.parse(text(file));
 
+// startup-lock.ts creates the lock and writes the PID in a second call, so an empty file
+// can also be a copy starting right now. It is left over (power loss) only if it is still
+// empty after a short wait, no process has it open and nothing answers on the pilot port.
+function abandoned(file) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  if (text(file) !== '') return false;
+  // Exit 1 with no output means nobody has it open; a missing or failing lsof refuses.
+  // Without root it lists only this user's processes, who alone can open this 0600 file.
+  const lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find(exists);
+  if (!lsof) return false;
+  const open = spawnSync(lsof, ['-w', '-t', '--', file], {env: {}, timeout: 30000});
+  if (open.status !== 1 || open.stdout.length || open.stderr.length) return false;
+  // Exit 0 only for a refused connection, so a timeout or any other error refuses.
+  const probe = `require('net').connect(${port},'127.0.0.1').on('connect',()=>process.exit(1))` +
+    `.on('error',e=>process.exit(e.code==='ECONNREFUSED'?0:1))`;
+  return spawnSync(process.execPath, ['-e', probe], {env: {}, timeout: 30000}).status === 0;
+}
+
+// A hard crash leaves the lock behind. Allow a start only when it is abandoned or its PID
+// is provably gone (ESRCH; EPERM is another user's live process). Nothing is deleted
+// here: the server takes the lock over (startup-lock.ts). That takeover is not atomic alone,
+// but Next binds the fixed port before it runs, so only one of two starts gets there.
+function noLiveHolder(file) {
+  if (!exists(file)) return true;
+  const raw = text(file);
+  if (raw === '') return abandoned(file);
+  // The server writes "<pid>\n". Without the newline the number may be cut short,
+  // and proving that PID dead says nothing about the writer.
+  if (!/^[1-9]\d*\n$/.test(raw)) return false;
+  try {
+    process.kill(Number(raw), 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+}
+
 function pilot(board) {
   phase = 'private installation';
   secure(board, true);
@@ -58,7 +95,7 @@ function pilot(board) {
   for (const name of ['home','tmp','cache','state','gateway','network','disabled-host']) {
     secure(path.join(board, name), true);
   }
-  for (const name of ['blocked.json','mission-control.lock']) check(!exists(path.join(board, name)));
+  check(!exists(path.join(board,'blocked.json')) && noLiveHolder(path.join(board,'mission-control.lock')));
   fs.accessSync(board, fs.constants.W_OK | fs.constants.X_OK);
   const database = secure(path.join(board, 'mission-control.db'));
   fs.accessSync(database, fs.constants.R_OK | fs.constants.W_OK);
@@ -196,8 +233,9 @@ function installedRevision(dir, env) {
   return id;
 }
 
-// Additional mode for an independently approved, signed pilot cutover.
-// Intake remains closed. No production packet or trust anchor from argv.
+// Both signed modes for an independently approved pilot cutover. The packet is
+// always held; only main() admits new builds, in --start-signed-open.
+// No production packet or trust anchor from argv.
 function signedHeld(ctx, env, manifest) {
   phase = 'paired release and registered profile';
   const {board, folder, settings, visits, who, scope, raw} = ctx;
@@ -209,7 +247,16 @@ function signedHeld(ctx, env, manifest) {
   check(typeof services.permissionRevision === 'string' && services.permissionRevision.trim() &&
     !services.permissionRevision.startsWith('setup-') &&
     services.publicBase === 'https://' + visits + '/api/ad-to-text');
-  check(Object.keys(services).every(k => ['permissionRevision','calendars','domain','prefill','publicBase'].includes(k)));
+  check(Object.keys(services).every(k => ['permissionRevision','calendars','domain','prefill','publicBase',
+    'pilotEveryMessage','conversationResponder'].includes(k)));
+  check(!Object.hasOwn(services,'pilotEveryMessage') || typeof services.pilotEveryMessage === 'boolean');
+  for (const source of [services, identity]) {
+    check(!Object.hasOwn(source,'conversationResponder') ||
+      ['native_ghl','openclaw','crm_sender_pro'].includes(source.conversationResponder));
+  }
+  for (const k of ['pilotEveryMessage','conversationResponder']) {
+    check(!Object.hasOwn(services,k) || !Object.hasOwn(identity,k) || identity[k] === services[k]);
+  }
   check(equal(profile,{...identity,...scope,commandOrigin:settings.CC_PUBLIC_URL,...services}));
   check(equal(read(path.join(registration,'pilot-roster.json')), [profile]));
   const ccRevision = installedRevision(cc,env);
@@ -249,6 +296,22 @@ function signedHeld(ctx, env, manifest) {
   const operator = text(path.join(registration,'folder-operator.key')).replace(/\n$/, '');
   check(/^[a-f0-9]{64}$/.test(operator) && !Object.values(keys).includes(operator));
   release.MC_API_TOKEN = operator;
+  // Without it every signed text gets 403. Open mode requires a usable key;
+  // held is the recovery start, so it never refuses over this file.
+  phase = 'GHL verification keyring';
+  try {
+    const keyring = text(path.join(registration,'ghl-keyring-path.txt')).replace(/\n$/, '');
+    // Same record rules as loadGhlVerificationKey in signed-inbound.ts.
+    const usable = Object.entries(read(keyring).keys).some(([kid,k]) => /^[A-Za-z0-9_-]{1,128}$/.test(kid) &&
+      k?.kid === kid && k.algorithm === 'Ed25519' && k.active === true &&
+      typeof k.publicKey === 'string' && k.publicKey !== '' &&
+      typeof k.expiresAt === 'number' && k.expiresAt * 1000 > Date.now());
+    check(usable || !ctx.open);
+    release.AD_TO_TEXT_GHL_KEYRING = keyring;
+  } catch (error) {
+    if (ctx.open) throw error;
+    console.error('[ad-to-text-pilot] Held without a readable GHL keyring. Signed texts will be refused.');
+  }
   phase = 'preview transport';
   const file = path.join(registration,'vercel-preview.key');
   // Independent owner-only destination pin; the signed packet must match it.
@@ -274,7 +337,7 @@ function checkSource() {
 function main() {
   process.umask(0o077);
   const [mode,board] = process.argv.slice(2);
-  check(process.argv.length === 4 && ['--start-disabled','--start-signed-held'].includes(mode));
+  check(process.argv.length === 4 && ['--start-disabled','--start-signed-held','--start-signed-open'].includes(mode));
   check(!process.execArgv.length && !process.env.NODE_OPTIONS && !process.env.NODE_PATH);
   check(typeof process.execve === 'function' && process.getuid() !== 0);
   check(!/vitest|node:test|\.test\.ts/.test(process.execPath + ' ' + cc));
@@ -287,12 +350,13 @@ function main() {
   checkSource();
   const manifest = verifyBuild(clean);
   verifyBinding(ctx);
-  const release = mode === '--start-signed-held' ? signedHeld(ctx,clean,manifest) : {};
+  const release = mode === '--start-disabled' ? {} : signedHeld({...ctx, open: mode === '--start-signed-open'},clean,manifest);
   phase = 'final isolation and loopback startup';
   checkSource();
-  check(!exists(path.join(board,'mission-control.lock')) && !exists(path.join(board,'blocked.json')));
+  check(noLiveHolder(path.join(board,'mission-control.lock')) && !exists(path.join(board,'blocked.json')));
   const env = {...clean, ...release,
-    AD_TO_TEXT_ISOLATED_HOST:'1', AD_TO_TEXT_PILOT_ONLY:'1', AD_TO_TEXT_STOP_BUILDS:'1',
+    AD_TO_TEXT_ISOLATED_HOST:'1', AD_TO_TEXT_PILOT_ONLY:'1',
+    AD_TO_TEXT_STOP_BUILDS: mode === '--start-signed-open' ? '0' : '1',
     MC_CSRF_COOKIE_SECRET:randomBytes(32).toString('hex'),
     MC_INTERVIEW_COOKIE_SECRET:randomBytes(32).toString('hex'),
   };

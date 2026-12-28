@@ -1,3 +1,24 @@
+## [v8.0.96] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.95
+
+- Merge batch #1173: #1171 retention fix
+
+## [v8.0.95] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.94
+
+- Merge pull request #1170 from trevorotts1/batch/blackceo-command-center/20261228-142221-n1
+
+## [v8.0.94] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.93
+
+- Merge batch #1168: #1166 Move fix (account guard verified, link move timeout 30s)
+
+## [Unreleased] - 2026-12-28 - Linking an empty box keeps the automatic move under the request limit
+
+- `src/app/api/funnel-studio/link/route.ts` and `src/lib/funnel-studio-campaigns.ts`: the automatic move after a successful link now uses a bounded 30-second engine timeout; an owner-pressed move keeps 90 seconds. If the automatic move is cut off, the link still stands and the owner can press again. No account or tenant behavior changes.
+- Test: `tests/unit/funnel-studio-campaigns.test.ts`.
+
+## [v8.0.93] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.92
+
+- Merge pull request #1167 from trevorotts1/batch/blackceo-command-center/20261228-131135-n1
+
 ## [v8.0.92] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.91
 
 - Merge pull request #1164 from trevorotts1/batch/blackceo-command-center/20261228-120122-n1

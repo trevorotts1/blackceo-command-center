@@ -1,6 +1,6 @@
 import {requireResponder} from '@/lib/ad-to-text/responder-binding';
 import {HANDOFF_REQUEST,consumeHandoff} from '@/lib/ad-to-text/responder-handoff';
-import {workflowApproval,workflowOperator,workflowReviewHint,guard4PilotAuthority} from '@/lib/ad-to-text/workflow-approval';
+import {setupApproval,workflowApproval,workflowOperator,workflowReviewHint,guard4PilotAuthority} from '@/lib/ad-to-text/workflow-approval';
 import {reportRoutes} from '@/lib/ad-to-text/receiver';
 import {artHash,leasedArt,variants} from '@/lib/ad-to-text/art';
 import {bindSkill6PageTask,recordHandoff,reminders} from '@/lib/ad-to-text/handoff';
@@ -164,7 +164,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
   }
   if(worker==='EVENT')requireThat(!b.historical,'Use the history service.',403);
   if(['events/inbound','events/outcomes','history/inbound','history/outcomes'].includes(action)&&!signedInboundEnvelope&&!responderRequest)requirePilotContact(p,b);
-  const operator=worker==='WRITER' && action==='workflow-approval' ? await workflowOperator(p) : null;
+  const operator=worker==='WRITER' && (action==='workflow-approval'||action==='setup-approval') ? await workflowOperator(p) : null;
   const response=db.transaction(()=>{
    if(worker)consume(db,p,worker,b);
    switch(action){
@@ -187,6 +187,9 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
      if(action==='page-task')return bindSkill6PageTask(db,p,r,b);
      return {ok:true};
     }
+    case 'setup-approval':
+     requireThat(operator,'Use the signed installer.',403);
+     return setupApproval(db,p,b,operator);
     case 'receiver-status':return reportRoutes(db,p,b);
     case 'history/sync':return sync(db,p,b);
     case 'deployment':return deployment(db,p,b);
