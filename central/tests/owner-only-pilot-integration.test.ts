@@ -29,8 +29,11 @@ const OWNER_HASH = sha(OWNER_SUBJECT);
 const EVIDENCE_DIR = fileURLToPath(new URL('./fixtures/owner-only-pilot-actual-shape/', import.meta.url));
 const NORMALIZED_CTX = join(EVIDENCE_DIR, 'normalized-gate-context-v3.json');
 const NORMALIZED_PUBLIC_KEY = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA//Jv3UjO3eyNqfLeo9zD2STX7mQBnxu6ohRYRyg9NaU=\n-----END PUBLIC KEY-----\n';
-const ASSERTION_ISSUED = '2026-12-26T18:00:00Z';
-const ASSERTION_EXPIRES = '2026-12-27T18:00:00Z';
+// Offsets from the test's own clock: a literal date expires and fails the whole file.
+const ASSERTION_CLOCK = Date.now();
+const assertionAt = (offsetSeconds: number, from = ASSERTION_CLOCK) => new Date(from + offsetSeconds * 1000).toISOString();
+const ASSERTION_ISSUED = assertionAt(-3600);
+const ASSERTION_EXPIRES = assertionAt(23 * 3600);
 function makeOwnerLaunchAssertion(over: Record<string, any> = {}) {
   return {schema: 'ats.owner-launch-assertion.v1', version: 1, ownerActorSha256: OWNER_IDENTITY,
     sessionKind: 'owner', ownerSubject: OWNER_HASH, grantSha256: 'b'.repeat(64),
@@ -280,9 +283,9 @@ test('owner-launch provenance assertion is REQUIRED: missing or invalid assertio
     ['activeReleaseDigest', (a) => { a.activeReleaseDigest = 'c'.repeat(64); }],
     ['ownerActorSha256 bad', (a) => { a.ownerActorSha256 = 'zz'; }],
     ['grantSha256 bad', (a) => { a.grantSha256 = 'zz'; }],
-    ['expired', (a) => { a.expiresAt = '2026-12-26T18:30:00Z'; }],
-    ['future issued', (a) => { a.issuedAt = '2026-12-26T23:00:00Z'; }],
-    ['window > 24h', (a) => { a.expiresAt = '2026-12-28T00:00:00Z'; }],
+    ['expired', (a) => { a.expiresAt = assertionAt(-1800); }],
+    ['future issued', (a) => { a.issuedAt = assertionAt(4 * 3600); }],
+    ['window > 24h', (a) => { a.expiresAt = assertionAt(29 * 3600); }],
     ['extra field', (a) => { a.extra = true; }],
   ];
   for (const [label, mutate] of cases) {
@@ -540,7 +543,9 @@ test('the review-release-media normalized gate context v3 is accepted and its sc
     release_hash: sc.activeReleaseDigest,
     owner_launch_assertion: makeOwnerLaunchAssertion({ownerActorSha256: sc.ownerIdentitySha256,
       ownerSubject: sc.ownerSubject, installationId: sc.installationId,
-      installationEpoch: sc.installationEpoch, activeReleaseDigest: sc.activeReleaseDigest}),
+      installationEpoch: sc.installationEpoch, activeReleaseDigest: sc.activeReleaseDigest,
+      // this case is evaluated at the captured ctx.asOf, not at the wall clock
+      issuedAt: assertionAt(-3600, Date.parse(ctx.asOf)), expiresAt: assertionAt(23 * 3600, Date.parse(ctx.asOf))}),
   };
   const derived = oo.ownerOnlyScopeFromSession(session, sc.centralOrigin, Date.parse(ctx.asOf));
   assert.equal(oo.ownerOnlySha256Json(derived), ctx.authorization.scopeSha256);
