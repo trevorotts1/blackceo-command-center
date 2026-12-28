@@ -36,7 +36,7 @@ async function nothingToMove(): Promise<boolean> {
     const box = await campaignsOnBox();
     if (box.moved) return true;
     if (box.campaigns + box.pages + box.quizzes > 0) return false;
-    await moveCampaigns();
+    await moveCampaigns(30_000);
     return true;
   } catch {
     return false; // the link stands; the card asks about the campaigns next and says there what is wrong
