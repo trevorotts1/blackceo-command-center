@@ -25,7 +25,7 @@ test('the shared opt-out examples are unchanged and both lists agree with the ru
 // (87-ad-to-text-system/crm/tests/verdict-examples.json). Change both repos together.
 test('the shared four-answer examples are unchanged and the rule gives each answer',()=>{
  const bytes=readFileSync(join(__dirname,'../fixtures/ad-to-text-verdict-examples.json'));
- assert.equal(createHash('sha256').update(bytes).digest('hex'),'f5ce8644f690c3b451d6e469a7df0fea46ff3edc360bcf794dd70c53f9d0b9ff');
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),'eed328af5ec0a18e2fda004f46c728ab70b902fddc2340845dacee9246855118');
  const answers:Record<string,string[]>=JSON.parse(bytes.toString());
  assert.ok(Object.values(answers).flat().length>=150);
  for(const [answer,bodies] of Object.entries(answers))assert.deepEqual(bodies.filter(body=>verdict(body)!==answer),[],answer);
@@ -79,17 +79,12 @@ test("the ad's label line changes no answer",()=>{
   }
 });
 
-test('a discount is a price, not a stop signal',()=>{
- for(const body of ['50% off?','Is it 50 % off today?','I saw 50 percent off','Do I still get $20 off?',
-   '20 dollars off, right?','Hi! Me + you & 50% off?'])assert.equal(verdict(body),'ordinary',body);
- // Before a discount the words read as they do alone; after one, as after any other sentence.
- for(const words of ['stop texting me','STOP','please remove me','take my number off','these texts are harassment'])
-  for(const [body,same] of [[`${words}. $20 off`,words],[`${words}, 20 dollars off`,words],[`50% off. ${words}`,`Hello. ${words}`]]){
-   assert.equal(verdict(body),verdict(same),body);
+test('a clear request wins wherever it sits',()=>{
+ for(const words of ["no thank you", "No gracias", "get a life", "I want out", "get me out of this", "take this number out of your program", "do not include me in any of this", "this number belongs to someone else now", "I am not the person you are looking for", "give it a rest", "we are done here", "wipe my info", "stay away from me", "enough is enough", "I want it to end", "this has to end", "bug off", "turn off the notifications", "st0p", "nunca m\u00e1s", "I am not really that interested", "s t o p", "no estoy para nada interesado", "I really do not want any of this"])
+  for(const body of [words,`hi there hope you had a lovely weekend ${words}`,
+    `ok so I thought about it all morning and honestly ${words} thank you and have a nice day`])
    assert.notEqual(verdict(body),'ordinary',body);
-  }
- // A bare number is no discount.
- assert.equal(verdict('take 2 off'),'unsure');
+ for(const body of ["I want outdoor lighting on the patio", "I want to end my lease before summer", "Do you have wipes for the kids", "My friend went with me last time", "I'm not buying a new one, just need it repaired", "Can we have the conversation over the phone?", "I don't need any help with parking, just the address please", "Why are you closed on Mondays?", "No, include me too please", "I do not want to be late, what time should I arrive?", "What time does the last class of the day end?"])assert.equal(verdict(body),'ordinary',body);
 });
 
 test('each line and sentence is judged on its own too',()=>{

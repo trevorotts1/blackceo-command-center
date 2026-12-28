@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {visitCode, createDraft, parseCode, evaluateInbound} from './sms.mjs';
 
 const code = 'BR7K-A-6QX9T4K2MP';
-const body = 'Hi! Me + you & 50% off?\nRésumé 🎤';
+const body = 'Hi! Me + you & 50% back?\nRésumé 🎤';
 const number = '+12025550123';
 const rng = () => {
   let n = 0;

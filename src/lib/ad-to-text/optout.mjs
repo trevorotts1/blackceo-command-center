@@ -266,19 +266,20 @@ const SIGNAL_STARTS = ('stop unsub cancel quit cease desist halt discontinu term
   + 'harass annoy bother pester consent permission lawyer attorney legal complain unwanted solicit '
   + 'anymore fuck fck fuk stfu basta baja borr elimin molest desuscri suscrip disturb scam scram junk '
   + 'acos abogad demand denunci bloque fastidi equivocad refrain withdr revok revoc prohib forbid '
-  + 'unauthoriz intrus invasi gdpr ccpa lawsuit litig violat illegal fraud phish stalk disrespect irritat'
-  + ' frustrat nuisance unwelcom uninvit inappropriat offens disgust deactivat unsu unscri suspend expung'
-  + ' exclud unlist decease insist rechaz anul retiren retirenme retireme saquen saqueme approach warning'
-  + ' sacame sacarme quiten quitame quitenme quiteme quitarme callate callense olviden olvidense olvidate'
-  + ' olvidese pierdan').split(' ');
+  + 'unauthoriz intrus invasi gdpr ccpa lawsuit litig violat illegal fraud phish stalk disrespect '
+  + 'irritat frustrat nuisance unwelcom uninvit inappropriat offens disgust deactivat unsu unscri '
+  + 'suspend expung exclud unlist decease insist rechaz anul retiren retirenme retireme saquen saqueme '
+  + 'cancl remve rmove romove uninterested blacklist approach warning sacame sacarme quiten quitame '
+  + 'quitenme quiteme quitarme callate callense olviden olvidense olvidate olvidese pierdan').split(' ');
 const SIGNAL_WORDS = new Set(('opt optout opting sue dnc tcpa fcc wtf alto pare paren parar deja deje dejen dejame dejeme dejenme '
   + 'shut screw piss hate harto harta dnd stp sotp stahp mute hush shush objecting objection bugging '
   + 'police ftc gtfo foh kys farewell ciao chao chau vete decline dealings pierda largate larguese '
-  + 'larguense hell holla outta olvidalo').split(' '));
+  + 'larguense hell holla outta olvidalo stpo ahorrense ahorrate ahorrese loser losers idiot idiots '
+  + 'moron morons asshole assholes bitch jerk jerks scumbag clown clowns bullshit fu gfy').split(' '));
 const NO_WORDS = new Set('no not never nunca ni without cannot dont cant wont didnt doesnt wouldnt shouldnt isnt'.split(' '));
 const CONTACT_STARTS = ('text txt messag msg sms contact send writ reach call number phone list mensaje texto escrib mand '
-  + 'envi numero lista llam communicat correspond notif promo advert subscri inbox outreach follow '
-  + 'comunic notific anunci publicidad recibir reciba').split(' ');
+  + 'envi numero lista llam communicat correspond notif promo advert subscri inbox outreach follow busc '
+  + 'busqu sigan marqu marcarm comunic notific anunci publicidad recibir reciba').split(' ');
 const WANT_WORDS = new Set(('more longer mas want need wish interested interest quiero deseo interesa interesado '
   + 'interesada').split(' '));
 const SHORT_WORDS = new Set(('done enough leave alone away lost off end forget lose bye goodbye adios nah nope pass paso fuera').split(' '));
@@ -293,28 +294,53 @@ const PAIRS = ('no longer,no more,no further,not interested,no interest,never ag
   + 'your records,your contacts,never signed,never asked,never agreed,never gave,never requested,'
   + 'never subscribed,never registered,didnt sign,not sign,passed away,wrong person,wrong guy,wrong lady,'
   + 'too many,too often,want nothing,another direction,ill pass,well pass,no soy,no mas,no deseo,'
-  + 'su lista,tu lista,su sistema,su base,sus contactos,hasta nunca,'
-  + 'not for,all set,hard pass,my line,hit me,your distance,good here,good thanks,leave my,number alone,'
-  + 'close out,close our,ya no,mejor no,bien asi,de opinion,changed my,dio mi,dieron mi,saber nada,'
-  + 'quiero nada').split(',').map(pair => ` ${pair} `);
+  + 'su lista,tu lista,su sistema,su base,sus contactos,hasta nunca,not for,all set,hard pass,my line,'
+  + 'hit me,your distance,good here,good thanks,leave my,number alone,close out,close our,ya no,mejor no,'
+  + 'bien asi,de opinion,changed my,no thanks,no thank,no thx,no ty,no gracias,thanks anyway,nah thanks,'
+  + 'nah im,enough is,thats enough,enough already,es suficiente,nunca mas,end it,bug off,buzz off,'
+  + 'screw off,sod off,butt out,zip it,lay off,knock it,goodbye forever,bye forever,forget it,'
+  + 'forget about,forget me,lose me,lost interest,mind your,my wishes,plz no,pls no,last warning,wipe my,'
+  + 'wipe all,dio mi,dieron mi,saber nada,quiero nada').split(',').map(pair => ` ${pair} `);
 // Words from every group, anywhere in the text.
 const TOGETHER = [
   ['wrong', 'number'],
   ['dont never no not', 'more', 'them these those'],
   ['why', 'my', 'number phone'],
-  ['done finished through', 'with', 'company conversation messages service services texts them these this you your'],
+  ['why', 'you', 'calling contacting message messaging msg text texting'],
+  ['alerts messages notification notifications texts', 'off'],
+  ['salgo salir salirme', 'base contactos grupo lista sistema'],
+  ['number numero', 'pierde pierdete'],
+  ['done finished through', 'with', 'all company conversation it messages service services texts them these this you your'],
   ['number numero', 'consiguieron consiguio dieron dio gave get got obtuvieron obtuvo sacaron'],
   ['number numero', 'forget lose olvida'],
   ['count keep leave leaving', 'out', 'me name number us'],
   ['cansada cansado demasiadas demasiado demasiados tanto tantos', 'llamadas mensaje mensajes texto textos']].map(groups => groups.map(group => new Set(group.split(' '))));
 const NEGATED_PAIRS = ['me interesa', 'hear from', 'to hear', 'to receive', 'in touch'].map(pair => ` ${pair} `);
-const STOP_SIGNS = /[\u{1f6d1}\u{1f6ab}\u26d4\u{1f4f5}\u270b\u{1f91a}\u{1f590}]/u;
+const ALONE_SIGNALS = new Set(['dont', 'please dont', 'seriously', 'ugh', 'smh', 'bruh', 'beat it', 'jog on', 'salir']);
+const STOP_SIGNS = /[\u{26d4}\u{270b}\u{1f44e}\u{1f4f5}\u{1f590}\u{1f595}\u{1f6ab}\u{1f6d1}\u{1f91a}]/u;
 
-// A discount is a price: "off" straight after a percentage or a money amount is not judged.
-const DISCOUNT = /((?:[$\u00a3\u20ac] ?[0-9][0-9.,]*|[0-9] ?(?:%|percent|dollars?|dolares|bucks)) ?)off(?![a-z0-9'])/g;
+// Refusals and dismissals that need their words in order, however long the text around them.
+const REFUSED = new RegExp(
+  String.raw` (?:not|never) (?:\S+ ){0,3}(?:interested|interest) | no (?:estoy |estamos |me |nos )(?:\S+ ){0,2}(?`
+  + String.raw`:interesad[oa]s?|interesa) | no tengo (?:ningun )?interes | (?:not|dont|never|no) (?:\S+ ){0,2}(?:(?`
+  + String.raw`:want|wish) (?:this|these|any|it|them|that|more|your)|need (?:these|your)|(?:want|wish) to (?:receiv`
+  + String.raw`e|hear|be (?:contacted|texted|messaged|called|bothered|on)|get (?:any|these|your|texts|messages))) |`
+  + String.raw` no (?:(?:los|las|lo|me) )?(?:quiero|deseo) (?:mas|nada|sus|su|esto|estos|estas|saber|recibir) | no `
+  + String.raw`(?:los|las|lo) (?:quiero|deseo) | (?:this|these|it|texts|messages) (?:has|have|needs|need|gotta|got|`
+  + String.raw`must) to end | want (?:this|these|it|them) to end | thank(?:s| you) but no | (?:i|we) (?:will|gonna)`
+  + String.raw` pass (?!(?:the|this|it|that|by|on|along|your|my) )| (?:went|going|go) (?:with (?:another|someone|a `
+  + String.raw`different)|elsewhere) | not my (?:thing|cup) | get a life | stay away from (?:me|us|my) | respect my`
+  + String.raw` privacy | answer is no | want out (?!of town )| (?:get|take) me out of (?:this|these|your) | take (`
+  + String.raw`?:this|my|the) number out | (?:quiero|deseo) salir de (?:esto|esta|su) | (?:we are|were|we re) done `
+  + String.raw`here | conversation (?:is )?over (?!(?:the|a|zoom|text|email|coffee|lunch|dinner) )| end of (?:discu`
+  + String.raw`ssion|conversation) | give it a rest |(?<! i) f (?:u|you) | (?:not|dont|never) include me | save you`
+  + String.raw`r (?:time|breath) | no use for (?:you|your|this|these|it) | not buying (?!(?:a|an|the|another|new|on`
+  + String.raw`e|it) )| number (?:now )?belongs to | not the person (?:you|u) `);
 
 function signal(plain) {
-  let text = (foreignAsWord(plain.replace(DISCOUNT, '$1')).match(/[a-z0-9']+/g) || []).join(' ');
+  let text = (foreignAsWord(plain).match(/[a-z0-9']+/g) || []).join(' ')
+    .replace(/(?<=[a-z])0|0(?=[a-z])/g, 'o') // "st0p"
+    .replace(/(?<![a-z0-9'])(?:[a-z] ){2,}[a-z](?![a-z0-9'])/g, run => run.replaceAll(' ', '')); // "s t o p"
   for (const [pattern, word] of SPELLING) text = text.replace(pattern, word);
   const found = text.split(' ').filter(Boolean);
   const starts = (word, list) => list.some(start => word.startsWith(start));
@@ -328,7 +354,7 @@ function signal(plain) {
     || PAIRS.some(pair => joined.includes(pair))
     || (negated && NEGATED_PAIRS.some(pair => joined.includes(pair)))
     || TOGETHER.some(groups => groups.every(group => [...group].some(word => plainWords.has(word))))
-    || joined === ' dont ' || joined === ' please dont ' || STOP_SIGNS.test(plain)
+    || ALONE_SIGNALS.has(joined.trim()) || REFUSED.test(joined) || STOP_SIGNS.test(plain)
     || (short.length <= 6 && short.some(word => SHORT_WORDS.has(word)))
     || /(?![a-z])\p{L}/u.test(plain); // a script the rule cannot read
 }
