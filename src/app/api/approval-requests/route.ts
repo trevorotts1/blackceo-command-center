@@ -123,7 +123,16 @@ export async function POST(request: NextRequest) {
       boundOrigin(p, ctx);
       const b = body as Record<string,unknown>;
       const keys = ['kind','action','location_id','object_key','plan_sha256','title','summary'];
-      if (!p.pilotOnly || ctx.subject !== 'operator:api' || !b || Object.keys(b).length !== keys.length ||
+      if (!p.pilotOnly || ctx.subject !== 'operator:api' || !b) {
+        return NextResponse.json({error:'pilot_scope_required'}, {status:403});
+      }
+      if (b.action === 'ad-to-text-page-publish') {
+        const {pilotPagePublish} = await import('@/lib/ad-to-text/workflow-approval');
+        const {setup} = await import('@/lib/ad-to-text/store');
+        const expires_at = pilotPagePublish(setup(), p, b);
+        if (!expires_at) return NextResponse.json({error:'pilot_scope_required'}, {status:403});
+        body = {...b, expires_at};
+      } else if (Object.keys(b).length !== keys.length ||
           !keys.every(k => typeof b[k] === 'string') || b.kind !== 'automation_write' ||
           b.action !== 'workflow-folder-create' || b.location_id !== p.locationId || b.object_key !== 'ZHC Ad to Text' ||
           b.title !== 'Create the Ad to Text workflow folder' ||
