@@ -15,7 +15,7 @@ import {tenantRegistration,requestHost,resolveTenantContext,TenantAccessError} f
 import {isAdToTextOwner,type OwnerAccessProfile} from '@/lib/ad-to-text/owner-access';
 import {verifyCsrfToken,CSRF_COOKIE_NAME} from '@/lib/csrf-protection';
 import {boundOrigin,setup,campaign,profile,requireThat,digest,run,uid,syncBoard,Issue} from '@/lib/ad-to-text/store';
-import {type Body,jobAuthorized,lease,submit,list,progress,certify,command,draft,locked} from '@/lib/ad-to-text/jobs';
+import {type Body,jobAuthorized,lease,submit,list,progress,certify,command,draft,locked,STOP_SENTENCES} from '@/lib/ad-to-text/jobs';
 import {results,requirePilotContact,incoming,outcome,readOutcomeMapping,register,field} from '@/lib/ad-to-text/events';
 import {acceptSignedInbound,classifySignedInboundBody,signedInboundServerTimePayload} from '@/lib/ad-to-text/signed-inbound';
 import {transfer,transferInfo} from '@/lib/ad-to-text/transfer';
@@ -90,7 +90,8 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
     requireThat(delegated||await verifyCsrfToken(cookie),'Refresh your page to start.',403);
     return json(db.transaction(()=>{
      const data=list(db,p,query.get('campaignId'),csrf);
-     if(data.run && !data.run.held && ['Building','Needs attention'].includes(data.run.status)){
+     // A named stop already says what to click; the approval hint must not replace it with "Retry".
+     if(data.run && !data.run.held && ['Building','Needs attention'].includes(data.run.status) && !Object.values(STOP_SENTENCES).includes(String(data.run.issue))){
        data.run.issue=workflowReviewHint(db,p,data.run.id)??data.run.issue;
      }
      return {...data,transfer:transferInfo(db,campaign(db,p,data.draft.id))};
