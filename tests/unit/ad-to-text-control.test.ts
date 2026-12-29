@@ -495,9 +495,10 @@ describe('Ad to Text control plane',()=>{
      assert.equal(campaign(db,p,c.id).runId,job.runId);
      assert.equal(lease(db,p).job,null);
     }else{
-     assert.throws(()=>act('pause',{...p,permissionRevision:'other'}),{status:409});
-     act('pause');
-     const recovered=lease(db,p);
+     // Stopping may move to a refreshed grant: the bot must not stay on.
+     const refreshed={...p,permissionRevision:'other'};
+     act('pause',refreshed);
+     const recovered=lease(db,refreshed);
      assert.equal(recovered.job?.command,'pause');
      assert.equal(recovered.job.sourceRunId,job.runId);
      assert.equal(bindingDigest(recovered.job.bindings),bindingDigest(bindings));

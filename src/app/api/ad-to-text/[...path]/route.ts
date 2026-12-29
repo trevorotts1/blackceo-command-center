@@ -4,6 +4,7 @@ import {setupApproval,workflowApproval,workflowOperator,workflowReviewHint,guard
 import {reportRoutes} from '@/lib/ad-to-text/receiver';
 import {artHash,leasedArt,variants} from '@/lib/ad-to-text/art';
 import {bindSkill6PageTask,recordHandoff,reminders} from '@/lib/ad-to-text/handoff';
+import {automations} from '@/lib/ad-to-text/events';
 import {guide} from '@/lib/ad-to-text/guide';
 import {sync} from '@/lib/ad-to-text/sync';
 import {deployment} from '@/lib/ad-to-text/deployment';
@@ -207,7 +208,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
      // so queued delivery cannot freeze the signed-inbound freshness window.
      return acceptSignedInbound(db,p,signedInboundServerTimePayload(b.signedInbound as Record<string,unknown>));
     }
-    case 'notices':return reminders(db,p,b);
+    case 'notices':return b.automations===true||b.unpublished!==undefined?automations(db,p,b):reminders(db,p,b);
     case 'history/outcomes':case 'events/outcomes':{
      if(b.schema==='ats.outcome-mapping.v1'){
       requireThat(action==='events/outcomes'&&worker==='EVENT'&&!delegated,'Use the signed EVENT service.',403);

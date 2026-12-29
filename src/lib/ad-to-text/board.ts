@@ -41,6 +41,20 @@ const PARENT_STATUS = new Map<string, TaskStatus>([
   ['Archived', 'backlog'], ['Verified', 'review'],
 ]);
 
+/** Published is a claim with a time on it: stale once the newest proof for the live run is 15 minutes old. */
+export function proof(db: Database.Database, liveRunId: string | null) {
+  const row = liveRunId ? db.prepare("SELECT atMs FROM ats_events WHERE runId=? AND eventId='automation-checked'")
+    .get(liveRunId) as { atMs: number } | undefined : undefined;
+  return { lastChecked: row?.atMs, notChecked: !!liveRunId && !(row && Date.now() - row.atMs <= 15 * 60_000) };
+}
+
+/** A stored board card never ages by itself, so its Published line is checked each time it is read. */
+export function agedCard(db: Database.Database, description: string): string {
+  const run = /^Run: (.+)$/m.exec(description)?.[1];
+  return run && /^Status: (Published|Verified)$/m.test(description) && proof(db, run).notChecked
+    ? description.replace(/^Status: .*$/m, 'Status: Not checked') : description;
+}
+
 function projectionId(parts: (string | number)[]): string {
   return 'ats-' + createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }

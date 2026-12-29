@@ -75,10 +75,10 @@ function published(){
   assert.notEqual(text(),'claimed');
  };
  // The queued HighLevel hold, run by a worker that sends no bot state.
- const hold=(extra:Record<string,unknown>={})=>{
-  const leased=lease(x.db,p,writer),refs={runId:leased.job.runId,fence:leased.fence,bindings:{...leased.job.bindings,published:false}};
-  deployment(x.db,p,{...refs,operation:'deployment-hold',mode:'mutate',key:'hold'});
-  progress(x.db,p,{...refs,eventId:'held',final:'Paused',...extra});
+ const hold=(extra:Record<string,unknown>={},by:Profile=p)=>{
+  const leased=lease(x.db,by,writer),refs={runId:leased.job.runId,fence:leased.fence,bindings:{...leased.job.bindings,published:false}};
+  deployment(x.db,by,{...refs,operation:'deployment-hold',mode:'mutate',key:'hold'});
+  progress(x.db,by,{...refs,eventId:'held',final:'Paused',...extra});
  };
  return {...x,text,stopped,hold};
 }
@@ -105,12 +105,13 @@ describe('Ad to Text owner stop',()=>{
    try{
     x.pause(changed);
     x.stopped();
-    assert.equal(x.card(changed).draft.status,'Needs attention');
+    // A refreshed grant alone: the first press asks the box to switch the bot off.
+    assert.equal(x.card(changed).draft.status,name==='grant'?'Building':'Needs attention');
     assert.match(x.card(changed).run?.issue||'',MAY);
-    assert.throws(()=>x.pause(changed),{status:409});
+    if(name!=='grant')assert.throws(()=>x.pause(changed),{status:409});
     assert.equal(x.now().live,null);
-    assert.equal(lease(x.db,p,writer).job,null);
-    assert.throws(()=>x.act('retry'),/This work was paused/);
+    assert.equal(lease(x.db,name==='grant'?changed:p,writer).job?.command,name==='grant'?'pause':undefined);
+    assert.throws(()=>x.act('retry'),name==='grant'?{status:409}:/This work was paused/);
     assert.throws(()=>x.act('resume'),{status:409});
    }finally{x.db.close();}
   });
@@ -159,7 +160,8 @@ describe('Ad to Text owner stop',()=>{
     assert.deepEqual(x.owners(),[{owner:'native_ghl'}]);
     x.pause(changed);
     x.stopped();
-    assert.match(x.card(changed).run?.issue||'',NOT_TOLD);
+    assert.equal(lease(x.db,changed,writer).job?.command,'pause');
+    assert.match(x.card(changed).run?.issue||'',MAY);
    }finally{x.db.close();}
   });
  }
@@ -181,17 +183,13 @@ describe('Ad to Text owner stop',()=>{
      assert.equal(x.card(by).contactsHeld,true);
      x.act('edit');
      assert.equal(x.card(by).contactsHeld,true);
-     const runs=()=>x.db.prepare('SELECT * FROM ats_run ORDER BY revision').all(),before=runs();
      x.pause(by);
      x.stopped();
-     assert.deepEqual(runs(),before);
      assert.equal(x.card(by).contactsHeld,false);
-     assert.equal(x.card(by).draft.status,'Needs attention');
-     assert.match(x.card(by).run?.issue||'',NOT_TOLD);
+     // The box is asked to switch off what the update armed, under a renewed grant too.
+     const queued=lease(x.db,by,writer).job;
+     assert.deepEqual([queued.command,queued.bindings.agentId,queued.bindings.workflowId],['pause','agent','workflow']);
      assert.match(x.card(by).run?.issue||'',MAY);
-     x.act('edit');
-     assert.equal(x.card(by).draft.status,'Draft');
-     assert.match(x.card(by).run?.issue||'',NOT_TOLD);
     }finally{x.db.close();}
    });
   }
@@ -199,7 +197,7 @@ describe('Ad to Text owner stop',()=>{
  it('offers Pause and shows the stop notice on both screens',()=>{
   for(const dir of ['src','central/src']){
    const screen=(name:string)=>readFileSync(dir+'/components/ad-to-text/'+name+'.tsx','utf8');
-   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld) && <button'),dir);
+   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld || session.mayBeOn) && <button'),dir);
    assert.ok(screen('Workspace').includes('{draftMode && session.run?.issue && <p'),dir);
    assert.ok(screen('Campaign').includes("session.contactsHeld ? ['pause' as const] : []"),dir);
   }
@@ -210,7 +208,8 @@ describe('Ad to Text owner stop',()=>{
    x.act('edit');
    x.pause(changed);
    x.stopped();
-   assert.match(x.card(changed).run?.issue||'',NOT_TOLD);
+   assert.equal(lease(x.db,changed,writer).job?.command,'pause');
+   assert.match(x.card(changed).run?.issue||'',MAY);
   }finally{x.db.close();}
  });
  it('keeps the stop and says HighLevel was not told when its pause cannot be queued',()=>{
@@ -362,5 +361,64 @@ describe('Ad to Text owner stop',()=>{
     assert.equal(says(confirmed),'');
    }finally{x.db.close();}
   }
+ });
+});
+
+describe('A renewed grant may stop, it may not start again',()=>{
+ const renewed={...p,permissionRevision:'second'};
+ const REVIEW={status:409,message:'This installation needs a fresh account review.'};
+ type Published=ReturnType<typeof published>;
+ const press=(x:Published,name='pause',by:Profile=renewed)=>command(x.db,by,{campaignId:x.c.id,command:name,revision:x.now().revision});
+ // The box runs the queued job under the grant it was queued with.
+ const box=(x:Published,operation:string,final:string,extra:Record<string,unknown>={},by:Profile=renewed)=>{
+  const {job,fence}=lease(x.db,by,writer),refs={runId:job.runId,fence,bindings:{...job.bindings,published:false}};
+  for(const name of ['deployment-hold',...operation?[operation]:[]])deployment(x.db,by,{...refs,operation:name,mode:'mutate',key:name});
+  progress(x.db,by,{...refs,eventId:final.replace(' ','-'),final,...extra});
+ };
+ const refused=(x:Published)=>{
+  assert.equal(x.now().status,'Paused');
+  assert.throws(()=>press(x,'resume'),REVIEW);
+  assert.equal(x.now().live,null);
+  assert.equal(lease(x.db,renewed,writer).job,null);
+ };
+ for(const [name,steps] of Object.entries<(x:Published)=>void>({
+  'on a published campaign':x=>{press(x);press(x);box(x,'','Paused');},
+  'after Edit':x=>{press(x,'edit',p);press(x);press(x);box(x,'','Paused');},
+  'after a failed Pause and another':x=>{
+   press(x);press(x);
+   box(x,'','Needs attention',{pauseState:'bot_off_published',botsOff:['agent']});
+   press(x);box(x,'','Paused');
+  },
+  'after Archive and Restore':x=>{
+   press(x);press(x);box(x,'','Paused');
+   press(x,'archive');box(x,'deployment-archive','Archived');
+   press(x,'restore');box(x,'deployment-restore','Paused');
+  },
+ })){
+  it('refuses Resume '+name,()=>{
+   const x=published();
+   try{steps(x);refused(x);}finally{x.db.close();}
+  });
+ }
+ it('still resumes when the grant was not renewed',()=>{
+  const x=published();
+  try{
+   x.pause();x.hold();
+   x.act('resume');
+   assert.equal(lease(x.db,p,writer).job?.command,'resume');
+  }finally{x.db.close();}
+ });
+ it('says to press Pause again in two minutes when an installer is still at work',()=>{
+  const x=published();
+  try{
+   x.db.prepare('UPDATE ats_run SET untilMs=?').run(Date.now()+120000);
+   x.pause(renewed);
+   x.stopped();
+   assert.match(x.card(renewed).run?.issue||'',/Press Pause again in two minutes\./);
+   assert.equal(lease(x.db,renewed,writer).job,null);
+   x.db.prepare('UPDATE ats_run SET untilMs=0').run();
+   x.pause(renewed);
+   assert.equal(lease(x.db,renewed,writer).job?.command,'pause');
+  }finally{x.db.close();}
  });
 });

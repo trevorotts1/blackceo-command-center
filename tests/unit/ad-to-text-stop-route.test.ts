@@ -60,6 +60,14 @@ test('the draft-approval hint never covers the stop notice',async()=>{
   assert.equal(res.status,200,JSON.stringify(data));
   return String(data.run?.issue);
  };
+ // The box writer's status check goes through the signed notices action.
+ const raw=JSON.stringify({automations:true,serviceScope:scope,requestNonce:randomBytes(16).toString('hex')});
+ const stamp=String(Math.floor(Date.now()/1000)),url=new URL('https://'+HOST+'/api/ad-to-text/notices');
+ const polled=await POST({method:'POST',url:url.href,nextUrl:url,cookies:{get:()=>undefined},
+  headers:new Headers({host:HOST,'content-type':'application/json','x-ats-time':stamp,
+   'x-ats-signature':createHmac('sha256',keys.WRITER).update(['ats.v2','notices',stamp,raw].join('\n')).digest('hex')}),
+  body:new Request(url.href,{method:'POST',body:raw}).body} as any,{params:Promise.resolve({path:['notices']})});
+ assert.deepEqual(await polled.json(),{ok:true,automations:[]});
  assert.match(await issue(),/Review the draft in Command Center Approvals/);
  command(db,p,{campaignId:c.id,command:'pause',revision:c.revision});
  assert.match(await issue(),/Replies from Ad to Text are stopped/);
