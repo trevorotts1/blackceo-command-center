@@ -81,8 +81,9 @@ const YES = { owner_approved: true, what: 'campaigns' };
 
 /** An engine whose moves end only when the test says so, on a clock the test moves. A cut move is gone only after `end`. */
 function heldEngine(t: TestContext) {
-  const held = { started: 0, cut: 0, end: (_said: object | null) => {} };
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const clock = t.mock.method(globalThis, 'setTimeout');
+  const held = { started: 0, cut: 0, end: (_said: object | null) => {}, waits: () => clock.mock.callCount() };
   t.after(() => {
     held.end(null);
     cp.execFile = realExecFile;
@@ -102,12 +103,16 @@ function heldEngine(t: TestContext) {
   syncBuiltinESMExports();
   return held;
 }
-/** Lets what is already under way go on; the held clock does not move. */
-const settle = async () => { for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
-/** The request, and whether it has its answer yet. */
-const watched = (body: object) => {
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+/** Lets what is already under way go on; the held clock does not move. Not for a sign-in: that is checked on another thread. */
+const settle = async () => { for (let i = 0; i < 50; i += 1) await turn(); };
+/** The request once it waits for the move, its own time running on the held clock, and whether it has its answer yet. */
+const watched = async (held: ReturnType<typeof heldEngine>, body: object) => {
+  const [before, giveUp] = [held.waits(), Date.now() + 10_000];
   const asked = { answer: request('POST', body), done: false };
   void asked.answer.finally(() => { asked.done = true; });
+  while (held.waits() === before && !asked.done && Date.now() < giveUp) await turn();
+  assert.equal(held.waits(), before + 1, 'the request waits its own time for the move');
   return asked;
 };
 const LINK = { owner_approved: true };
@@ -115,8 +120,7 @@ const LINK = { owner_approved: true };
 test('linking an empty box bounds its automatic move separately from the owner-pressed move', async (t) => {
   const engineHeld = heldEngine(t);
   for (const [body, limit, status] of [[LINK, 30_000, 201], [YES, 90_000, 503]] as const) {
-    const asked = watched(body);
-    await settle();
+    const asked = await watched(engineHeld, body);
     t.mock.timers.tick(limit - 1);
     await settle();
     assert.equal(asked.done, false, `it waits ${limit} ms`);
@@ -132,11 +136,9 @@ test('a link and the owner\'s press share one move, and each waits its own time 
   const engineHeld = heldEngine(t);
 
   // The link's move is running when the owner presses: the link ends at its 30 seconds, the owner is not cut off with it.
-  const link = watched(LINK);
-  await settle();
+  const link = await watched(engineHeld, LINK);
   t.mock.timers.tick(20_000);
-  const press = watched(YES);
-  await settle();
+  const press = await watched(engineHeld, YES);
   t.mock.timers.tick(10_000);
   await settle();
   assert.deepEqual([link.done, press.done], [true, false]);
@@ -148,10 +150,8 @@ test('a link and the owner\'s press share one move, and each waits its own time 
   assert.deepEqual(await press.answer, { status: 200, json: { moved: true } });
 
   // The other way round: the owner's move is running when a link comes, and the link is not held past its 30 seconds.
-  const first = watched(YES);
-  await settle();
-  const second = watched(LINK);
-  await settle();
+  const first = await watched(engineHeld, YES);
+  const second = await watched(engineHeld, LINK);
   t.mock.timers.tick(30_000);
   await settle();
   assert.deepEqual([first.done, second.done, engineHeld.started], [false, true, 2]);
@@ -159,7 +159,7 @@ test('a link and the owner\'s press share one move, and each waits its own time 
   // The last one waiting is gone: the move is cut, and a press while it is still ending starts the next one only after it.
   t.mock.timers.tick(60_000);
   assert.equal((await first.answer).status, 503);
-  const again = watched(YES);
+  const again = await watched(engineHeld, YES);
   await settle();
   assert.equal(engineHeld.started, 2, 'no second move beside one that is still ending');
   engineHeld.end(null);
