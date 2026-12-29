@@ -1,49 +1,66 @@
 /**
  * presentation-engine-resume.ts — Item 19 (FIX-PLAN): resume a parked
- * presentation engine run from the board, truthfully.
+ * presentation run from the board, truthfully.
  *
  * THE CONTRACT:
- *   * The action calls the SAME resume path the engine honors: the
- *     launcher dispatch the on-box poller uses for parked runs
- *     (presentation_job.launcher --resume), through
- *     presentation-engine-launcher.ts. No second resume mechanism is
- *     invented here, and this module never writes state.json and never
- *     moves the board task — a board-side status flip would be a
- *     fabricated state change (the board does not dispatch engine-owned
- *     cards; the engine owns this run).
- *   * The result is read back from the engine's resulting state: after a
- *     successful dispatch the run's state.json is re-read until the park
- *     the engine recorded is actually gone (or its resume history grew,
- *     or it re-parked at a new phase — a consumed resume), and THAT state
+ *   * A run folder is one of two kinds (runner/engine_switch.py may_start):
+ *     a folder with RUN.json belongs to the NEW slide maker (runner/); a
+ *     folder with only state.json was started by the old slide maker, which
+ *     onboarding #5110 removed — it can only be started again as a new deck,
+ *     in engine_switch.OLD_DECK_WORDS.
+ *   * A new run is resumed through the SAME door the on-box poller uses for
+ *     a new-maker run (presentation-intake-poll.sh):
+ *       python -m runner.doors.openclaw start --run-dir <run_dir>
+ *     through presentation-engine-launcher.ts. The door keeps a live runner
+ *     alive (answers its pid) and otherwise starts `python -m runner.runner
+ *     --run-dir <run_dir>` detached; the runner picks the run up from its
+ *     own ledger. No second resume mechanism is invented here, and this
+ *     module never writes run state and never moves the board task — a
+ *     board-side status flip would be a fabricated state change.
+ *   * The result is read back from the run's own record: after a successful
+ *     start the run's state (RUN.json, or state.json on an old box) is
+ *     re-read until the park the engine recorded is actually gone (or it
+ *     re-parked, or reached a terminal — a consumed resume), and THAT state
  *     is what the caller renders.
  *   * Every refusal is surfaced with its reason: unbound run, unavailable
- *     binding, no engine state, terminal run, not parked, launcher not
- *     found, a different engine version than the one the run recorded, and
- *     the launcher's own refusal output verbatim.
+ *     binding, no run state, old deck (the old slide maker is gone),
+ *     terminal run (DONE / ABANDONED / STOPPED), not parked, the new
+ *     maker's runner not found, and the door's own refusal output verbatim.
  *
- *   * Which engine: the four-candidate order in the launcher module, with
- *     the run's own recorded `engine_origin.package_dir` as candidate two.
- *     A chosen engine whose content digest differs from the digest the run
- *     recorded is refused — an operator repair receipt is tied to the hash
- *     of the dispatcher file that issued it, so the older copy cannot
- *     resume the newer run. The dispatch outcome names the folder and the
+ *   * Which scripts folder: the four-candidate order in the launcher module
+ *     (PRESENTATION_ENGINE_SCRIPTS_DIR, the run's recorded
+ *     `engine_origin.package_dir`, the department scripts folder under the
+ *     OpenClaw workspace, the vendored working directory), each counted
+ *     only when it carries the new maker's runner. The new runner records
+ *     no engine version (runner/run_folder.py RunFolder.create writes run,
+ *     title, created, state, asked, mode, models only), so there is no
+ *     recorded digest to compare; the outcome names the folder and the
  *     interpreter that were used.
  *
  * SERVER-ONLY. Never import from a 'use client' module.
  */
 
+import { existsSync } from 'fs';
+import path from 'path';
 import {
   engineStateIsParked,
   getTaskEngineView,
   type TaskEngineView,
 } from '@/lib/presentation-engine-state';
 import {
-  enginePackageDigest,
   launchEngineResume,
   readEngineOrigin,
   resolveEngineScriptsDirDetail,
   resolvePipelineInterpreter,
 } from '@/lib/presentation-engine-launcher';
+
+/**
+ * runner/engine_switch.py OLD_DECK_WORDS, word for word: the one sentence
+ * every door on the box gives for a deck the older slide maker started.
+ */
+export const OLD_DECK_WORDS =
+  'This deck was started by the older slide maker, which is no longer installed, ' +
+  'so it must be started again as a new deck.';
 
 export type ResumeOutcome =
   | {
@@ -68,10 +85,10 @@ export type ResumeOutcome =
         | 'run_unbound'
         | 'run_unavailable'
         | 'no_engine_state'
+        | 'old_deck'
         | 'engine_terminal'
         | 'not_parked'
-        | 'engine_launcher_not_found'
-        | 'engine_version_mismatch'
+        | 'runner_not_found'
         | 'launcher_refused';
       refusal: string;
       view: TaskEngineView | null;
@@ -116,17 +133,33 @@ export async function resumeParkedEngineRun(
       view,
     };
   }
+  // A folder with only state.json was started by the old slide maker, which
+  // onboarding #5110 removed. Nothing on the box can resume it: it can only be
+  // started again as a new deck (runner/engine_switch.py OLD_DECK_WORDS).
+  const hasRunJson = existsSync(path.join(view.runDir, 'RUN.json'));
+  if (!hasRunJson && existsSync(path.join(view.runDir, 'state.json'))) {
+    return {
+      kind: 'refused',
+      code: 'old_deck',
+      refusal: OLD_DECK_WORDS,
+      view,
+    };
+  }
   if (!view.state) {
     return {
       kind: 'refused',
       code: 'no_engine_state',
       refusal:
-        'This job has no engine run state (state.json) in its run directory, so there is no parked engine run to resume. ' +
+        'This job has no run state (RUN.json or state.json) in its run directory, so there is no parked run to resume. ' +
         'A job that failed before the engine started is recovered through the pre-engine recovery path, not this action.',
       view,
     };
   }
-  if (view.state.terminal === 'DONE' || view.state.terminal === 'ABANDONED') {
+  if (
+    view.state.terminal === 'DONE' ||
+    view.state.terminal === 'ABANDONED' ||
+    view.state.terminal === 'STOPPED'
+  ) {
     return {
       kind: 'refused',
       code: 'engine_terminal',
@@ -145,9 +178,10 @@ export async function resumeParkedEngineRun(
     };
   }
 
-  // Which engine and which interpreter. The run's own state names the
-  // engine that STARTED it; an operator repair receipt is tied to that
-  // engine's content, so a different one cannot resume it.
+  // Which scripts folder and which interpreter: the four-candidate order in
+  // the launcher module (env, recorded package dir, department folder,
+  // vendored cwd), each counted only when it carries the new maker's runner
+  // (runner/runner.py + runner/engine_switch.py).
   const origin = readEngineOrigin(view.runDir);
   const engine = resolveEngineScriptsDirDetail(process.env, process.cwd(), {
     recordedPackageDir: origin?.packageDir ?? null,
@@ -155,28 +189,16 @@ export async function resumeParkedEngineRun(
   if (!engine) {
     return {
       kind: 'refused',
-      code: 'engine_launcher_not_found',
+      code: 'runner_not_found',
       refusal:
-        'The presentation engine launcher was not found on this box (checked PRESENTATION_ENGINE_SCRIPTS_DIR, the scripts folder recorded in the run state, the department scripts folder under the OpenClaw workspace, and the Command Center directory for presentation_job/launcher.py); the resume cannot be dispatched.',
-      view,
-    };
-  }
-
-  const recordedDigest = origin?.packageDigest ?? null;
-  const chosenDigest = enginePackageDigest(engine.dir);
-  if (recordedDigest && chosenDigest && recordedDigest !== chosenDigest) {
-    return {
-      kind: 'refused',
-      code: 'engine_version_mismatch',
-      refusal:
-        'This build was started with a different engine version. Update this box, then press Resume again.',
+        "The presentation slide maker's runner was not found on this box (checked PRESENTATION_ENGINE_SCRIPTS_DIR, the scripts folder recorded in the run state, the department scripts folder under the OpenClaw workspace, and the Command Center directory for runner/runner.py); the resume cannot be dispatched.",
       view,
     };
   }
 
   const scriptsDir = engine.dir;
   const interpreter = resolvePipelineInterpreter(process.env).path;
-  const dispatchLine = ` The resume ran the engine at ${scriptsDir} under ${interpreter}.`;
+  const dispatchLine = ` The resume ran the slide maker at ${scriptsDir} under ${interpreter}.`;
 
   const before = {
     blockedAt: view.state.blocked?.at ?? null,
@@ -191,16 +213,16 @@ export async function resumeParkedEngineRun(
       code: 'launcher_refused',
       refusal:
         launch.output ||
-        `The engine launcher refused the resume (exit ${launch.exitCode ?? 'unknown'}) with no output.`,
+        `The slide maker refused the resume (exit ${launch.exitCode ?? 'unknown'}) with no output.`,
       view: getTaskEngineView(taskId),
     };
   }
 
-  // The launcher spawned the engine detached. The resume is REAL only when
-  // the engine's own state shows it: the park cleared, a resume-history
-  // entry appended, or a fresh park at a new stamp (a consumed resume that
-  // re-parked further along). Poll the state file briefly; the engine's
-  // startup writes land within its first seconds.
+  // The door started the new runner detached. The resume is REAL only when
+  // the run's own state shows it: the park cleared, a resume-history entry
+  // appended, or a fresh park at a new stamp (a consumed resume that
+  // re-parked further along). Poll the state briefly; the runner's startup
+  // writes land within its first seconds.
   const settleMs = opts?.settleMs ?? DEFAULT_SETTLE_MS;
   const deadline = Date.now() + settleMs;
   for (;;) {
@@ -229,7 +251,7 @@ export async function resumeParkedEngineRun(
       return {
         kind: 'dispatched_pending',
         detail:
-          'The engine launcher accepted the resume and spawned the engine, but the run state still shows the park. ' +
+          'The slide maker accepted the resume and started the runner, but the run state still shows the same state. ' +
           'Nothing was changed on the board; the card updates from the engine state as it lands.' +
           dispatchLine,
         view: fresh,

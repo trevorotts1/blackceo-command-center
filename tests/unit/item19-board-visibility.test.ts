@@ -522,40 +522,20 @@ describe('Item 19 — routes surface ABANDONED and the park record', () => {
 
 // ── 4. The resume action ────────────────────────────────────────────────────
 
-describe('Item 19 — resume round-trips against stubbed engine state', () => {
-  const RESUME_TASK = `i19-resume-${RUN}`;
-  const REFUSE_TASK = `i19-refuse-${RUN}`;
-  const TERMINAL_TASK = `i19-terminal-${RUN}`;
-  let resumeDir = '';
-  let refuseDir = '';
+describe('Item 19 — resume refusals', () => {
+  const OLD_DECK_TASK = `i19-old-deck-${RUN}`;
 
   beforeAll(() => {
     const db = getDb();
-    insertTask(db, { id: RESUME_TASK, title: 'Resumable deck', status: 'blocked' });
-    resumeDir = makeRunDir('run-resume');
-    writeState(resumeDir, {
-      job_id: 'job-resume',
-      terminal: 'BLOCKED',
-      blocked: { phase: 'P4-RENDER', reason: RAW_REASON, at: '2026-10-03T09:00:00.000Z' },
-      park_status: { ...PARK_STATUS, park_class: 'transient_infra', label: 'Paused by a temporary problem, retrying on its own', waiting_on: 'system', auto_resume: true },
-      resume_history: [],
-    });
-    bindRun(RESUME_TASK, resumeDir);
-
-    insertTask(db, { id: REFUSE_TASK, title: 'Refused deck', status: 'blocked' });
-    refuseDir = makeRunDir('run-refuse');
-    writeState(refuseDir, {
-      job_id: 'job-refuse',
+    insertTask(db, { id: OLD_DECK_TASK, title: 'Old deck', status: 'blocked' });
+    const oldDir = makeRunDir('run-old-deck');
+    writeState(oldDir, {
+      job_id: 'job-old',
       terminal: 'BLOCKED',
       blocked: { phase: 'P4-RENDER', reason: RAW_REASON, at: '2026-10-03T09:00:00.000Z' },
       resume_history: [],
     });
-    bindRun(REFUSE_TASK, refuseDir);
-
-    insertTask(db, { id: TERMINAL_TASK, title: 'Terminal deck', status: 'review' });
-    const termDir = makeRunDir('run-terminal');
-    writeState(termDir, { job_id: 'job-term', terminal: 'ABANDONED' });
-    bindRun(TERMINAL_TASK, termDir);
+    bindRun(OLD_DECK_TASK, oldDir);
   });
 
   async function postResume(taskId: string): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -566,58 +546,20 @@ describe('Item 19 — resume round-trips against stubbed engine state', () => {
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   }
 
-  it('success: the launcher consumes the park and the answer is the new engine state', async () => {
+  it('a deck the old slide maker started is refused in the slide maker\'s own words', async () => {
+    // This run folder has only state.json: the old engine, removed by
+    // onboarding #5110. runner/engine_switch.py OLD_DECK_WORDS, word for word.
     launcherMock.launch.mockReset();
-    launcherMock.launch.mockImplementation(async () => {
-      // The stubbed engine: --resume clears the park and records the
-      // resume in its own history, exactly as the real reset does.
-      const state = JSON.parse(fs.readFileSync(path.join(resumeDir, 'state.json'), 'utf8'));
-      state.terminal = null;
-      state.blocked = null;
-      state.resume_history = [...(state.resume_history ?? []), { at: '2026-10-03T10:00:00.000Z', by: 'cc-board-resume' }];
-      writeState(resumeDir, state);
-      return { exitCode: 0, output: 'launcher: spawned engine pid 4242' };
-    });
-
-    const { status, body } = await postResume(RESUME_TASK);
-    expect(status).toBe(200);
-    expect(body.resumed).toBe(true);
-    const engine = body.engine as { terminal: string | null; park_status: unknown };
-    expect(engine.terminal).toBeNull();
-    expect(engine.park_status).toBeNull();
-    expect(launcherMock.launch).toHaveBeenCalledTimes(1);
-    // The board task itself was NOT moved by the resume: the engine owns it.
-    const row = getDb().prepare('SELECT status FROM tasks WHERE id = ?').get(RESUME_TASK) as { status: string };
-    expect(row.status).toBe('blocked');
-  });
-
-  it('refusal: the launcher refusal is surfaced verbatim and the park remains', async () => {
-    launcherMock.launch.mockReset();
-    launcherMock.launch.mockResolvedValue({
-      exitCode: 6,
-      output: 'launcher: engine already running for this run (pid 9911)',
-    });
-
-    const { status, body } = await postResume(REFUSE_TASK);
+    const { status, body } = await postResume(OLD_DECK_TASK);
     expect(status).toBe(409);
     expect(body.resumed).toBe(false);
-    expect(body.code).toBe('launcher_refused');
-    expect(body.error).toContain('engine already running');
-    const engine = body.engine as { park_status: { label: string } | null };
-    expect(engine.park_status).not.toBeNull();
-    // State on disk is untouched by the refused attempt.
-    const state = readEngineRunState(refuseDir)!;
-    expect(engineStateIsParked(state)).toBe(true);
-  });
-
-  it('terminal runs are refused before the launcher is ever invoked', async () => {
-    launcherMock.launch.mockReset();
-    launcherMock.launch.mockResolvedValue({ exitCode: 0, output: 'should not happen' });
-    const { status, body } = await postResume(TERMINAL_TASK);
-    expect(status).toBe(409);
-    expect(body.code).toBe('engine_terminal');
-    expect(body.error).toContain('ABANDONED');
+    expect(body.code).toBe('old_deck');
+    expect(body.error).toBe(
+      'This deck was started by the older slide maker, which is no longer installed, so it must be started again as a new deck.',
+    );
     expect(launcherMock.launch).not.toHaveBeenCalled();
+    const state = readEngineRunState(path.join(ROOTS, 'run-old-deck'))!;
+    expect(engineStateIsParked(state)).toBe(true);
   });
 
   it('an unbound task refuses honestly (no run to resume)', async () => {
@@ -628,6 +570,160 @@ describe('Item 19 — resume round-trips against stubbed engine state', () => {
     const { status, body } = await postResume(id);
     expect(status).toBe(409);
     expect(body.code).toBe('run_unbound');
+    expect(launcherMock.launch).not.toHaveBeenCalled();
+  });
+});
+
+describe('Item 19 — resume through the new slide maker (RUN.json runs)', () => {
+  const NEW_RESUME_TASK = `i19-new-resume-${RUN}`;
+  const NEW_REFUSE_TASK = `i19-new-refuse-${RUN}`;
+  const NEW_DONE_TASK = `i19-new-done-${RUN}`;
+  const NEW_STOPPED_TASK = `i19-new-stopped-${RUN}`;
+  const NEW_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), `i19-new-${RUN}-`));
+  const NEW_SCRIPTS = path.join(NEW_ROOT, 'scripts');
+  const newResumeDir = path.join(NEW_ROOT, 'runs', 'new-resume');
+  const newRefuseDir = path.join(NEW_ROOT, 'runs', 'new-refuse');
+  const newDoneDir = path.join(NEW_ROOT, 'runs', 'new-done');
+  const newStoppedDir = path.join(NEW_ROOT, 'runs', 'new-stopped');
+  let savedRoots: string | undefined;
+  let savedScripts: string | undefined;
+
+  beforeAll(() => {
+    savedRoots = process.env.PRESENTATION_RUNS_DIRS;
+    savedScripts = process.env.PRESENTATION_ENGINE_SCRIPTS_DIR;
+    process.env.PRESENTATION_RUNS_DIRS = NEW_ROOT;
+    // The new maker's scripts folder: the proof it carries is runner/runner.py
+    // and runner/engine_switch.py (the resume door runner/doors/openclaw.py).
+    fs.mkdirSync(path.join(NEW_SCRIPTS, 'runner', 'doors'), { recursive: true });
+    for (const f of ['runner/runner.py', 'runner/engine_switch.py', 'runner/doors/openclaw.py']) {
+      fs.writeFileSync(path.join(NEW_SCRIPTS, f), '# stub\n');
+    }
+    process.env.PRESENTATION_ENGINE_SCRIPTS_DIR = NEW_SCRIPTS;
+    const db = getDb();
+    const dirs: Array<[string, string, Record<string, unknown>]> = [
+      [NEW_RESUME_TASK, newResumeDir, {
+        run: `run-${NEW_RESUME_TASK}`, title: 'New parked deck', created: '2026-12-29T10:00:00-05:00',
+        state: 'working_and_waiting_on_you', asked: ['deck'], mode: 'standard', models: {},
+      }],
+      [NEW_REFUSE_TASK, newRefuseDir, {
+        run: `run-${NEW_REFUSE_TASK}`, title: 'New refused deck', created: '2026-12-29T10:05:00-05:00',
+        state: 'asking', asked: ['deck'], mode: 'standard', models: {},
+      }],
+      [NEW_DONE_TASK, newDoneDir, {
+        run: `run-${NEW_DONE_TASK}`, title: 'New finished deck', created: '2026-12-29T09:00:00-05:00',
+        state: 'done', asked: ['deck'], mode: 'standard', models: {},
+      }],
+      [NEW_STOPPED_TASK, newStoppedDir, {
+        run: `run-${NEW_STOPPED_TASK}`, title: 'New stopped deck', created: '2026-12-29T09:30:00-05:00',
+        state: 'stopped_by_you', asked: ['deck'], mode: 'standard', models: {},
+      }],
+    ];
+    for (const [taskId, dir, run] of dirs) {
+      insertTask(db, { id: taskId, title: String(run.title), status: 'blocked' });
+      fs.mkdirSync(path.join(dir, 'working', 'checkpoints'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'RUN.json'), JSON.stringify(run, null, 2));
+      bindRun(taskId, dir);
+    }
+  });
+
+  afterAll(() => {
+    if (savedScripts === undefined) delete process.env.PRESENTATION_ENGINE_SCRIPTS_DIR;
+    else process.env.PRESENTATION_ENGINE_SCRIPTS_DIR = savedScripts;
+    if (savedRoots) process.env.PRESENTATION_RUNS_DIRS = savedRoots;
+  });
+
+  async function postResume(taskId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+    const { POST } = await import('../../src/app/api/presentations/[taskId]/resume/route');
+    const res = await POST(new NextRequest(`http://localhost/api/presentations/${taskId}/resume`, { method: 'POST' }), {
+      params: { taskId },
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  }
+
+  it('RUN.json states map onto the board engine view without inventing a value', async () => {
+    // waiting on the person: parked, in the runner's own words (run_folder.py _RIGHT_NOW)
+    const waiting = readEngineRunState(newResumeDir)!;
+    expect(waiting.terminal).toBeNull();
+    expect(engineStateIsParked(waiting)).toBe(true);
+    const park = parkViewFromEngineState(waiting)!;
+    expect(park.label).toBe('Waiting for your answer');
+    expect(park.waiting_on).toBe('client');
+    expect(park.source).toBe('park_status');
+    expect(park.auto_resume).toBe(false);
+    // working: running, not parked
+    const workingDir = makeRunDir('run-new-working');
+    fs.writeFileSync(path.join(workingDir, 'RUN.json'), JSON.stringify({ run: 'r', state: 'working' }));
+    const working = readEngineRunState(workingDir)!;
+    expect(working.terminal).toBeNull();
+    expect(engineStateIsParked(working)).toBe(false);
+    expect(parkViewFromEngineState(working)).toBeNull();
+    // done and stopped_by_you are terminal for the runner (watchdog._is_terminal)
+    expect(readEngineRunState(newDoneDir)!.terminal).toBe('DONE');
+    expect(readEngineRunState(newStoppedDir)!.terminal).toBe('STOPPED');
+  });
+
+  it('success: a parked new run is resumed through the new maker\'s door, and the new state is read back', async () => {
+    launcherMock.launch.mockReset();
+    launcherMock.launch.mockImplementation(async () => {
+      // The stubbed door: the runner picks the run up and it starts working.
+      const run = JSON.parse(fs.readFileSync(path.join(newResumeDir, 'RUN.json'), 'utf8'));
+      run.state = 'working';
+      fs.writeFileSync(path.join(newResumeDir, 'RUN.json'), JSON.stringify(run, null, 2));
+      return { exitCode: 0, output: 'Started the run (process 4242).' };
+    });
+    const interpreter = process.env.PRESENTATION_PIPELINE_INTERPRETER || 'python3';
+    const { status, body } = await postResume(NEW_RESUME_TASK);
+    expect(status).toBe(200);
+    expect(body.resumed).toBe(true);
+    const engine = body.engine as { terminal: string | null; park_status: unknown };
+    expect(engine.terminal).toBeNull();
+    expect(engine.park_status).toBeNull();
+    expect(launcherMock.launch).toHaveBeenCalledTimes(1);
+    expect(launcherMock.launch).toHaveBeenCalledWith(newResumeDir, NEW_SCRIPTS, expect.any(String));
+    expect(interpreter).toBeTruthy();
+    // The board task itself was NOT moved by the resume: the runner owns it.
+    const row = getDb().prepare('SELECT status FROM tasks WHERE id = ?').get(NEW_RESUME_TASK) as { status: string };
+    expect(row.status).toBe('blocked');
+    // Put the fixture back for a re-run of this file.
+    const run = JSON.parse(fs.readFileSync(path.join(newResumeDir, 'RUN.json'), 'utf8'));
+    run.state = 'working_and_waiting_on_you';
+    fs.writeFileSync(path.join(newResumeDir, 'RUN.json'), JSON.stringify(run, null, 2));
+  });
+
+  it('refusal: the door\'s refusal is surfaced verbatim and the park remains', async () => {
+    launcherMock.launch.mockReset();
+    launcherMock.launch.mockResolvedValue({
+      exitCode: 1,
+      output: 'The new runner could not be started: permission denied. Nothing is running.',
+    });
+    const { status, body } = await postResume(NEW_REFUSE_TASK);
+    expect(status).toBe(409);
+    expect(body.resumed).toBe(false);
+    expect(body.code).toBe('launcher_refused');
+    expect(body.error).toContain('The new runner could not be started');
+    const engine = body.engine as { park_status: { label: string } | null };
+    expect(engine.park_status).not.toBeNull();
+    expect(engine.park_status!.label).toBe('Still asking you questions');
+    // RUN.json on disk is untouched by the refused attempt.
+    const onDisk = JSON.parse(fs.readFileSync(path.join(newRefuseDir, 'RUN.json'), 'utf8'));
+    expect(onDisk.state).toBe('asking');
+  });
+
+  it('a finished new run is refused before the door is ever invoked', async () => {
+    launcherMock.launch.mockReset();
+    const { status, body } = await postResume(NEW_DONE_TASK);
+    expect(status).toBe(409);
+    expect(body.code).toBe('engine_terminal');
+    expect(body.error).toContain('DONE');
+    expect(launcherMock.launch).not.toHaveBeenCalled();
+  });
+
+  it('a stopped new run is refused: the runner never starts it again', async () => {
+    launcherMock.launch.mockReset();
+    const { status, body } = await postResume(NEW_STOPPED_TASK);
+    expect(status).toBe(409);
+    expect(body.code).toBe('engine_terminal');
+    expect(body.error).toContain('STOPPED');
     expect(launcherMock.launch).not.toHaveBeenCalled();
   });
 });

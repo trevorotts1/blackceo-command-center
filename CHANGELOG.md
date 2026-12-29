@@ -1,3 +1,13 @@
+## [Unreleased] - 2026-12-29 - Board resume follows the slide maker onboarding now ships
+
+- `src/lib/presentation-engine-launcher.ts`: a scripts folder counts only when it carries the new slide maker's runner (`runner/runner.py` and `runner/engine_switch.py`); the resume starts it through the same door the on-box poller uses (`python3 -m runner.doors.openclaw start --run-dir <run>`).
+- `src/lib/presentation-engine-resume.ts`: a new run (`RUN.json`) resumes through that door; a deck the old slide maker started (`state.json` only — removed by onboarding #5110) is refused with the slide maker's own sentence, "This deck was started by the older slide maker, which is no longer installed, so it must be started again as a new deck." Terminal states now include STOPPED (`stopped_by_you`).
+- `src/lib/presentation-engine-state.ts`: reads `RUN.json` runs too (`asking` and `working_and_waiting_on_you` as a plain-words park; `done` and `stopped_by_you` as terminal).
+- Tests: `tests/unit/item19-board-visibility.test.ts`, `tests/unit/pd020-engine-resume-door.test.ts` cover the new run and the old-deck refusal.
+
+- `presentation_job/` re-made by `scripts/sync-presentation-engine.sh sync` from onboarding main `40d072cf7185`: the 11 old slide maker files onboarding removed (#5110) leave this copy too, and 5 files are updated. 197 files in all. This clears the stale pin.
+- Test: `tests/unit/pres039-engine-origin.test.sh` no longer needs the removed files, the same change onboarding made to its own copy of the test. Its origin check now also runs in CI, where it used to skip.
+
 ## [v8.0.104] - 2026-12-29 - Ad to Text: board page refreshes while held notice can appear
 
 - `src/app/ad-to-text/board/BoardRefresh.tsx` (new) + `src/app/ad-to-text/board/page.tsx`: the board page now refreshes itself (4s while campaigns are live, 30s while all are draft/verified/paused/needs attention) so a held notice appears without a manual reload.

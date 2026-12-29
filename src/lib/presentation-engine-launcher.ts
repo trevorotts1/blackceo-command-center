@@ -1,33 +1,40 @@
 /**
  * presentation-engine-launcher.ts — Item 19 (FIX-PLAN): the Command
- * Center's one door to the presentation engine's launcher.
+ * Center's one door to the presentation slide maker.
  *
- * The engine-honored resume for a parked run is the dispatch the on-box
- * poller itself uses (presentation-intake-poll.sh's resume line):
+ * The old slide maker (presentation_job.launcher --resume) was removed from
+ * onboarding (#5110). A run folder is one of two kinds (engine_switch.py
+ * may_start):
+ *   - a folder with RUN.json is a run of the NEW slide maker (runner/);
+ *   - a folder with only state.json was started by the old maker and can
+ *     only be started again as a new deck (engine_switch.OLD_DECK_WORDS).
  *
- *   python3 -m presentation_job.launcher --resume --run-dir <run_dir>
+ * The resume for a new run is the start the on-box poller itself uses for a
+ * new-maker run (presentation-intake-poll.sh):
  *
- * executed FROM the engine scripts dir. The launcher applies the engine's
- * own gates before spawning anything (engine lease / already-running,
- * capacity, notify transport, model plan, manifest auto-repin) and spawns
- * the engine detached in its own session. Its exit code is the verdict:
- * 0 means an engine process was spawned; every nonzero code is a named
- * refusal family (capacity unmeasured, credit refused, notify
- * unconfigured, OCR missing, mode invalid, model plan unsatisfied, repin
- * failed, already running / already DONE) with NOTHING spawned, and the
- * refusal text is printed by the launcher itself.
+ *   python3 -m runner.doors.openclaw start --run-dir <run_dir>
+ *
+ * executed FROM the scripts dir (the folder holding runner/runner.py). The
+ * door (runner/doors/openclaw.py start -> engine_switch.start_new_runner)
+ * refuses an old deck and a box switch set to old in plain words, leaves a
+ * live runner alone, and otherwise spawns
+ *
+ *   python -m runner.runner --run-dir <run_dir>
+ *
+ * detached. Its exit code is the verdict: 0 means the runner was started
+ * (or was already running); 1 means nothing started and the reason is in
+ * its output. A new-maker run records no engine version digest, so the
+ * resume module compares none.
  *
  * This module only runs that command and reports what it said. It never
  * writes engine state, never moves a board task, and never upgrades an
  * exit code into a success.
  *
- * WHICH engine and WHICH interpreter: the directory comes from the
+ * WHICH scripts folder and WHICH interpreter: the directory comes from the
  * four-candidate order in resolveEngineScriptsDirDetail (explicit setting,
  * the run's recorded origin, the department scripts folder, the vendored
  * copy last), and the interpreter from resolvePipelineInterpreter, which
- * mirrors the engine's own pipeline_interp.py order. A run started under
- * one engine is never resumed under a different one — the resume module
- * compares content digests and refuses on a mismatch.
+ * mirrors the engine's own pipeline_interp.py order.
  *
  * SERVER-ONLY. Never import from a 'use client' module.
  */
@@ -76,10 +83,19 @@ export interface EngineOriginRecord {
   commit: string | null;
 }
 
-/** The engine's own launcher module — the only proof a directory can run it. */
+/**
+ * The new slide maker's modules — the only proof a directory can run a new
+ * deck. runner/engine_switch.py: "The new runner is not on this computer
+ * yet" unless runner/runner.py is beside it; the poller checks for
+ * runner/engine_switch.py. The resume door (runner/doors/openclaw.py) needs
+ * both.
+ */
 function carriesEngine(dir: string): boolean {
   try {
-    return existsSync(path.join(dir, 'presentation_job', 'launcher.py'));
+    return (
+      existsSync(path.join(dir, 'runner', 'runner.py')) &&
+      existsSync(path.join(dir, 'runner', 'engine_switch.py'))
+    );
   } catch {
     return false;
   }
@@ -114,10 +130,12 @@ export function departmentScriptsDir(env: NodeJS.ProcessEnv = process.env): stri
  *      `engine_origin.package_dir`) — the engine that STARTED the build;
  *   3. the materialized department scripts folder under the OpenClaw
  *      workspace;
- *   4. the Command Center directory (the vendored presentation_job package
- *      the CC engine sync maintains), last.
+ *   4. the Command Center directory (the vendored package the CC engine
+ *      sync maintains), last.
  *
- * A candidate counts only when it actually contains the launcher module.
+ * A candidate counts only when it carries the new maker's runner
+ * (runner/runner.py and runner/engine_switch.py); the vendored copy holds
+ * only presentation_job/ and is therefore never chosen.
  * A configured-but-wrong explicit path is a REFUSAL (null), never a silent
  * fallthrough to a different engine: the operator named that directory.
  */
@@ -249,8 +267,12 @@ export function readEngineOrigin(runDir: string): EngineOriginRecord | null {
 }
 
 /**
- * Dispatch the engine's resume for one run dir through its launcher.
- * Resolves with the launcher's exit code and output tail in ALL cases
+ * Start the new slide maker's runner on one run folder, through the same
+ * door the on-box poller uses for a new-maker run
+ * (presentation-intake-poll.sh: `python3 -m runner.doors.openclaw start
+ * --run-dir <run_dir>`). A live runner on the folder is left alone (the
+ * door answers with its pid); the runner picks the run up where it left
+ * off. Resolves with the door's exit code and output tail in ALL cases
  * (a nonzero exit is data, not an exception); rejects only when the
  * process could not be started at all or outlived the timeout, which the
  * caller reports as a transport refusal with the error's own words.
@@ -263,12 +285,12 @@ export async function launchEngineResume(
   try {
     const { stdout, stderr } = await execFileAsync(
       interpreter,
-      ['-m', 'presentation_job.launcher', '--resume', '--run-dir', runDir],
+      ['-m', 'runner.doors.openclaw', 'start', '--run-dir', runDir],
       {
         cwd: scriptsDir,
         timeout: LAUNCH_TIMEOUT_MS,
         maxBuffer: 256 * 1024,
-        env: { ...process.env, PRESENTATION_LEASE_WHO: 'cc-board-resume' },
+        env: { ...process.env },
       },
     );
     return { exitCode: 0, output: tail(`${stdout}\n${stderr}`) };
