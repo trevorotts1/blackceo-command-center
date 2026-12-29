@@ -117,6 +117,8 @@ export function Fields({ step, prompt, answers, session, update, upload, busy }:
       if (prompt === 'timeZone') return field('timeZone', 'Business time zone', 'America/New_York');
       if (prompt === 'owner') return field('owner', 'Primary owner', 'Name or team');
       if (prompt === 'backupOwner') return field('backupOwner', 'Backup owner', 'Name or team');
+      if (prompt === 'helpContact') return field('helpContact', 'Help contact for texters (optional)', 'Phone or email, or leave blank');
+      if (prompt === 'handoverLanguages') return field('handoverLanguages', 'Languages your team can take over in (optional)', 'Spanish, French, or none');
       const label = goalDetails[answers.goal]?.find(([name]) => prompt === name)?.[1];
       const placeholder = prompt === 'destination' ? 'https://'
         : prompt === 'qualifyPositiveValues' ? 'One exact value per line.'
@@ -218,6 +220,7 @@ export function Review({ answers, session, update, approval, approve, cap, setCa
     ['Audience', answers.audience], ['Goal', goalNames[answers.goal]],
     ['Receiving line', answers.line], ['Spokesperson', answers.founder], ['Design', designName(answers.style)], ['Page address', page],
     ['Primary owner', answers.owner], ['Backup owner', answers.backupOwner], ['Time zone', answers.timeZone],
+    ['Help contact', answers.helpContact || 'None'], ['Takeover languages', answers.handoverLanguages || 'Not set'],
     ['Personality', (answers.voice || '').toLowerCase() === 'custom' ? answers.custom : answers.voice],
     ['Objections', answers.objection], ['Approved facts', answers.facts],
   ];
