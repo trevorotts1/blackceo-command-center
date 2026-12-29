@@ -368,7 +368,7 @@ async function boardPage(db:Published['db']){
   +'CREATE TABLE IF NOT EXISTS tasks(id,title,status,workspace_id,campaign_id,parent_task_id,source,archived_at,created_at)');
  if(!db.prepare('SELECT 1 FROM workspaces').get())
   db.prepare('INSERT INTO workspaces(id,company_id) VALUES(?,?)').run(p.workspaceId,p.companyId);
- const stubs:Record<string,unknown>={'next/headers':{headers:async()=>[]},'next/navigation':{notFound(){throw new Error('404');}},
+ const stubs:Record<string,unknown>={'next/headers':{headers:async()=>[]},'next/navigation':{notFound(){throw new Error('404');},useRouter:()=>({refresh(){}})},
   '@/lib/auth/tenant-context':{resolveTenantContext:async()=>({companyId:p.companyId})},
   '@/lib/ad-to-text/owner-access':{isAdToTextOwner:()=>true},
   '@/lib/ad-to-text/store':{boundOrigin(){},profile:()=>({...p,pilotOnly:true}),setup:()=>db}};
