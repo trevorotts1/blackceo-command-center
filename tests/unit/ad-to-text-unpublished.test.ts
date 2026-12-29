@@ -765,7 +765,7 @@ describe('A held contact is shown whatever state the campaign is in',()=>{
   for(const pilot of [false,true])reportRoutes(x.db,{...p,pilotOnly:pilot},{pilot,contactDigest:digest('[]'),
    observed:Date.now(),routes:[],inboundIssues:[],held:ids.map(campaignId=>({campaignId,observed:1})),...extra});
  };
- const times=(html:string)=>html.split('may be asking to stop').length-1;
+ const times=(html:string)=>html.split('text is on hold').length-1;
  const named=(x:Published)=>'Campaign: “Consultation” (Priority Code '+x.job.prefix+'). Your assistant is paused for that person';
 
  it('shows it once on the board page and both screens, and drops it when the box does',async()=>{
@@ -803,7 +803,7 @@ describe('A held contact is shown whatever state the campaign is in',()=>{
   try{
    const theirs=create(x.db,{...p,companyId:'other'},{offer:'Their offer'});
    tell(x,[theirs.id,'']);
-   assert.match(card(x).heldNotice??'',/^A customer’s text may be asking to stop\. Your assistant/);
+   assert.match(card(x).heldNotice??'',/^A customer’s text is on hold\. No campaign is live on that line\. Your assistant/);
    tell(x,[x.c.id]);
    for(const other of [{companyId:'other'},{workspaceId:'other'},{locationId:'other'}])
     assert.equal(heldNotice(x.db,{...p,...other}),undefined);
