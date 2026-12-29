@@ -1,3 +1,7 @@
+## [v8.0.104] - 2026-12-29 - Ad to Text: board page refreshes while held notice can appear
+
+- `src/app/ad-to-text/board/BoardRefresh.tsx` (new) + `src/app/ad-to-text/board/page.tsx`: the board page now refreshes itself (4s while campaigns are live, 30s while all are draft/verified/paused/needs attention) so a held notice appears without a manual reload.
+
 ## [v8.0.102] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.101
 
 - Merge pull request #1183 from trevorotts1/s87/batch-cc
