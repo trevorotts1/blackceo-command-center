@@ -122,7 +122,8 @@ export async function POST(request: NextRequest) {
       const p = profile(ctx.companyId);
       boundOrigin(p, ctx);
       const b = body as Record<string,unknown>;
-      const keys = ['kind','action','location_id','object_key','plan_sha256','title','summary'];
+      // The exact request of Skill 87 crm/workflow_folder.py sent by owner_approval.py, which adds requested_by 'agent'.
+      const keys = ['kind','action','location_id','object_key','plan_sha256','title','summary','requested_by'];
       if (!p.pilotOnly || ctx.subject !== 'operator:api' || !b) {
         return NextResponse.json({error:'pilot_scope_required'}, {status:403});
       }
@@ -135,7 +136,7 @@ export async function POST(request: NextRequest) {
       } else if (Object.keys(b).length !== keys.length ||
           !keys.every(k => typeof b[k] === 'string') || b.kind !== 'automation_write' ||
           b.action !== 'workflow-folder-create' || b.location_id !== p.locationId || b.object_key !== 'ZHC Ad to Text' ||
-          b.title !== 'Create the Ad to Text workflow folder' ||
+          b.title !== 'Create the Ad to Text workflow folder' || b.requested_by !== 'agent' ||
           b.summary !== 'Create one empty folder named ZHC Ad to Text in Automations for ' + p.locationName +
             ' in Convert and Flow Go High Level. This leaves workflows and phone settings unchanged and sends no messages.') {
         return NextResponse.json({error:'pilot_scope_required'}, {status:403});
