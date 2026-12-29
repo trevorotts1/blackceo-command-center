@@ -34,8 +34,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 type Phase = 'idle' | 'signing-in' | 'signed-in' | 'error';
 
-/** Only /hq is ever navigated to, and only on a server-confirmed success. */
-const DESTINATION = '/hq';
+/** Only / is ever navigated to, and only on a server-confirmed success. */
+const DESTINATION = '/';
 
 const MESSAGES: Record<string, string> = {
   owner_no_ticket: 'Open the private link your operator gave you, then press Sign in.',

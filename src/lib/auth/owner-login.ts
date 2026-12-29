@@ -69,7 +69,7 @@ export const OWNER_LOGIN_USE_KEEP_SECONDS = 24 * 60 * 60;
 
 /** Landing surface (data-free) and the ONE destination a successful redeem may reach. */
 export const OWNER_LOGIN_PATH = '/owner-login';
-export const OWNER_REDIRECT_PATH = '/hq';
+export const OWNER_REDIRECT_PATH = '/';
 
 /** Stable subject shape, identical to interview issuance (S7 line 275). */
 export const OWNER_SUBJECT_PREFIX = 'invited-owner:';
