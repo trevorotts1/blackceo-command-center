@@ -265,9 +265,12 @@ describe('How old the proof of Published is',()=>{
 const BINDINGS=(path:string,extra:Record<string,string>={})=>({funnelId:'funnel',funnelFolderId:'folder',stepId:'step',
  pageId:'page',workflowId:'workflow',agentId:'agent',workflowDigest:'workflow-digest',pageContentDigest:'page-digest',
  skill44Receipt:'receipt',fragment:'<section></section>',url:'https://'+p.domain+path,...extra});
+// A route report must be newer than the last one, even within one millisecond.
+const nextMs=()=>{for(const at=Date.now();Date.now()===at;);};
 // The box got as far as arming the bot and publishing the automation, then the page Publish step failed.
 function stopAtPublish(x:{db:Published['db']},extra:Record<string,string>={}){
  const {job,fence}=lease(x.db,p,writer);
+ nextMs();
  reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
   {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
  deployment(x.db,p,{runId:job.runId,fence,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',
@@ -433,6 +436,177 @@ describe('The private board and the Draft screen age Published too',()=>{
      if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete (globalThis as any)[key];
     dom.window.close();x.db.close();
    }
+  }
+ });
+});
+
+// An update that publishes, with the bot the box built for it.
+function publishUpdate(x:Published,agentId:string){
+ const {job,fence}=lease(x.db,p,writer);
+ nextMs();
+ reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+  {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+ const bindings=BINDINGS(job.answers.path,{agentId});
+ for(const operation of ['deployment-prepare','deployment-open'])
+  deployment(x.db,p,{runId:job.runId,fence,operation,mode:'mutate',key:operation,bindings});
+ progress(x.db,p,{runId:job.runId,fence,eventId:'publish',bindings:{...bindings,published:true},
+  kit:['A','B','C','D'].map(variant=>({variant})),final:'Published'});
+ return job.revision as number;
+}
+// Pause as the box sees it: every bot it is asked to switch off.
+function asked(x:Published,by=p){
+ command(x.db,by,{campaignId:x.c.id,command:'pause',revision:x.now().revision});
+ const leased=lease(x.db,by,writer);
+ assert.ok(leased.job,'no box job was queued');
+ assert.equal(leased.job.command,'pause');
+ return {...leased,bots:[...(leased.job.bots??[])].sort()};
+}
+function answer(x:Published,leased:{job:any;fence:any},report:Record<string,unknown>,by=p){
+ const refs={runId:leased.job.runId,fence:leased.fence};
+ if(report.final==='Paused'){
+  const held={...refs,bindings:{...leased.job.bindings,published:false}};
+  deployment(x.db,by,{...held,operation:'deployment-hold',mode:'mutate',key:'hold'});
+  progress(x.db,by,{...held,eventId:'stopped',...report});
+ }else progress(x.db,by,{...refs,eventId:'stopped',stage:'agent',state:'blocked',...report});
+}
+const issueOf=(x:Published,by=p)=>list(x.db,by,x.c.id,'csrf').run?.issue??'';
+const SAYS_OFF=/assistant is off/;
+const UNSHOWN=(...revisions:number[])=>new RegExp('Could not be shown off: '
+ +revisions.map(r=>'the assistant built for Revision '+r).join(', ')+'\\.');
+
+describe('Pause switches off every bot the campaign armed',()=>{
+ it('asks for the old and the new bot after a published update, and says off only when both read off',()=>{
+  const x=published();
+  try{
+   rebuild(x);
+   publishUpdate(x,'new-agent');
+   const first=asked(x);
+   assert.deepEqual(first.bots,['agent','new-agent']);
+   // A box that only switched off the bot in its bindings must not be read as "off".
+   answer(x,first,{final:'Paused',pauseState:'off'});
+   assert.match(issueOf(x),UNSHOWN(x.job.revision));
+   assert.doesNotMatch(issueOf(x),SAYS_OFF);
+   assert.equal(card(x).mayBeOn,true);
+   for(const html of screens(card(x)))assert.match(html,pauseButton);
+   const second=asked(x);
+   assert.ok(second.bots.includes('agent'));
+   answer(x,second,{final:'Paused',pauseState:'off',botsOff:second.bots});
+   assert.equal(issueOf(x),'');
+   assert.equal(card(x).mayBeOn,false);
+  }finally{x.db.close();}
+ });
+
+ it('names each bot the box could not show off',()=>{
+  for(const state of ['bot_off_page_up','bot_off_published','not_stopped']){
+   const x=published();
+   try{
+    rebuild(x);
+    const update=publishUpdate(x,'new-agent');
+    const leased=asked(x);
+    answer(x,leased,{final:'Needs attention',pauseState:state,botsOff:['agent']});
+    assert.match(issueOf(x),UNSHOWN(update),state);
+    assert.doesNotMatch(issueOf(x),SAYS_OFF,state);
+    answer(x,asked(x),{final:'Needs attention',pauseState:'bot_off_page_up',botsOff:['agent','new-agent']});
+    assert.match(issueOf(x),/assistant is off[\s\S]*page is still up/,state);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('asks for both bots when an update stopped at Publish, before and after Edit, and while it builds',()=>{
+  for(const step of ['stopped','edited','building']){
+   const x=published(); // the old bot holds the contact
+   try{
+    rebuild(x);
+    if(step==='building'){
+     const {job,fence}=lease(x.db,p,writer);
+     nextMs();
+     reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+      {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+     deployment(x.db,p,{runId:job.runId,fence,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',
+      bindings:BINDINGS(job.answers.path,{agentId:'new-agent'})});
+     command(x.db,p,{campaignId:x.c.id,command:'pause',revision:x.now().revision});
+     x.db.prepare('UPDATE ats_run SET untilMs=0').run();
+     assert.deepEqual([...lease(x.db,p,writer).job.bots].sort(),['agent','new-agent'],step);
+     continue;
+    }
+    stopAtPublish(x,{agentId:'new-agent'});
+    if(step==='edited')act(x,'edit');
+    assert.deepEqual(asked(x).bots,['agent','new-agent'],step);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('asks for every bot after several failed updates',()=>{
+  const x=published();
+  try{
+   for(const agentId of ['second','third']){
+    rebuild(x);
+    stopAtPublish(x,{agentId});
+   }
+   assert.deepEqual(asked(x).bots,['agent','second','third']);
+  }finally{x.db.close();}
+ });
+});
+
+describe('Pause stays reachable while a bot is on',()=>{
+ it('is offered on Archived after Edit then Archive with nothing live',()=>{
+  const x=firstStopped();
+  try{
+   act(x,'edit');
+   act(x,'archive');
+   assert.deepEqual([card(x).draft.status,card(x).mayBeOn],['Archived',true]);
+   for(const html of screens(card(x)))assert.match(html,pauseButton);
+   const leased=asked(x);
+   assert.deepEqual(leased.bots,['agent']);
+   answer(x,leased,{final:'Paused',pauseState:'off',botsOff:['agent']});
+   assert.equal(card(x).mayBeOn,false);
+  }finally{x.db.close();}
+ });
+
+ it('is offered on Archived and on Paused after a live campaign was archived, which leaves the bot on',()=>{
+  const x=published();
+  try{
+   act(x,'archive');
+   const queued=lease(x.db,p,writer),held={runId:queued.job.runId,fence:queued.fence,
+    bindings:{...queued.job.bindings,published:false}};
+   for(const operation of ['deployment-hold','deployment-archive'])
+    deployment(x.db,p,{...held,operation,mode:'mutate',key:operation});
+   progress(x.db,p,{...held,eventId:'archived',final:'Archived'});
+   assert.deepEqual([card(x).draft.status,card(x).mayBeOn],['Archived',true]);
+   for(const html of screens(card(x)))assert.match(html,pauseButton);
+   x.db.prepare("UPDATE ats_campaign SET status='Paused'").run(); // as a restore leaves it
+   for(const html of screens(card(x)))assert.match(html,pauseButton);
+   assert.deepEqual(asked(x).bots,['agent']);
+  }finally{x.db.close();}
+ });
+
+ it('switches the bot off on the next Pause after a refreshed grant stopped replies on an edited, serving campaign',()=>{
+  const x=published(),changed={...p,permissionRevision:'second'};
+  try{
+   act(x,'edit');
+   command(x.db,changed,{campaignId:x.c.id,command:'pause',revision:x.now().revision});
+   assert.match(issueOf(x,changed),/has not been told/);
+   assert.deepEqual(asked(x,changed).bots,['agent']);
+  }finally{x.db.close();}
+ });
+
+ it('is not refused after Edit because the permission grant was refreshed',()=>{
+  const changed={...p,permissionRevision:'second'};
+  for(const archive of [false,true]){
+   const x=firstStopped();
+   try{
+    act(x,'edit');
+    if(archive)act(x,'archive');
+    const leased=asked(x,changed);
+    assert.deepEqual([leased.job.permissionRevision,leased.bots],['second',['agent']]);
+    // A failed attempt can be tried again under the same refreshed grant.
+    answer(x,leased,{final:'Needs attention',pauseState:'not_stopped',botsOff:[]},changed);
+    assert.match(issueOf(x,changed),/still on in HighLevel/);
+    const again=asked(x,changed);
+    assert.deepEqual(again.bots,['agent']);
+    answer(x,again,{final:'Paused',pauseState:'off',botsOff:['agent']},changed);
+    assert.equal(card(x).mayBeOn,false);
+   }finally{x.db.close();}
   }
  });
 });

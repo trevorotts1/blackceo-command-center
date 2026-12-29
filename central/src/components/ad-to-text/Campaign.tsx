@@ -238,8 +238,8 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
   const kit = isVerified ? run?.kit || [] : [];
   const kitReady = kit.length === 4 && ['A', 'B', 'C', 'D'].every(variant => kit.some(item => item.variant === variant && safeLink(item.url) && safeLink(item.imageUrl, true) && item.headline && item.body));
   const active = ['building', 'testing'].includes(normalized);
-  const commands: Command[] = normalized === 'archived' ? ['restore', 'duplicate']
-    : normalized === 'paused' ? ['resume', 'archive', 'edit', 'duplicate', 'rollback']
+  const commands: Command[] = normalized === 'archived' ? ['restore', 'duplicate', ...(session.mayBeOn ? ['pause' as const] : [])]
+    : normalized === 'paused' ? ['resume', 'archive', 'edit', 'duplicate', 'rollback', ...(session.mayBeOn ? ['pause' as const] : [])]
     : normalized === 'built' ? ['retry','edit','duplicate', ...(session.mayBeOn || session.notChecked || session.contactsHeld ? ['pause' as const] : [])]
     : active ? ['pause', 'duplicate']
     : normalized === 'needs attention' ? ['retry', 'pause', 'edit', 'duplicate', 'archive']

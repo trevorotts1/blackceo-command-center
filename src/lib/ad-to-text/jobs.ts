@@ -26,7 +26,8 @@ function planDigest(job:Body){
   job.command,job.commandAt,job.sourceRunId,job.prefix,job.number,job.goal,job.publicBase,
   job.pilotOnly,...(job.pilotOnly===true?[job.pilotContactDigest]:[]),...(job.pilotEveryMessage===true?[true]:[]),job.visitScope,job.requireRegisteredVisit,job.answers,job.approvals,
   job.capCents,job.approvedAt,job.originalExpiry??job.expires,job.bindings,
-  ...(Object.hasOwn(job,'conversationResponder')?[job.conversationResponder,job.responderDigest]:[])
+  ...(Object.hasOwn(job,'conversationResponder')?[job.conversationResponder,job.responderDigest]:[]),
+  ...(Object.hasOwn(job,'bots')?[job.bots]:[])
  ]));
 }
 
@@ -141,17 +142,20 @@ const HELD:Record<string,string>={
  bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand.",
  not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now. The page may still be up: unpublish it in the page editor.",
  bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand. The page may still be up: unpublish it in the page editor.',
+ // Followed by the names of the assistants that were not read back off.
+ bots_on:'Replies from Ad to Text are stopped. Not every assistant for this campaign could be shown off in HighLevel, so people already in the campaign may still get replies. Switch off each one named here and unpublish the automation there by hand now. The page may still be up: unpublish it in the page editor. Could not be shown off:',
 };
 // Read back by the worker as bot off and automation unpublished. Only these clear the notice.
 const CONFIRMED_OFF=['off','bot_off_unfinished'];
-function stopNote(db:DB,campaignId:string):string|undefined{
+function stopData(db:DB,campaignId:string):{hold:string;which?:string}|undefined{
  const row=db.prepare("SELECT e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
   .get(campaignId) as {data:string}|undefined;
- return row&&JSON.parse(row.data).hold;
+ return row&&JSON.parse(row.data);
 }
-function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
+function stopNote(db:DB,campaignId:string){return stopData(db,campaignId)?.hold;}
+function setStopNote(db:DB,campaignId:string,runId:string,hold?:string,which?:string){
  db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
- if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
+ if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold,which}),Date.now());
 }
 export function handUnpublished(db:DB,campaignId:string,runId:string){setStopNote(db,campaignId,runId,'hand_unpublished');}
 // When the automation was last proven published: the publish read-back, then the box's status reads.
@@ -190,7 +194,7 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
  const liveJob=live&&JSON.parse(live.job);
- const note=c.live?undefined:stopNote(db,c.id),notice=note?HELD[note]:undefined;
+ const note=c.live?undefined:stopData(db,c.id),notice=note&&HELD[note.hold]+(note.which?' '+note.which+'.':'');
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   ...proof(db,c.live),mayBeOn:!c.live&&!!armedRun(db,c),
@@ -300,6 +304,12 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
  if(a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true)job.pilotEveryMessage=true;
  job.command=cmd;job.runId=id;job.controller=digest(p.ownerSubject);job.commandAt=now;
  delete job.bindings.pageTaskId;
+ // A Pause names every bot still on, old and new; the one in its bindings holds the contacts.
+ delete job.bots;
+ if(cmd==='pause'){
+  const bots=[...new Set([job.bindings.agentId,...armedBots(db,c).keys()].filter(Boolean))];
+  if(bots.length)job.bots=bots;
+ }
  job.planDigest=planDigest(job);
  const initial=original?JSON.parse(original.stages):Object.fromEntries(stages.map(s=>[s,'waiting']));
  if(original)Object.assign(initial,{workflow:'waiting',review:'waiting',delivery:'waiting'});
@@ -456,14 +466,44 @@ function preparedPause(db:DB,c:Campaign,r:Run):Run|undefined{
  }
  return {...r,bindings:JSON.stringify(target)};
 }
+// Every bot this campaign may have switched on and no later Pause read back off, with the revision it was built for.
+function armedBots(db:DB,c:Campaign):Map<string,number>{
+ const on=new Map<string,number>(),off=new Set<string>();
+ const events=db.prepare(`SELECT eventId,data FROM ats_events WHERE runId=? AND (eventId='bots-off'
+   OR eventId LIKE 'gate:%:deployment-prepare' OR eventId LIKE 'gate:%:deployment-resume-ready'
+   OR eventId LIKE 'snapshot:%:pause-target')`);
+ for(const r of db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC').all(c.id) as Run[]){
+  const job=JSON.parse(r.job),rows=events.all(r.id) as {eventId:string;data:string}[];
+  const found=(end:string)=>rows.filter(e=>e.eventId.endsWith(end)).map(e=>JSON.parse(e.data));
+  for(const e of rows)if(e.eventId==='bots-off')for(const id of JSON.parse(e.data))off.add(id);
+  let ids:unknown[]=[];
+  if(job.command==='install'&&found(':deployment-prepare').length)
+   ids=[...found(':pause-target').map(t=>t.agentId),JSON.parse(r.bindings).agentId];
+  else if(job.command==='resume'&&found(':deployment-resume-ready').length)ids=[job.bindings.agentId];
+  for(const id of ids)if(typeof id==='string'&&id&&!off.has(id)&&!on.has(id))on.set(id,job.revision);
+ }
+ return on;
+}
 // The newest run that may have switched HighLevel on and was not read back stopped since. After Edit or a
 // failed update no current or live run names it, or the current one still carries the old bot.
 function armedRun(db:DB,c:Campaign):Run|undefined{
+ const bots=armedBots(db,c);
+ let held=false;
  for(const r of db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC').all(c.id) as Run[]){
-  if(['Paused','Archived'].includes(r.status))return;
+  held||=['Paused','Archived'].includes(r.status);
   const prepared=preparedPause(db,c,r);
-  if(prepared)return prepared;
+  if(!prepared)continue;
+  // A bot counts until it is read off. An external responder has none, so a later hold covers it.
+  const agent=JSON.parse(prepared.bindings).agentId;
+  if(agent?bots.has(agent):!held)return prepared;
  }
+}
+// A stop may move to a refreshed permission grant; nothing else about the saved approval may differ.
+function regranted(p:Profile,c:Campaign,r:Run):Run{
+ const job=JSON.parse(r.job);
+ if(jobAuthorized(p,c,r)||!jobAuthorized({...p,permissionRevision:job.permissionRevision},c,r))return r;
+ job.permissionRevision=p.permissionRevision;job.planDigest=planDigest(job);
+ return {...r,job:JSON.stringify(job)};
 }
 
 export function command(db:DB,p:Profile,b:Body){
@@ -534,10 +574,13 @@ function act(db:DB,p:Profile,b:Body){
   db.prepare("UPDATE ats_campaign SET status='Draft',revision=revision+1,step=0,runId=NULL,updated=? WHERE id=?").run(Date.now(),c.id);
  }else{
   const allowed:Record<string,string[]>={pause:['Published','Verified','Needs attention','Draft','Built'],archive:['Paused','Published','Verified','Draft','Needs attention'],restore:['Archived'],resume:['Paused'],rollback:['Paused']};
-  requireThat(Object.hasOwn(allowed,cmd)&&allowed[cmd].includes(c.status),'Choose an action available for this campaign.',409);
+  // A bot that was never read off keeps Pause open on a Paused or Archived campaign too.
+  const armed=cmd==='pause'&&!c.live?armedRun(db,c):undefined;
+  requireThat(Object.hasOwn(allowed,cmd)&&(allowed[cmd].includes(c.status)||(!!armed&&['Paused','Archived'].includes(c.status))),
+   'Choose an action available for this campaign.',409);
   requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.',409);
   // With nothing live, a stopped install or Edit leaves the armed identities only in the prepare receipt.
-  let source=linked(db,c,c.live)||(cmd==='pause'?armedRun(db,c):undefined)||r;
+  let source=linked(db,c,c.live)||armed||r;
   if(cmd==='rollback')source=db.prepare("SELECT * FROM ats_run WHERE campaign=? AND status='Verified' AND revision<? AND json_extract(job,'$.command')='install' ORDER BY revision DESC LIMIT 1").get(c.id,r?JSON.parse(r.job).revision:c.revision) as Run|undefined;
   if(!source && ['archive','restore'].includes(cmd)){
     db.prepare("UPDATE ats_campaign SET revision=revision+1,status=?,updated=? WHERE id=?").run(cmd==='archive'?'Archived':'Draft',Date.now(),c.id);
@@ -552,6 +595,9 @@ function act(db:DB,p:Profile,b:Body){
    requireThat(prepared,'Reconcile the interrupted installation before changing this campaign.',409);
    source=prepared;
   }
+  // After Edit, or after its own earlier attempt, a refreshed grant must not leave the bot on with Pause refused.
+  if(cmd==='pause'&&!c.live&&!contactsHeld(db,c.id)&&!(r&&['install','resume'].includes(JSON.parse(r.job).command)))
+   source=regranted(p,c,source);
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
   // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.
   if(cmd==='pause'||(['archive','restore','rollback'].includes(cmd)&&c.live))stopReplies(db,c,c.live||source.id);
@@ -687,7 +733,23 @@ export function progress(db:DB,p:Profile,b:Body){
  // Only a stopping run's own read-back changes the notice. A report without the code changes nothing.
  if(b.pauseState!==undefined&&!['install','resume'].includes(job.command)){
   const state=typeof b.pauseState==='string'?b.pauseState:'';
-  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)&&state!=='hand_unpublished'?state:'bot_unknown');
+  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)&&!['hand_unpublished','bots_on'].includes(state)?state:'bot_unknown');
+ }
+ if(job.command==='pause'&&b.final!==undefined){
+  const state=typeof b.pauseState==='string'?b.pauseState:'';
+  const claimsOff=status==='Paused'||[...CONFIRMED_OFF,'bot_off_published','bot_off_page_up'].includes(state);
+  const asked:string[]=job.bots??[];
+  // A box that sends no list switched off only the bot in its bindings.
+  const read:unknown[]=Array.isArray(b.botsOff)?b.botsOff:claimsOff?[job.bindings.agentId]:[];
+  db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'bots-off',?,?)")
+   .run(r.id,JSON.stringify(asked.filter(id=>read.includes(id))),now);
+  const on=asked.filter(id=>!read.includes(id));
+  // One bot reported not stopped already has its own sentence.
+  if(on.length&&(claimsOff||(!!state&&asked.length>1))){
+   const bots=armedBots(db,c);
+   setStopNote(db,c.id,r.id,'bots_on',on.map(id=>bots.get(id)??0).sort((x,y)=>x-y)
+    .map(revision=>revision?'the assistant built for Revision '+revision:'an assistant built earlier').join(', '));
+  }
  }
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);
