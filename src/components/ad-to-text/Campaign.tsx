@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { API, campaignEndpoint, message, request, safeLink, type Counts, type Results, type Session } from './api';
+import { API, campaignEndpoint, message, notCheckedNote, request, safeLink, type Counts, type Results, type Session } from './api';
 import { Dialog } from './Designs';
 import s from './workspace.module.css';
 
@@ -53,10 +53,6 @@ function creativeName(value: string): string {
 
 function reportDate(value: string, timeZone: string): string {
   return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone}).format(new Date(value));
-}
-
-function easternTime(value: number): string {
-  return new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZone:'America/New_York'}).format(value) + ' Eastern';
 }
 
 function moneyValue(minor: number, currency: string): string {
@@ -244,7 +240,7 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
   const active = ['building', 'testing'].includes(normalized);
   const commands: Command[] = normalized === 'archived' ? ['restore', 'duplicate']
     : normalized === 'paused' ? ['resume', 'archive', 'edit', 'duplicate', 'rollback']
-    : normalized === 'built' ? ['retry','edit','duplicate', ...(session.handUnpublished || session.notChecked || session.contactsHeld ? ['pause' as const] : [])]
+    : normalized === 'built' ? ['retry','edit','duplicate', ...(session.mayBeOn || session.notChecked || session.contactsHeld ? ['pause' as const] : [])]
     : active ? ['pause', 'duplicate']
     : normalized === 'needs attention' ? ['retry', 'pause', 'edit', 'duplicate', 'archive']
     : ['edit', 'duplicate', 'pause', 'archive'];
@@ -266,7 +262,7 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
       {run?.id && <p className={s.muted}>Run {run.id} · Revision {draft.revision}</p>}
       {!isVerified && ['published', 'testing'].includes(normalized) && <p className={s.note}>Verification is pending. Distribution links become available after the campaign and advertising kit are ready.</p>}
       {['published','verified'].includes(normalized) && <p className={s.muted}>To restore a prior verified version, pause this campaign first.</p>}
-      {session.notChecked && <p className={s.note}>{session.lastChecked ? 'Last seen published at ' + easternTime(session.lastChecked) + '. ' : ''}Ad to Text can no longer see whether the automation is still published in HighLevel. Replies are still on. To check, open the automation in HighLevel. To stop, press Pause.</p>}
+      {session.notChecked && <p className={s.note}>{notCheckedNote(session.lastChecked)}</p>}
       {run?.issue && <p className={s.error} role="alert">{run.issue}</p>}
       {session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go High Level before replying.</p>}
       {run && <ol className={s.stageList}>{stages.map(([key, label]) => <li key={key}>

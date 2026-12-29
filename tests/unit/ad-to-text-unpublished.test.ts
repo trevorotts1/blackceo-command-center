@@ -137,7 +137,7 @@ describe('Pause after a hand unpublish',()=>{
    act(x,'edit');
    assert.equal(report(x).applied,true);
    const draft=card(x);
-   assert.deepEqual([draft.draft.status,draft.handUnpublished],['Draft',true]);
+   assert.deepEqual([draft.draft.status,draft.mayBeOn],['Draft',true]);
    assert.match(draft.run?.issue??'',HAND);
    for(const html of screens(draft)){assert.match(html,HAND);assert.match(html,pauseButton);}
    act(x,'pause');
@@ -180,7 +180,7 @@ describe('Pause after a hand unpublish',()=>{
    click('pause'); // cancels the first install: no live run, note bot_unknown
    click('edit');
    assert.match(list(db,p,c.id,'csrf').run?.issue??'',/may still be on/);
-   assert.equal(list(db,p,c.id,'csrf').handUnpublished,false);
+   assert.equal(list(db,p,c.id,'csrf').mayBeOn,false);
    assert.throws(()=>click('pause'),/No saved installation is available/);
   }finally{db.close();}
  });
@@ -192,7 +192,7 @@ describe('Pause after a hand unpublish',()=>{
    const queued=lease(x.db,p,writer);
    progress(x.db,p,{runId:queued.job.runId,fence:queued.fence,eventId:'stopped',final:'Needs attention',
     pauseState:'hand_unpublished'});
-   assert.equal(card(x).handUnpublished,false);
+   assert.doesNotMatch(card(x).run?.issue??'',HAND);
   }finally{x.db.close();}
  });
 });
@@ -259,5 +259,180 @@ describe('How old the proof of Published is',()=>{
    report(x);
    assert.deepEqual(x.owners(),['human','suppressed']);
   }finally{x.db.close();}
+ });
+});
+
+const BINDINGS=(path:string,extra:Record<string,string>={})=>({funnelId:'funnel',funnelFolderId:'folder',stepId:'step',
+ pageId:'page',workflowId:'workflow',agentId:'agent',workflowDigest:'workflow-digest',pageContentDigest:'page-digest',
+ skill44Receipt:'receipt',fragment:'<section></section>',url:'https://'+p.domain+path,...extra});
+// The box got as far as arming the bot and publishing the automation, then the page Publish step failed.
+function stopAtPublish(x:{db:Published['db']},extra:Record<string,string>={}){
+ const {job,fence}=lease(x.db,p,writer);
+ reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+  {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+ deployment(x.db,p,{runId:job.runId,fence,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',
+  bindings:BINDINGS(job.answers.path,extra)});
+ progress(x.db,p,{runId:job.runId,fence,eventId:'ended',stage:'page',state:'blocked',final:'Needs attention'});
+}
+// A first install that stopped there. No run was ever live, so no contact is claimed.
+function firstStopped(){
+ const db=setup(new Database(':memory:'));
+ const c=create(db,p,{offer:'Consultation',audience:'Local owners',goal:'guide',price:'100',facts:'One session',
+  nextStep:'Read the details',destination:'https://offer.example/',owner:'Sales',backupOwner:'Support',
+  draft:'Can I learn more?',voice:'Warm',reply:'How can I help?',objection:'Listen',style:'2',founder:'Sample',timeZone:'UTC'});
+ submit(db,c,p,{revision:c.revision,capCents:0,
+  approvals:{plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false}});
+ stopAtPublish({db});
+ return {db,c,now:()=>campaign(db,p,c.id)} as unknown as Published;
+}
+function paused(x:Published){
+ act(x,'pause');
+ const queued=lease(x.db,p,writer).job;
+ assert.ok(queued,'no box job was queued');
+ assert.equal(queued.command,'pause');
+ return [queued.bindings.agentId,queued.bindings.workflowId];
+}
+
+describe('Pause after a stop at the page Publish step',()=>{
+ it('names the armed bot on a first install, before and after Edit',()=>{
+  for(const edit of [false,true]){
+   const x=firstStopped();
+   try{
+    if(edit){
+     act(x,'edit');
+     assert.deepEqual([card(x).draft.status,card(x).mayBeOn],['Draft',true]);
+     for(const html of screens(card(x)))assert.match(html,pauseButton);
+    }
+    assert.deepEqual(paused(x),['agent','workflow']);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('names the new bot of an update, not the old one',()=>{
+  for(const edit of [false,true]){
+   const x=published();
+   try{
+    x.db.prepare('DELETE FROM ats_owner').run(); // no contact claimed
+    rebuild(x);
+    stopAtPublish(x,{agentId:'new-agent',workflowId:'new-workflow'});
+    if(edit)act(x,'edit');
+    assert.deepEqual(paused(x),['new-agent','new-workflow']);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('queues a box job when a contact is still claimed',()=>{
+  const x=published();
+  try{
+   rebuild(x);
+   stopAtPublish(x);
+   act(x,'edit');
+   assert.deepEqual(paused(x),['agent','workflow']);
+   assert.deepEqual(x.owners(),['human']);
+  }finally{x.db.close();}
+ });
+
+ it('still names it when Pause interrupts the next build',()=>{
+  const x=firstStopped();
+  try{
+   act(x,'edit');
+   submit(x.db,x.now(),p,{revision:x.now().revision,capCents:0,
+    approvals:{plan:true,nativeTranslation:true,crmWrites:true,publish:true,paidGeneration:false}});
+   assert.deepEqual(paused(x),['agent','workflow']);
+  }finally{x.db.close();}
+ });
+
+ it('is not offered once a later stop was read back',()=>{
+  const x=published();
+  try{
+   act(x,'pause');
+   const queued=lease(x.db,p,writer),held={runId:queued.job.runId,fence:queued.fence,
+    bindings:{...queued.job.bindings,published:false}};
+   deployment(x.db,p,{...held,operation:'deployment-hold',mode:'mutate',key:'hold'});
+   progress(x.db,p,{...held,eventId:'held',final:'Paused'});
+   act(x,'edit');
+   assert.equal(card(x).mayBeOn,false);
+   assert.throws(()=>act(x,'pause'),/No saved installation is available/);
+  }finally{x.db.close();}
+ });
+});
+
+// The private board page, rendered for real; only sign-in and configuration are stubbed.
+async function boardPage(db:Published['db']){
+ const Module=require('node:module'),load=Module._load;
+ db.exec('CREATE TABLE IF NOT EXISTS workspaces(id TEXT,company_id TEXT,archived_at TEXT);'
+  +'CREATE TABLE IF NOT EXISTS tasks(id,title,status,workspace_id,campaign_id,parent_task_id,source,archived_at,created_at)');
+ if(!db.prepare('SELECT 1 FROM workspaces').get())
+  db.prepare('INSERT INTO workspaces(id,company_id) VALUES(?,?)').run(p.workspaceId,p.companyId);
+ const stubs:Record<string,unknown>={'next/headers':{headers:async()=>[]},'next/navigation':{notFound(){throw new Error('404');}},
+  '@/lib/auth/tenant-context':{resolveTenantContext:async()=>({companyId:p.companyId})},
+  '@/lib/ad-to-text/owner-access':{isAdToTextOwner:()=>true},
+  '@/lib/ad-to-text/store':{boundOrigin(){},profile:()=>({...p,pilotOnly:true}),setup:()=>db}};
+ const env={...process.env};
+ Object.assign(process.env,{AD_TO_TEXT_ISOLATED_HOST:'1',AD_TO_TEXT_PILOT_ONLY:'1',AD_TO_TEXT_ENABLED:'1'});
+ Module._load=(request:string,...rest:unknown[])=>stubs[request]??load.call(Module,request,...rest);
+ try{
+  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  (globalThis as {React?:unknown}).React=React;
+  const Board=require('../../src/app/ad-to-text/board/page').default;
+  return (renderToStaticMarkup(await Board()) as string).replace(/<!-- -->/g,'');
+ }finally{Module._load=load;process.env=env;}
+}
+
+describe('The private board and the Draft screen age Published too',()=>{
+ it('reads Not checked on the board page once the proof is old',async()=>{
+  const x=published();
+  try{
+   assert.match(await boardPage(x.db),/>Published · Revision 1</);
+   age(x,31);
+   const html=await boardPage(x.db);
+   assert.match(html,/>Not checked · Revision 1</);
+   assert.match(html,/Last seen published at .+ Eastern\. Ad to Text can no longer see/);
+   assert.doesNotMatch(html,/>Published · Revision/);
+  }finally{x.db.close();}
+ });
+
+ it('refreshes another campaign\'s Published in a Draft screen\'s list',async()=>{
+  const {JSDOM}=require('jsdom');
+  for(const root of ['../../src','../../central/src']){
+   const x=published();
+   const dom=new JSDOM('<!doctype html><div id="root"></div>',{url:'https://private.example/ad-to-text'});
+   const before=['window','document','navigator','localStorage','sessionStorage','history','fetch','IS_REACT_ACT_ENVIRONMENT']
+    .map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)] as const);
+   const set=(key:string,value:unknown)=>Object.defineProperty(globalThis,key,{value,configurable:true,writable:true});
+   try{
+    const other=create(x.db,p,{offer:'Second offer'});
+    // installationId: the central route adds it, and the central copy checks it on every read.
+    const session=()=>({...list(x.db,p,other.id,'csrf'),installationId:p.installationId});
+    for(const key of ['window','document','navigator','localStorage','sessionStorage','history'])set(key,key==='window'?dom.window:dom.window[key]);
+    dom.window.sessionStorage.setItem('ats.installation',p.installationId);
+    set('IS_REACT_ACT_ENVIRONMENT',true);
+    set('fetch',async()=>new Response(JSON.stringify(session())));
+    const ticks:(()=>unknown)[]=[];
+    dom.window.setInterval=(tick:()=>unknown)=>ticks.push(tick);
+    dom.window.clearInterval=()=>{};
+    require.extensions['.css']=(m:{exports:unknown})=>{m.exports={};};
+    const React=require('react'),{createRoot}=require('react-dom/client');
+    set('React',React);
+    const {Workspace}=require(root+'/components/ad-to-text/Workspace');
+    const app=createRoot(dom.window.document.getElementById('root'));
+    await React.act(async()=>{app.render(React.createElement(Workspace,{initial:session()}));});
+    const options=()=>[...dom.window.document.querySelectorAll('option')].map((o:any)=>o.textContent);
+    assert.ok(options().includes('Consultation · Published'),options().join('|'));
+    age(x,16);
+    await React.act(async()=>{for(const tick of ticks)await tick();});
+    assert.ok(options().includes('Consultation · Not checked'),root+' '+options().join('|'));
+    // The open draft moved on elsewhere and the box checked again: the list still follows.
+    x.db.prepare('UPDATE ats_campaign SET revision=revision+1 WHERE id=?').run(other.id);
+    age(x,0);
+    await React.act(async()=>{for(const tick of ticks)await tick();});
+    assert.ok(options().includes('Consultation · Published'),root+' '+options().join('|'));
+    await React.act(async()=>{app.unmount();});
+   }finally{
+    for(const [key,descriptor] of before)
+     if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete (globalThis as any)[key];
+    dom.window.close();x.db.close();
+   }
+  }
  });
 });

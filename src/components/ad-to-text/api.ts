@@ -9,7 +9,7 @@ export type Session = {
   inboundIssue?: {reason: 'delivery_readback_missing'; observed: number};
   liveRevision?: number;
   contactsHeld?: boolean;
-  handUnpublished?: boolean;
+  mayBeOn?: boolean;
   notChecked?: boolean;
   lastChecked?: number;
   handoffs?: {id:string;state:string;due:number;assignee:string;overdue:number}[];
@@ -22,6 +22,10 @@ export type Session = {
   lines: string[]; calendars: { id: string; name: string; url: string }[];
   domain: string; guideBase: string; csrf: string;
 };
+export function notCheckedNote(lastChecked?: number) {
+  const seen = lastChecked ? 'Last seen published at ' + new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true,timeZone:'America/New_York'}).format(lastChecked) + ' Eastern. ' : '';
+  return seen + 'Ad to Text can no longer see whether the automation is still published in HighLevel. Replies are still on. To check, open the automation in HighLevel. To stop, press Pause.';
+}
 export type Counts = {
   pageViews: number; registeredVisits: number; taps: number;
   texts: number; leads: number; followUps: number; unverified: number; inboundReview: number;

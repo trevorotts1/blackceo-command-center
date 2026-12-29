@@ -32,7 +32,9 @@
  * 'use client' module.
  */
 
-import { queryOne, queryAll } from '@/lib/db';
+import { queryOne, queryAll, getDb } from '@/lib/db';
+import { agedCard } from '@/lib/ad-to-text/board';
+import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 import { loadSubtaskPersonas, loadPersonaBundleScopes } from '@/lib/persona-selector';
 import { getOpenPersonaMismatch } from '@/lib/persona-mismatch';
 import { getOpenDispatchHold } from '@/lib/dispatch-hold';
@@ -216,6 +218,8 @@ function engineFieldsForRow(row: TaskRowRaw): {
 function projectTaskRowCore(row: TaskRowRaw): TaskRowRaw {
   return {
     ...row,
+    ...(row.source === AD_TO_TEXT_BOARD_SOURCE && row.description
+      ? { description: agedCard(getDb(), row.description) } : {}),
     // ROBUST null-name guard (AF-TASKBOARD-NULLNAME): only emit the nested
     // assigned_agent object when BOTH the id AND a non-empty name are present.
     // A LEFT JOIN can return an agent_id whose joined agent row was deleted or

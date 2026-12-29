@@ -184,8 +184,15 @@ describe('Ad to Text owner stop',()=>{
      const runs=()=>x.db.prepare('SELECT * FROM ats_run ORDER BY revision').all(),before=runs();
      x.pause(by);
      x.stopped();
-     assert.deepEqual(runs(),before);
      assert.equal(x.card(by).contactsHeld,false);
+     // On the same grant the box is asked to switch off what the update armed; a changed grant cannot ask.
+     if(grant==='same'){
+      const queued=lease(x.db,p,writer).job;
+      assert.deepEqual([queued.command,queued.bindings.agentId,queued.bindings.workflowId],['pause','agent','workflow']);
+      assert.match(x.card(by).run?.issue||'',MAY);
+      return;
+     }
+     assert.deepEqual(runs(),before);
      assert.equal(x.card(by).draft.status,'Needs attention');
      assert.match(x.card(by).run?.issue||'',NOT_TOLD);
      assert.match(x.card(by).run?.issue||'',MAY);
@@ -199,7 +206,7 @@ describe('Ad to Text owner stop',()=>{
  it('offers Pause and shows the stop notice on both screens',()=>{
   for(const dir of ['src','central/src']){
    const screen=(name:string)=>readFileSync(dir+'/components/ad-to-text/'+name+'.tsx','utf8');
-   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld || session.handUnpublished) && <button'),dir);
+   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld || session.mayBeOn) && <button'),dir);
    assert.ok(screen('Workspace').includes('{draftMode && session.run?.issue && <p'),dir);
    assert.ok(screen('Campaign').includes("session.contactsHeld ? ['pause' as const] : []"),dir);
   }

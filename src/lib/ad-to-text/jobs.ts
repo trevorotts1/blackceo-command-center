@@ -6,6 +6,7 @@ import {pendingHandoffs} from './handoff';
 import { randomBytes } from 'node:crypto';
 import { type DB,type Profile,type Campaign,type Run,type Answers,Issue,digest,requireThat,requireNativeResponder,permitsNativeResponder,validPlan,campaign,create,run,uid,safeHttps } from './store';
 import { STAGING_SCHEMA, stagingAnswersDigest, stagingCandidateWindow, signStagingAuthorization, verifyStagingAuthorization, type StagingAuthorizationFields } from './staging';
+import {proof} from './board';
 
 export type Body=Record<string,unknown>;
 export const stages=['page','agent','workflow','tracking','creative','review','delivery'];
@@ -143,28 +144,19 @@ const HELD:Record<string,string>={
 };
 // Read back by the worker as bot off and automation unpublished. Only these clear the notice.
 const CONFIRMED_OFF=['off','bot_off_unfinished'];
-function stopRow(db:DB,campaignId:string){
- return db.prepare("SELECT e.runId,e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
-  .get(campaignId) as {runId:string;data:string}|undefined;
-}
 function stopNote(db:DB,campaignId:string):string|undefined{
- const row=stopRow(db,campaignId);
+ const row=db.prepare("SELECT e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
+  .get(campaignId) as {data:string}|undefined;
  return row&&JSON.parse(row.data).hold;
 }
 function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
  db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
  if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
 }
-// Only for a run that was live at this moment: Pause falls back to the run this note names.
 export function handUnpublished(db:DB,campaignId:string,runId:string){setStopNote(db,campaignId,runId,'hand_unpublished');}
 // When the automation was last proven published: the publish read-back, then the box's status reads.
 export function automationChecked(db:DB,runId:string){
  db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'automation-checked','{}',?)").run(runId,Date.now());
-}
-function proof(db:DB,liveRunId:string|null){
- const row=liveRunId?db.prepare("SELECT atMs FROM ats_events WHERE runId=? AND eventId='automation-checked'")
-  .get(liveRunId) as {atMs:number}|undefined:undefined;
- return {lastChecked:row?.atMs,notChecked:!!liveRunId&&!(row&&Date.now()-row.atMs<=15*60_000)};
 }
 // Contacts the assistant still answers. An update that ended unpublished clears live but keeps them.
 function contactsHeld(db:DB,campaignId:string){
@@ -201,7 +193,7 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const note=c.live?undefined:stopNote(db,c.id),notice=note?HELD[note]:undefined;
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
-  ...proof(db,c.live),handUnpublished:note==='hand_unpublished',
+  ...proof(db,c.live),mayBeOn:!c.live&&!!armedRun(db,c),
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:['Published','Verified'].includes(x.status)&&proof(db,x.live).notChecked?'Not checked':x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
   liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
    :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
@@ -464,6 +456,15 @@ function preparedPause(db:DB,c:Campaign,r:Run):Run|undefined{
  }
  return {...r,bindings:JSON.stringify(target)};
 }
+// The newest run that may have switched HighLevel on and was not read back stopped since. After Edit or a
+// failed update no current or live run names it, or the current one still carries the old bot.
+function armedRun(db:DB,c:Campaign):Run|undefined{
+ for(const r of db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC').all(c.id) as Run[]){
+  if(['Paused','Archived'].includes(r.status))return;
+  const prepared=preparedPause(db,c,r);
+  if(prepared)return prepared;
+ }
+}
 
 export function command(db:DB,p:Profile,b:Body){
  if(b.command!=='pause')return act(db,p,b);
@@ -503,7 +504,7 @@ function act(db:DB,p:Profile,b:Body){
   // A revoked worker must not reopen intake on automatic retry. Keep the
   // old lease's timeout so no replacement can overlap an in-flight write.
   stopRun(db,c,r,'New entries are paused. Ask your assistant to reconcile work already in progress.');
-  const source=serving&&serving.id!==r.id?serving:preparedPause(db,c,r);
+  const source=serving&&serving.id!==r.id?serving:armedRun(db,c);
   if(source && jobAuthorized(p,c,source)){
    // Pause the actual native service too. The location queue waits for
    // the revoked writer to leave its previous mutation window.
@@ -535,8 +536,8 @@ function act(db:DB,p:Profile,b:Body){
   const allowed:Record<string,string[]>={pause:['Published','Verified','Needs attention','Draft','Built'],archive:['Paused','Published','Verified','Draft','Needs attention'],restore:['Archived'],resume:['Paused'],rollback:['Paused']};
   requireThat(Object.hasOwn(allowed,cmd)&&allowed[cmd].includes(c.status),'Choose an action available for this campaign.',409);
   requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.',409);
-  let source=linked(db,c,c.live)||r
-   ||(cmd==='pause'&&stopNote(db,c.id)==='hand_unpublished'?linked(db,c,stopRow(db,c.id)!.runId):undefined);
+  // With nothing live, a stopped install or Edit leaves the armed identities only in the prepare receipt.
+  let source=linked(db,c,c.live)||(cmd==='pause'?armedRun(db,c):undefined)||r;
   if(cmd==='rollback')source=db.prepare("SELECT * FROM ats_run WHERE campaign=? AND status='Verified' AND revision<? AND json_extract(job,'$.command')='install' ORDER BY revision DESC LIMIT 1").get(c.id,r?JSON.parse(r.job).revision:c.revision) as Run|undefined;
   if(!source && ['archive','restore'].includes(cmd)){
     db.prepare("UPDATE ats_campaign SET revision=revision+1,status=?,updated=? WHERE id=?").run(cmd==='archive'?'Archived':'Draft',Date.now(),c.id);

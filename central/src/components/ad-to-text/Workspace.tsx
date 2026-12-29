@@ -125,8 +125,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     }
   }, [step, key]);
 
+  const listClaims = session.campaigns.some(campaign => ['Published','Verified','Not checked'].includes(campaign.status));
   useEffect(() => {
-    if (busy || (!session.transfer && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
+    if (busy || (!session.transfer && !listClaims && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
     let alive = true;
     let polling = false;
     const interval = window.setInterval(async () => {
@@ -139,7 +140,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
             setSession(value => value.draft.id !== next.draft.id ? value :
               value.draft.revision === next.draft.revision && draftRef.current.revision === next.draft.revision &&
               value.draft.status.toLowerCase() === 'draft' && next.draft.status.toLowerCase() === 'draft'
-              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue, run: next.run, contactsHeld: next.contactsHeld, handUnpublished: next.handUnpublished } : { ...value, inboundIssue: undefined });
+              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue, run: next.run, contactsHeld: next.contactsHeld, mayBeOn: next.mayBeOn, campaigns: next.campaigns } : { ...value, inboundIssue: undefined, campaigns: next.campaigns });
             return;
           }
           if (!draftMode) {
@@ -163,7 +164,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       } finally { polling = false; }
     }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
-  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision]);
+  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision, listClaims]);
 
   // Owner-only guide access can be granted after this draft tab mounted. The normal
   // draft poll stays off; while this draft has no guide, re-read only the session
@@ -565,7 +566,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         </section>
       </div>
       <TransferStatus {...{ session, busy, decide }} />
-      {(session.liveRevision || session.contactsHeld || session.handUnpublished) && <button type="button" disabled={busy || conflict} onClick={() => {
+      {(session.liveRevision || session.contactsHeld || session.mayBeOn) && <button type="button" disabled={busy || conflict} onClick={() => {
         if(window.confirm('Pause the current version? New enrollments stop and active conversations go to a human. Pause separately placed ads yourself. Your draft stays saved.'))
           void manage('pause');
       }}>Pause current version</button>}
