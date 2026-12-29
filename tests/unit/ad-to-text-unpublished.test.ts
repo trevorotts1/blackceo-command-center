@@ -580,13 +580,13 @@ describe('Pause stays reachable while a bot is on',()=>{
   }finally{x.db.close();}
  });
 
- it('switches the bot off on the next Pause after a refreshed grant stopped replies on an edited, serving campaign',()=>{
+ it('switches the bot off on the first Pause under a refreshed grant on an edited, serving campaign',()=>{
   const x=published(),changed={...p,permissionRevision:'second'};
   try{
    act(x,'edit');
    command(x.db,changed,{campaignId:x.c.id,command:'pause',revision:x.now().revision});
-   assert.match(issueOf(x,changed),/has not been told/);
-   assert.deepEqual(asked(x,changed).bots,['agent']);
+   assert.match(issueOf(x,changed),/may still be on/);
+   assert.deepEqual(lease(x.db,changed,writer).job?.bots,['agent']);
   }finally{x.db.close();}
  });
 
@@ -707,8 +707,6 @@ describe('A refreshed permission grant does not keep Pause from a bot that is on
     if(!held)contactless(x);
     rebuild(x);
     stopAtPublish(x,{agentId:'new-agent'});
-    // With a contact held the first press only stops the replies, as before; the next one reaches the box.
-    if(held)assert.equal(press(x,changed),null);
     assert.deepEqual(press(x,changed),['pause','second',['agent','new-agent']],'held '+held);
    }finally{x.db.close();}
   }
@@ -722,12 +720,9 @@ describe('A refreshed permission grant does not keep Pause from a bot that is on
   }finally{x.db.close();}
  });
 
- it('is not refused on the second press of a published campaign',()=>{
+ it('queues the box job on the first press of a published campaign',()=>{
   const x=published();
   try{
-   // The first press only stops the replies; the next one reaches the box.
-   assert.equal(press(x,changed),null);
-   assert.match(issueOf(x,changed),/has not been told/);
    assert.deepEqual(press(x,changed),['pause','second',['agent']]);
   }finally{x.db.close();}
  });

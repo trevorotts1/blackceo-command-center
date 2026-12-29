@@ -509,6 +509,15 @@ function regranted(p:Profile,c:Campaign,r:Run):Run{
  job.permissionRevision=p.permissionRevision;job.planDigest=planDigest(job);
  return {...r,job:JSON.stringify(job)};
 }
+// Whether any step behind this run moved to another grant. Only a Pause does, and later jobs copy it.
+function movedGrant(db:DB,r:Run|undefined):boolean{
+ while(r){
+  const job=JSON.parse(r.job),prior:Run|undefined=run(db,job.sourceRunId??null);
+  if(prior&&JSON.parse(prior.job).permissionRevision!==job.permissionRevision)return true;
+  r=prior;
+ }
+ return false;
+}
 
 export function command(db:DB,p:Profile,b:Body){
  if(b.command!=='pause')return act(db,p,b);
@@ -583,7 +592,7 @@ function act(db:DB,p:Profile,b:Body){
   const armed=cmd==='pause'&&!c.live?armedRun(db,c):undefined;
   requireThat(Object.hasOwn(allowed,cmd)&&(allowed[cmd].includes(c.status)||(!!armed&&['Paused','Archived'].includes(c.status))),
    'Choose an action available for this campaign.',409);
-  requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.',409);
+  requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.'+(cmd==='pause'?' Press Pause again in two minutes.':''),409);
   // With nothing live, a stopped install or Edit leaves the armed identities only in the prepare receipt.
   let source=linked(db,c,c.live)||armed||r;
   if(cmd==='rollback')source=db.prepare("SELECT * FROM ats_run WHERE campaign=? AND status='Verified' AND revision<? AND json_extract(job,'$.command')='install' ORDER BY revision DESC LIMIT 1").get(c.id,r?JSON.parse(r.job).revision:c.revision) as Run|undefined;
@@ -603,10 +612,10 @@ function act(db:DB,p:Profile,b:Body){
    requireThat(prepared,'Reconcile the interrupted installation before changing this campaign.',409);
    source=prepared;
   }
-  // After Edit, or after its own earlier attempt, a refreshed grant must not leave the bot on with Pause refused.
-  if(cmd==='pause'&&!c.live&&!contactsHeld(db,c.id))
-   source=regranted(p,c,source);
-  requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
+  // A refreshed grant must not leave the bot on: Pause queues the switch-off on the first press.
+  if(cmd==='pause')source=regranted(p,c,source);
+  // It may stop under that grant, never start again: only Edit and a new approval do that.
+  requireThat(jobAuthorized(p,c,source)&&!(cmd==='resume'&&movedGrant(db,source)),'This installation needs a fresh account review.',409);
   // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.
   if(cmd==='pause'||(['archive','restore','rollback'].includes(cmd)&&c.live))stopReplies(db,c,c.live||source.id);
   return enqueue(db,{...c,revision:c.revision+1},p,b,cmd,source);
