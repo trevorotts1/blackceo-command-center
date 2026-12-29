@@ -274,7 +274,7 @@ export function pilotPagePublish(db:DB,p:Profile,b:Record<string,unknown>){
   // The exact request of Skill 87 crm/page_evidence.py, so the owner reads only these words.
   if(!isDeepStrictEqual(b,{kind:'publish',action:'ad-to-text-page-publish',location_id:p.locationId,object_key:page,
     plan_sha256:plan,title:'Publish your Ad to Text landing page',requested_by:'Ad to Text',
-    summary:`Look at the draft page first: ${preview} . Your yes publishes exactly that draft at https://${p.domain}${job.answers.path} and nothing else (page fingerprint ${plan.slice(0,12)}).`,
+    summary:`Look at the draft page first: ${preview} . Your yes is for that draft's code block, at https://${p.domain}${job.answers.path}. Publishing stops if its text has changed, or if another item, tracking code or custom CSS is found on the page; tracking code set on the whole funnel is not checked (page fingerprint ${plan.slice(0,12)}).`,
     preview:{links:[{label:'See the draft page',url:preview}]}}))return;
   const saved=JSON.parse(r.bindings).pageId;
   if(saved && saved!==page)return;

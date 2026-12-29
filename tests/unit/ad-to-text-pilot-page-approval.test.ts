@@ -50,7 +50,7 @@ function sent(page='page1', address=url, location=p.locationId){
   const preview=`https://link.convertandflow.com/preview/${page}?notrack=true`;
   return {kind:'publish',location_id:location,action:'ad-to-text-page-publish',object_key:page,plan_sha256:fingerprint,
     title:'Publish your Ad to Text landing page',
-    summary:`Look at the draft page first: ${preview} . Your yes publishes exactly that draft at ${address} and nothing else (page fingerprint ${fingerprint.slice(0,12)}).`,
+    summary:`Look at the draft page first: ${preview} . Your yes is for that draft's code block, at ${address}. Publishing stops if its text has changed, or if another item, tracking code or custom CSS is found on the page; tracking code set on the whole funnel is not checked (page fingerprint ${fingerprint.slice(0,12)}).`,
     requested_by:'Ad to Text',preview:{links:[{label:'See the draft page',url:preview}]}} as Record<string,any>;
 }
 const request=(body:unknown,headers:Record<string,string>={authorization:'Bearer '+TOKEN},path='/api/approval-requests')=>
