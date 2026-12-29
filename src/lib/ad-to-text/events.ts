@@ -144,6 +144,15 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    'Conflicting message reference.',409);
   return {...ignore,accepted:false,duplicate:true};
  }
+ // The box read the automation as no longer published: stop reading Published and drop the assigned contacts.
+ // shortcut: no box code sends automationPublished yet, and the signed envelope cannot carry it.
+ if(!historical && b.automationPublished===false && target.live===original.id && at>=original.updated){
+  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(now,target.id);
+  db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,issue=?,updated=? WHERE id=?").run(
+   'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off.',now,original.id);
+  db.prepare("UPDATE ats_campaign SET live=NULL,status=CASE WHEN status IN ('Published','Verified') THEN 'Needs attention' ELSE status END,updated=? WHERE id=?").run(now,target.id);
+  return ignore;
+ }
  const prior = db.prepare('SELECT * FROM ats_owner WHERE location=? AND contact=?').get(location,contact) as {owner:string;campaign:string;thread:string;acquired:number}|undefined;
  const stopped = !historical && sellingStopped(db,location,contact,target.id,pilot===1);
  const owned=!stopped && prior?.owner==='openclaw_inbound' && prior.thread===thread && prior.campaign===target.id &&
