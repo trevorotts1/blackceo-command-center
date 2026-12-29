@@ -1,3 +1,7 @@
+## [v8.0.100] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.99
+
+- Merge pull request #1179 from trevorotts1/s87/page-approval-wording
+
 ## [v8.0.99] - 2026-12-28 - Auto-tagged: shipped changes merged since v8.0.98
 
 - Merge pull request #1178 from trevorotts1/s87/last-command-center
