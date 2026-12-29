@@ -139,6 +139,17 @@ const HELD:Record<string,string>={
  not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now.",
  bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand.',
 };
+// Why a build stopped, as the worker's fixed codes (87-ad-to-text-system/worker.py STOP_CODES). Only a
+// listed code is shown; anything else gets the generic line, and no worker text ever reaches the screen.
+export const STOP_SENTENCES:Record<string,string>={
+ 'page-approval-needed':'Approve “Publish your Ad to Text landing page” in Command Center Approvals (if it is not listed, ask your assistant for it), then press Retry build within 60 minutes.',
+ 'automation-publish-needed':'In Convert and Flow, turn on the automation’s Publish switch, then press Retry build.',
+ 'page-publish-needed':'In Convert and Flow, press Publish in the landing page editor (change no domain), then press Retry build; if it stops here again, do not press Publish twice.',
+ 'guard-key-needed':'In Convert and Flow, open the automation’s safety check step, set Authorization to Bearer Token with the saved key, press Save, then press Retry build.',
+ 'older-draft-edit-needed':'Press Edit campaign and submit again, then approve the new draft.',
+ 'creative-pictures-needed':'Press Edit campaign, untick paid creative generation if it is ticked, add four pictures under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish and approve again.',
+ 'creative-approval-needed':'Ask your assistant to finish adding your approved pictures, then press Retry build; leave the campaign as it is so your approval stays good.',
+};
 // Read back by the worker as bot off and automation unpublished. Only these clear the notice.
 const CONFIRMED_OFF=['off','bot_off_unfinished'];
 function stopNote(db:DB,campaignId:string):string|undefined{
@@ -672,8 +683,9 @@ export function progress(db:DB,p:Profile,b:Body){
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);
  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,eventId,serialized,now);
- // shortcut: operator-approved pictures are invisible here, so their build gets this text too; refine if the worker ever reports a reason.
- const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'&&b.stage==='creative'&&!job.capCents&&!job.approvals.suppliedArt?'The picture step stopped because this campaign has no pictures of your own. Press Edit campaign, add four under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish. Your saved work is safe, and you will need to approve again.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
+ const why=typeof b.reason==='string'&&Object.hasOwn(STOP_SENTENCES,b.reason)?STOP_SENTENCES[b.reason]:undefined;
+ // shortcut: a worker that sends no reason still gets the no-pictures text for operator-approved pictures; drop once every worker sends codes.
+ const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'&&why?why:status==='Needs attention'&&b.reason===undefined&&b.stage==='creative'&&!job.capCents&&!job.approvals.suppliedArt?'The picture step stopped because this campaign has no pictures of your own. Press Edit campaign, add four under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish. Your saved work is safe, and you will need to approve again.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
  db.prepare('UPDATE ats_run SET status=?,stages=?,kit=?,bindings=?,issue=?,fence=?,untilMs=?,dirty=1,updated=? WHERE id=?')
   .run(status,JSON.stringify(parts),JSON.stringify(kit),JSON.stringify(bindings),issue,b.final?null:r.fence,b.final?0:now+120000,now,r.id);
  db.prepare('UPDATE ats_campaign SET status=?,updated=? WHERE id=?').run(status,now,c.id);
