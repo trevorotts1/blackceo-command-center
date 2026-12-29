@@ -7,6 +7,7 @@ import { adToTextBoardIds, proof } from '@/lib/ad-to-text/board';
 import { heldNotice } from '@/lib/ad-to-text/receiver';
 import { notCheckedNote } from '@/components/ad-to-text/api';
 import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
+import { BoardRefresh } from './BoardRefresh';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,6 +45,7 @@ export default async function PilotBoard() {
         <a className="font-semibold text-emerald-800 underline underline-offset-4 py-3" href="/approvals">Review approvals</a>
         <a className="rounded-xl bg-emerald-800 text-white px-5 py-3 font-semibold" href="/ad-to-text">Open mini app</a>
       </header>
+      <BoardRefresh intervalMs={campaigns.every(c => c.status === 'Draft' || ['Verified','Paused','Needs attention'].includes(c.status)) ? 30000 : 4000} />
       {held && <p className="mb-5 rounded-xl bg-amber-50 p-4 text-amber-950" role="alert">{held}</p>}
       {process.env.AD_TO_TEXT_STOP_BUILDS === '1' && <p className="mb-5 rounded-xl bg-amber-50 p-4 text-amber-950">Private pilot · Campaign builds are paused.</p>}
       {!campaigns.length && <p>Open the mini app to begin your first campaign.</p>}

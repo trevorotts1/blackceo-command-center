@@ -1,3 +1,7 @@
+## [v8.0.104] - 2026-12-29 - Ad to Text: board page refreshes while held notice can appear
+
+- `src/app/ad-to-text/board/BoardRefresh.tsx` (new) + `src/app/ad-to-text/board/page.tsx`: the board page now refreshes itself (4s while campaigns are live, 30s while all are draft/verified/paused/needs attention) so a held notice appears without a manual reload.
+
 ## [v8.0.103] - 2026-12-29 - Ad to Text: neutral held notice wording
 
 - `src/lib/ad-to-text/receiver.ts`: `heldNotice` now says "A customer’s text is on hold." (covers a clear STOP as well as an unclear one) and reads "No campaign is live on that line." when no campaign name is on the line instead of leaving the campaign slot blank.

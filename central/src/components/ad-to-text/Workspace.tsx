@@ -127,7 +127,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
 
   const listClaims = session.campaigns.some(campaign => ['Published','Verified','Not checked'].includes(campaign.status));
   useEffect(() => {
-    if (busy || (!session.transfer && !listClaims && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
+    if (busy) return;
     let alive = true;
     let polling = false;
     const interval = window.setInterval(async () => {
