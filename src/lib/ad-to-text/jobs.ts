@@ -166,14 +166,6 @@ export function switchingOn(db:DB,campaignId:string,runId:string){
 export function automationChecked(db:DB,runId:string){
  db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'automation-checked','{}',?)").run(runId,Date.now());
 }
-function wasPublished(db:DB,runId:string){
- return !!db.prepare("SELECT 1 FROM ats_events WHERE runId=? AND eventId='automation-checked'").get(runId);
-}
-// A published campaign (its publish, or a Resume of it) that Pause already stopped once still asks for a
-// fresh account review. Every other stop may move to a refreshed grant.
-function awaitsReview(db:DB,r:Run){
- return !!ownerPaused(db,r)&&(JSON.parse(r.job).command==='resume'||wasPublished(db,r.id));
-}
 // Contacts the assistant still answers. An update that ended unpublished clears live but keeps them.
 function contactsHeld(db:DB,campaignId:string){
  return !!db.prepare("SELECT 1 FROM ats_owner WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").get(campaignId);
@@ -557,7 +549,7 @@ function act(db:DB,p:Profile,b:Body){
   // old lease's timeout so no replacement can overlap an in-flight write.
   stopRun(db,c,r,'New entries are paused. Ask your assistant to reconcile work already in progress.');
   const found=serving&&serving.id!==r.id?serving:armedRun(db,c);
-  const source=found&&(awaitsReview(db,r)?found:regranted(p,c,found));
+  const source=found&&regranted(p,c,found);
   if(source && jobAuthorized(p,c,source)){
    // Pause the actual native service too. The location queue waits for
    // the revoked writer to leave its previous mutation window.
@@ -612,7 +604,7 @@ function act(db:DB,p:Profile,b:Body){
    source=prepared;
   }
   // After Edit, or after its own earlier attempt, a refreshed grant must not leave the bot on with Pause refused.
-  if(cmd==='pause'&&!c.live&&!contactsHeld(db,c.id)&&!(r&&awaitsReview(db,r)))
+  if(cmd==='pause'&&!c.live&&!contactsHeld(db,c.id))
    source=regranted(p,c,source);
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
   // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.

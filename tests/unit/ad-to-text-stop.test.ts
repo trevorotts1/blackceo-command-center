@@ -107,11 +107,17 @@ describe('Ad to Text owner stop',()=>{
     x.stopped();
     assert.equal(x.card(changed).draft.status,'Needs attention');
     assert.match(x.card(changed).run?.issue||'',MAY);
-    assert.throws(()=>x.pause(changed),{status:409});
+    if(name!=='grant')assert.throws(()=>x.pause(changed),{status:409});
     assert.equal(x.now().live,null);
     assert.equal(lease(x.db,p,writer).job,null);
     assert.throws(()=>x.act('retry'),/This work was paused/);
     assert.throws(()=>x.act('resume'),{status:409});
+    // A refreshed grant alone: the next press asks the box to switch the bot off, and nothing goes live.
+    if(name==='grant'){
+     x.pause(changed);
+     assert.equal(lease(x.db,changed,writer).job?.command,'pause');
+     assert.equal(x.now().live,null);
+    }
    }finally{x.db.close();}
   });
  }

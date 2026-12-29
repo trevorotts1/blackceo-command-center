@@ -721,6 +721,31 @@ describe('A refreshed permission grant does not keep Pause from a bot that is on
    assert.deepEqual(press(x,changed),['pause','second',['agent']]);
   }finally{x.db.close();}
  });
+
+ it('is not refused on the second press of a published campaign',()=>{
+  const x=published();
+  try{
+   // The first press only stops the replies; the next one reaches the box.
+   assert.equal(press(x,changed),null);
+   assert.match(issueOf(x,changed),/has not been told/);
+   assert.deepEqual(press(x,changed),['pause','second',['agent']]);
+  }finally{x.db.close();}
+ });
+
+ it('queues the box job on the first press that interrupts a Resume after it armed the bot',()=>{
+  const x=published();
+  try{
+   answer(x,asked(x),{final:'Paused',pauseState:'bot_off_published',botsOff:['agent']});
+   act(x,'resume');
+   const {job,fence}=lease(x.db,p,writer);
+   nextMs();
+   reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+    {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+   deployment(x.db,p,{runId:job.runId,fence,operation:'deployment-resume-ready',mode:'mutate',key:'resume-ready',
+    bindings:job.bindings});
+   assert.deepEqual(press(x,changed),['pause','second',['agent']]);
+  }finally{x.db.close();}
+ });
 });
 
 it('warns on the Archived screen when Edit then Archive left a bot on',()=>{
