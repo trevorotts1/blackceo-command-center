@@ -22,7 +22,7 @@
     "contactId": "lead",
     "conversationId": "thread",
     "messageId": "hello",
-    "body": "ABCD-hello",
+    "body": "ABCD-A-TEST234567 hello",
     "direction": "inbound",
     "messageType": "Custom",
     "conversationProviderId": "provider-app-1",
