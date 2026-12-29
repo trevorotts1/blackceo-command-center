@@ -16,7 +16,7 @@ const p:Profile={conversationResponder:'native_ghl',enabled:true,permissionRevis
  commandOrigin:'https://private.example',companyId:'example',ownerSubject:'owner',ownerChatId:'private',workspaceId:'sales',
  locationId:'demo',installationId:'local',domain:'page.example',lines:['+12025550123'],calendars:[],
  companyName:'Example',locationName:'Demo',guideBase:'',publicBase:'https://visits.example/api/ad-to-text'};
-const MAY=/may still be on[\s\S]*may still get replies/,NOT_TOLD=/HighLevel has not been told yet/;
+const MAY=/may still be on[\s\S]*may still get replies[\s\S]*Press Pause again\. /,NOT_TOLD=/HighLevel has not been told yet[\s\S]*Press Pause again\. /;
 const writer={namePolicyVersion:'2'};
 
 // A leased install that has opened enrollment at the provider but not reported Published yet.
