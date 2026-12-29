@@ -1,3 +1,8 @@
+## [v8.0.106] - 2026-12-29 - Owner sign-in lands on Command Center home
+
+- `src/app/owner-login/page.tsx` and `src/lib/auth/owner-login.ts`: owner sign-in now lands on the Command Center main page (`/`) instead of `/hq`, kept as one fixed server destination with no caller-chosen redirect.
+- Tests: `tests/unit/hq/B33/owner-login.test.ts`, `tests/unit/hq/B33/owner-mapping-wiring.test.ts`.
+
 ## [v8.0.105] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.104
 
 - Merge pull request #1187 from trevorotts1/batch/blackceo-command-center/20261229-0210-hand

@@ -91,7 +91,7 @@ test('after writeOwnerMapping: POST redeems 200 and the session verifies', async
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.ok, true);
-  assert.equal(body.redirectTo, '/hq');
+  assert.equal(body.redirectTo, '/');
   assert.equal(body.subject, OWNER_SUBJECT);
   assert.match(res.headers.get('set-cookie') || '', /mc_tenant_session=/);
 });

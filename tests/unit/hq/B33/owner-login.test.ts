@@ -346,7 +346,7 @@ test('body shape is enforced: {ticket} only, bounded, and never a caller-chosen 
   assert.equal((await post(JSON.stringify({ ticket: 42 }))).status, 403);
   assert.equal((await post(JSON.stringify({ ticket: 'x'.repeat(4097) }))).status, 403);
 
-  // A `next`-style field is ignored entirely: the only destination is /hq.
+  // A `next`-style field is ignored entirely: the only destination is /.
   const withNext = await post(JSON.stringify({ ticket: await ticket(), next: 'https://evil.example' }));
   assert.equal(withNext.status, 200);
   assert.equal((await withNext.json()).redirectTo, OWNER_REDIRECT_PATH);
@@ -513,7 +513,7 @@ test('the landing page is data-free: no database, no server data fetch, no calle
     assert.equal(code.includes(forbidden), false, `landing page must not reference ${forbidden}`);
   }
   // The destination is a constant, and no caller-supplied redirect exists.
-  assert.match(code, /const DESTINATION = '\/hq'/, 'the only destination is the /hq constant');
+  assert.match(code, /const DESTINATION = '\/'/, 'the only destination is the / constant');
   for (const forbidden of ['returnTo', 'redirectUrl', 'next=']) {
     assert.equal(code.includes(forbidden), false, `landing page must not honour ${forbidden}`);
   }
@@ -525,7 +525,7 @@ test('the landing page is data-free: no database, no server data fetch, no calle
 
 test('F1: a port-bearing configured origin mints a grant the runtime host form verifies', async () => {
   // requestHost() strips the port by design; the mint must sign the same
-  // hostname-only form, or redeem 200s a cookie /hq can never verify.
+  // hostname-only form, or redeem 200s a cookie / can never verify.
   const PORT_HOST = 'owner-login-port.example';
   const PORT_ORIGIN = `http://${PORT_HOST}:4000`;
   const savedRegistry = process.env.MC_TENANT_REGISTRY_JSON;

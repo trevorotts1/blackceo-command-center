@@ -166,7 +166,7 @@ export async function POST(req: NextRequest) {
         subject: grant.subject,
         companyId: grant.companyId || '',
         expiresAt: session.expiresAt,
-        // S7 line 283: successful redeem navigates ONLY to /hq. The path is a
+        // S7 line 283: successful redeem navigates ONLY to /. The path is a
         // constant here; no caller-supplied next/returnTo exists anywhere.
         redirectTo: OWNER_REDIRECT_PATH,
       },
