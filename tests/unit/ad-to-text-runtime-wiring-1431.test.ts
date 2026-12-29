@@ -29,11 +29,11 @@ const p: Profile = {conversationResponder:'native_ghl',enabled:true, permissionR
   publicBase:'https://visits.example/api/ad-to-text'};
 const approvals = {plan:true, nativeTranslation:true, crmWrites:true, publish:true, paidGeneration:false};
 
-function fixture(qualify=false) {
+function fixture(qualify=false, draft='Can I learn more?') {
   const db = setup(new Database(':memory:'));
   const c = create(db, p, {offer:'Consultation', audience:'Local owners', goal:'guide', price:'100',
     facts:'One session', nextStep:'Read the details', destination:'https://offer.example/', owner:'Sales',
-    backupOwner:'Support', draft:'Can I learn more?', voice:'Warm', reply:'How can I help?',
+    backupOwner:'Support', draft, voice:'Warm', reply:'How can I help?',
     objection:'Listen', style:'2', founder:'Sample', timeZone:'UTC',
     ...(qualify?{goal:'qualify',question:'Your goal?',qualifyingAnswer:'Ready',
       crmField:'fit',qualifyPositiveValues:'Ready',stage:'Qualified'}:{})});
@@ -153,6 +153,19 @@ test('signed inbound runtime entry: exact signed custom-SMS join reaches events.
   });
 });
 
+test('signed inbound claims the approved ad text with an unknown word and holds a stop beside the code', () => {
+  const ad = 'Hi! I saw your ad about zzqx roofing.';
+  for (const [words, decision] of [[ad, 'claimed'], ['buzz somebody else', 'ignore']]) {
+    const {db, c, request} = fixture(false, ad);
+    submit(db, c, p, request);
+    const job = publish(db);
+    const code = c.prefix + '-A-6QX9T4K2MP';
+    register(db, p, {visitScope:job.visitScope, origin:'https://page.example', code});
+    const f = signedInboundFixture({code, event:{body:words + "\nHere's my priority code: " + code}});
+    withKeyring(f.keyring, () => assert.equal(acceptSignedInbound(db, p, f.payload as never).decision, decision, words));
+  }
+});
+
 test('signed inbound runtime entry fails closed for conflicting custom-SMS subtype', () => {
   const {db, c, request} = fixture();
   submit(db, c, p, request);
@@ -182,6 +195,21 @@ test('mergeInboundAuthority derives the canonical permission flags from exact sc
   assert.throws(() => mergeInboundAuthority(joined, permission, {...ownership, owner:'unknown'}, 5000));
   assert.throws(() => mergeInboundAuthority(joined, permission, {...ownership,activeAgentId:'existing'}, 5000), /conflicts/);
   assert.equal(mergeInboundAuthority(joined, {...permission,smsOptOut:true}, {...ownership,activeAgentId:'existing'}, 5000).optOut,true);
+});
+
+test('a held text stops the reply without recording an opt-out', () => {
+  const read = {locationId:'loc', contactId:'person', conversationId:'thread', receivingNumber:'+12025550123',
+    observedAtMs:5000};
+  const merge = (body: string, prefix = 'BR7K') => mergeInboundAuthority({event:{...read, to:read.receivingNumber,
+    messageId:'m', body, atMs:1000, pilot:false}, messageRecord:{status:'delivered'}} as never,
+    {...read, replyPermitted:true, globalDnd:false, smsDnd:false, locationSuppressed:false, smsOptOut:false},
+    {...read, owner:'none'}, 5000, prefix);
+  for (const [body, replyPermitted, stop] of [['can I stop by?', false, false], ['please remove me', false, false],
+      ['BR7K-A-TEST234567 please remove me', false, false], ['STOP', false, true], ['BR7K-A-TEST234567 can I stop by?', false, false],
+      ['BR7K-A-TEST234567 how much is it?', true, false],
+      ['what time?', true, false]] as const) {
+    assert.deepEqual(merge(body), {replyPermitted, suppressed:stop, optOut:stop, owner:'none'}, body);
+  }
 });
 
 test('sms type gate accepts both reviewed SMS spellings and rejects conflict/unknown', () => {
@@ -361,7 +389,12 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     assert.equal(proof.priorityCodeMatched,true);
     assert.equal(follow('unknown','Priority Code: ???').result.decision,'ignore');
     assert.equal(follow('different','Can you help?',{},{from:'+12025550102'}).result.decision,'ignore');
-    assert.equal(follow('other-prefix','AB12-A-4VGTGX6MA3').result.decision,'ignore');
+    // Another campaign's code is not known to be ordinary: the contact is held and the thread is given up.
+    assert.throws(()=>db.transaction(()=>{
+      assert.equal(follow('other-prefix','AB12-A-4VGTGX6MA3').result.decision,'ignore');
+      assert.equal(follow('after-held','When is it?').result.decision,'ignore');
+      throw new Error('rollback-held');
+    }).immediate(),/rollback-held/);
     const next=follow('question','When is it?');
     assert.equal(next.result.decision,'handoff');
     const followRequest={...request,messageId:next.event.messageId,messageBody:next.event.body,claimId:next.result.claimId};
@@ -381,9 +414,9 @@ test('signed OpenClaw inbound creates a scoped one-use handoff, revoked on takeo
     assert.throws(()=>send('handoff',repeatRequest));
     for(const owner of [{owner:'openclaw'},{owner:'openclaw',activeAgentId:'someone-else'},{owner:'human'}]){
       assert.throws(()=>db.transaction(()=>{
-        assert.equal(follow('conflict','Any update?',owner).result.decision,'ignore');
+        assert.equal(follow('conflict','When is it?',owner).result.decision,'ignore');
         assert.throws(()=>send('handoff-check',repeatRequest));
-        assert.equal(follow('after-conflict','Any update?').result.decision,'ignore');
+        assert.equal(follow('after-conflict','When is it?').result.decision,'ignore');
         throw new Error('rollback-owned');
       }).immediate(),/rollback-owned/);
     }

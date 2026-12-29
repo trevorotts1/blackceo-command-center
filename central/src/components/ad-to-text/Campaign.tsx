@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { API, campaignEndpoint, message, request, safeLink, type Counts, type Results, type Session } from './api';
+import { API, campaignEndpoint, message, notCheckedNote, request, safeLink, type Counts, type Results, type Session } from './api';
 import { Dialog } from './Designs';
 import s from './workspace.module.css';
 
@@ -238,9 +238,9 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
   const kit = isVerified ? run?.kit || [] : [];
   const kitReady = kit.length === 4 && ['A', 'B', 'C', 'D'].every(variant => kit.some(item => item.variant === variant && safeLink(item.url) && safeLink(item.imageUrl, true) && item.headline && item.body));
   const active = ['building', 'testing'].includes(normalized);
-  const commands: Command[] = normalized === 'archived' ? ['restore', 'duplicate']
-    : normalized === 'paused' ? ['resume', 'archive', 'edit', 'duplicate', 'rollback']
-    : normalized === 'built' ? ['retry','edit','duplicate', ...(session.contactsHeld ? ['pause' as const] : [])]
+  const commands: Command[] = normalized === 'archived' ? ['restore', 'duplicate', ...(session.mayBeOn ? ['pause' as const] : [])]
+    : normalized === 'paused' ? ['resume', 'archive', 'edit', 'duplicate', 'rollback', ...(session.mayBeOn ? ['pause' as const] : [])]
+    : normalized === 'built' ? ['retry','edit','duplicate', ...(session.mayBeOn || session.notChecked || session.liveRevision || session.contactsHeld ? ['pause' as const] : [])]
     : active ? ['pause', 'duplicate']
     : normalized === 'needs attention' ? ['retry', 'pause', 'edit', 'duplicate', 'archive']
     : ['edit', 'duplicate', 'pause', 'archive'];
@@ -259,12 +259,17 @@ export function Campaign({ session, command, transfer, importRecord, decide, bus
   }
   return <div className={s.dashboard}>
     <section className={s.panel} aria-label="Current build">
-      <div className={s.row}><h2>{draft.answers.offer || 'Campaign'}</h2><span className={s.status} role="status">{status}</span></div>
+      <div className={s.row}><h2>{draft.answers.offer || 'Campaign'}</h2><span className={s.status} role="status">{session.notChecked ? 'Not checked' : status}</span></div>
       {run?.id && <p className={s.muted}>Run {run.id} · Revision {draft.revision}</p>}
       {!isVerified && ['published', 'testing'].includes(normalized) && <p className={s.note}>Verification is pending. Distribution links become available after the campaign and advertising kit are ready.</p>}
       {['published','verified'].includes(normalized) && <p className={s.muted}>To restore a prior verified version, pause this campaign first.</p>}
+      {session.notChecked && <p className={s.note}>{notCheckedNote(session.lastChecked)}</p>}
       {run?.issue && <p className={s.error} role="alert">{run.issue}</p>}
       {session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go High Level before replying.</p>}
+      {session.inboundIssue?.reason === 'stop-unclear' && !session.heldNotice && <p className={s.error} role="alert">A customer’s text may be asking to stop. Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.</p>}
+      {session.inboundIssue?.reason === 'stop-not-enforced' && <p className={s.error} role="alert">A customer asked to stop, and the CRM has not confirmed the block. Replies from any outside agent are paused.</p>}
+      {session.inboundIssue?.reason === 'start-not-released' && <p className={s.error} role="alert">A customer asked to get texts again, but their block could not be fully lifted. Check that contact’s Do Not Disturb setting in your CRM.</p>}
+      {session.inboundIssue?.more && <p className={s.error} role="alert">There is also another problem with this campaign’s texts.</p>}
       {run && <ol className={s.stageList}>{stages.map(([key, label]) => <li key={key}>
         <span className={s.stageDot} data-state={run.stages[key] || 'waiting'}/><strong>{label}</strong>
         <span>{stageNames[run.stages[key]] || 'Waiting'}</span>

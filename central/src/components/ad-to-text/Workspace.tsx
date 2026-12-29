@@ -125,8 +125,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     }
   }, [step, key]);
 
+  const listClaims = session.campaigns.some(campaign => ['Published','Verified','Not checked'].includes(campaign.status));
   useEffect(() => {
-    if (busy || (!session.transfer && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
+    if (busy || (!session.transfer && !listClaims && ((draftMode && !session.liveRevision) || ['archived'].includes((session.run?.status || session.draft.status).toLowerCase())))) return;
     let alive = true;
     let polling = false;
     const interval = window.setInterval(async () => {
@@ -139,7 +140,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
             setSession(value => value.draft.id !== next.draft.id ? value :
               value.draft.revision === next.draft.revision && draftRef.current.revision === next.draft.revision &&
               value.draft.status.toLowerCase() === 'draft' && next.draft.status.toLowerCase() === 'draft'
-              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue } : { ...value, inboundIssue: undefined });
+              ? { ...value, heldNotice: next.heldNotice, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue, run: next.run, contactsHeld: next.contactsHeld, mayBeOn: next.mayBeOn, campaigns: next.campaigns } : { ...value, heldNotice: next.heldNotice, inboundIssue: undefined, campaigns: next.campaigns });
             return;
           }
           if (!draftMode) {
@@ -163,7 +164,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       } finally { polling = false; }
     }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
-  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision]);
+  }, [busy, draftMode, id, session.draft.status, session.run?.status, session.transfer?.state, session.liveRevision, listClaims]);
 
   // Owner-only guide access can be granted after this draft tab mounted. The normal
   // draft poll stays off; while this draft has no guide, re-read only the session
@@ -300,6 +301,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     if (issue) { setError(issue); return; }
     // Optional exclusions are valid when blank, so the missing-field scan would skip them.
     if (key === 'qualifyPositiveValues' && !answers.qualifyDisqualifyingValues?.trim()) return go(step, 'qualifyDisqualifyingValues');
+    if (key === 'backupOwner' && !answers.helpContact?.trim()) return go(step, 'helpContact');
+    if (key === 'helpContact' && !answers.handoverLanguages?.trim()) return go(step, 'handoverLanguages');
     // A newly chosen design deserves a preview even when all defaults are valid.
     if (key === 'style' && answers.style === 'custom') return go(step, 'customEditor');
     if (key === 'style' && answers.style === '7') return go(step, 'assetId');
@@ -515,9 +518,14 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       </div>
     </header>
     {notice && <p className={s.note} role="status">{notice}</p>}
+    {session.heldNotice && <p className={s.error} role="alert">{session.heldNotice}</p>}
     {error && !draftMode && <div className={s.error} role="alert">{error}</div>}
     {draftMode && session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go HighLevel before replying.</p>}
     {draftMode && session.run?.issue && <p className={s.error} role="alert">{session.run.issue}</p>}
+    {draftMode && session.inboundIssue?.reason === 'stop-unclear' && !session.heldNotice && <p className={s.error} role="alert">A customer’s text may be asking to stop. Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.</p>}
+    {draftMode && session.inboundIssue?.reason === 'stop-not-enforced' && <p className={s.error} role="alert">A customer asked to stop, and the CRM has not confirmed the block. Replies from any outside agent are paused.</p>}
+    {draftMode && session.inboundIssue?.reason === 'start-not-released' && <p className={s.error} role="alert">A customer asked to get texts again, but their block could not be fully lifted. Check that contact’s Do Not Disturb setting in your CRM.</p>}
+    {draftMode && session.inboundIssue?.more && <p className={s.error} role="alert">There is also another problem with this campaign’s texts.</p>}
     {draftMode ? <>
       <div className={s.row}>
         <p className={s.muted} aria-live="polite">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Draft saved'}</p>
@@ -565,7 +573,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         </section>
       </div>
       <TransferStatus {...{ session, busy, decide }} />
-      {(session.liveRevision || session.contactsHeld) && <button type="button" disabled={busy || conflict} onClick={() => {
+      {(session.liveRevision || session.contactsHeld || session.mayBeOn) && <button type="button" disabled={busy || conflict} onClick={() => {
         if(window.confirm('Pause the current version? New enrollments stop and active conversations go to a human. Pause separately placed ads yourself. Your draft stays saved.'))
           void manage('pause');
       }}>Pause current version</button>}

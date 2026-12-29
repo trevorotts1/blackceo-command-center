@@ -1,4 +1,5 @@
 import {approvedRelease} from './release';
+import {optedOut} from './optout.mjs';
 import type Database from 'better-sqlite3';
 import { getDb } from '@/lib/db';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -82,6 +83,10 @@ export function setup(db:DB=getDb()){
     status TEXT NOT NULL, runId TEXT, live TEXT, updated INTEGER NOT NULL, UNIQUE(location,prefix)
   );
   CREATE INDEX IF NOT EXISTS ats_owned ON ats_campaign(company,location,workspace,updated);
+  -- A page path typed without its slash gets it on save; every other shape stays for Build to refuse.
+  CREATE TRIGGER IF NOT EXISTS ats_path_slash AFTER UPDATE OF answers ON ats_campaign
+  WHEN json_extract(NEW.answers,'$.path') GLOB '?*' AND json_extract(NEW.answers,'$.path') NOT GLOB '*[^a-zA-Z0-9_-]*'
+  BEGIN UPDATE ats_campaign SET answers=json_set(NEW.answers,'$.path','/'||json_extract(NEW.answers,'$.path')) WHERE id=NEW.id; END;
   CREATE TABLE IF NOT EXISTS ats_run (
     id TEXT PRIMARY KEY, campaign TEXT NOT NULL REFERENCES ats_campaign(id), revision INTEGER NOT NULL,
     status TEXT NOT NULL, job TEXT NOT NULL, stages TEXT NOT NULL, issue TEXT,
@@ -141,6 +146,7 @@ export function setup(db:DB=getDb()){
   CREATE TABLE IF NOT EXISTS ats_responder_thread (
     subject TEXT PRIMARY KEY, binding TEXT NOT NULL, lastAt INTEGER NOT NULL, accepted INTEGER
   );
+  CREATE TABLE IF NOT EXISTS ats_stop_source (location TEXT, contact TEXT, source TEXT NOT NULL,PRIMARY KEY(location,contact));
   CREATE TABLE IF NOT EXISTS ats_owner (
     location TEXT, contact TEXT, campaign TEXT, thread TEXT, owner TEXT, acquired INTEGER,
     PRIMARY KEY(location,contact)
@@ -242,6 +248,7 @@ export function validPlan(p:Profile,a:Answers){
   requireThat(!exactValueLines(disqualifyingRaw).some(line=>/^\*+$/.test(line)),'Enter exact CRM values, one per line. A wildcard is not allowed.');
  }
  if(a.voice.toLowerCase()==='custom')requireThat(a.custom,'Describe your voice.');
+ requireThat(!optedOut(a.draft),'Start with a greeting or question. This opening tells the system to stop texting.');
  requireThat(!/priority\s+code\s*:|\b[A-Z0-9]{4}-[A-Z]-/i.test(a.draft) && !draftCode.test(a.draft),'Leave the code out of your text. We add it for you.');
  requireThat(['repeat','once-per-campaign'].includes(a.reentry) || (a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true && p.pilotContactIds?.length===1),'Choose when someone can start again.');
  if(/^[+-]/.test(a.timeZone)){

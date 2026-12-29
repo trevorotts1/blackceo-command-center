@@ -1,11 +1,12 @@
 import {external,responderBinding,responderMatches,requireResponder,verifyResponderBindings} from './responder-binding';
-import {requireRoute,inboundIssue} from './receiver';
+import {requireRoute,inboundIssue,heldNotice} from './receiver';
 import {artSelections,variants} from './art';
 import {cleanLayout,designKeys} from './custom';
 import {pendingHandoffs} from './handoff';
 import { randomBytes } from 'node:crypto';
 import { type DB,type Profile,type Campaign,type Run,type Answers,Issue,digest,requireThat,requireNativeResponder,permitsNativeResponder,validPlan,campaign,create,run,uid,safeHttps } from './store';
 import { STAGING_SCHEMA, stagingAnswersDigest, stagingCandidateWindow, signStagingAuthorization, verifyStagingAuthorization, type StagingAuthorizationFields } from './staging';
+import {proof} from './board';
 
 export type Body=Record<string,unknown>;
 export const stages=['page','agent','workflow','tracking','creative','review','delivery'];
@@ -25,7 +26,8 @@ function planDigest(job:Body){
   job.command,job.commandAt,job.sourceRunId,job.prefix,job.number,job.goal,job.publicBase,
   job.pilotOnly,...(job.pilotOnly===true?[job.pilotContactDigest]:[]),...(job.pilotEveryMessage===true?[true]:[]),job.visitScope,job.requireRegisteredVisit,job.answers,job.approvals,
   job.capCents,job.approvedAt,job.originalExpiry??job.expires,job.bindings,
-  ...(Object.hasOwn(job,'conversationResponder')?[job.conversationResponder,job.responderDigest]:[])
+  ...(Object.hasOwn(job,'conversationResponder')?[job.conversationResponder,job.responderDigest]:[]),
+  ...(Object.hasOwn(job,'bots')?[job.bots]:[])
  ]));
 }
 
@@ -134,21 +136,46 @@ function view(c:Campaign){
 }
 // What HighLevel may still be doing after a stop (see the pauseState report in progress()).
 const HELD:Record<string,string>={
- not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Switch the bot off and unpublish the automation there by hand.",
- bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand.",
- not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now.",
- bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand.',
+ hand_unpublished:'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off. The landing page may still be up: unpublish it by hand in the page editor.',
+ bot_off_page_up:'Replies from Ad to Text are stopped, the assistant is off and the automation is unpublished in HighLevel. The page is still up: unpublish it by hand in the page editor.',
+ not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Press Pause again. Switch the bot off and unpublish the automation there by hand.",
+ bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Press Pause again. Switch the bot off and unpublish the automation there by hand.",
+ not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now. The page may still be up: unpublish it in the page editor.",
+ bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand. The page may still be up: unpublish it in the page editor.',
+ // Followed by the names of the assistants that were not read back off.
+ bots_on:'Replies from Ad to Text are stopped. Not every assistant for this campaign could be shown off in HighLevel, so people already in the campaign may still get replies. Switch off each one named here and unpublish the automation there by hand now. The page may still be up: unpublish it in the page editor. Could not be shown off:',
+};
+// Why a build stopped, as the worker's fixed codes (87-ad-to-text-system/worker.py STOP_CODES). Only a
+// listed code is shown; anything else gets the generic line, and no worker text ever reaches the screen.
+export const STOP_SENTENCES:Record<string,string>={
+ 'page-approval-needed':'Approve “Publish your Ad to Text landing page” in Command Center Approvals (if it is not listed, ask your assistant for it), ask your assistant to confirm your approval, then press Retry build within 60 minutes.',
+ 'automation-publish-needed':'In Convert and Flow, turn on the automation’s Publish switch, then press Retry build.',
+ 'page-publish-needed':'In Convert and Flow, press Publish in the landing page editor (change no domain), then press Retry build; if it stops here again, do not press Publish twice.',
+ 'guard-key-needed':'In Convert and Flow, open the automation’s safety check step, set Authorization to Bearer Token with the saved key, press Save, then press Retry build.',
+ 'older-draft-edit-needed':'Press Edit campaign and submit again, then approve the new draft.',
+ 'creative-pictures-needed':'Press Edit campaign, untick paid creative generation if it is ticked, add four pictures under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish and approve again.',
+ 'creative-approval-needed':'Ask your assistant to finish adding your approved pictures, then press Retry build; leave the campaign as it is so your approval stays good.',
 };
 // Read back by the worker as bot off and automation unpublished. Only these clear the notice.
 const CONFIRMED_OFF=['off','bot_off_unfinished'];
-function stopNote(db:DB,campaignId:string):string|undefined{
+function stopData(db:DB,campaignId:string):{hold:string;which?:string}|undefined{
  const row=db.prepare("SELECT e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
   .get(campaignId) as {data:string}|undefined;
- return row&&JSON.parse(row.data).hold;
+ return row&&JSON.parse(row.data);
 }
-function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
+function stopNote(db:DB,campaignId:string){return stopData(db,campaignId)?.hold;}
+function setStopNote(db:DB,campaignId:string,runId:string,hold?:string,which?:string){
  db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
- if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
+ if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold,which}),Date.now());
+}
+export function handUnpublished(db:DB,campaignId:string,runId:string){setStopNote(db,campaignId,runId,'hand_unpublished');}
+// The box switches HighLevel on after its receipt, whether or not the publish ever finishes.
+export function switchingOn(db:DB,campaignId:string,runId:string){
+ if(stopNote(db,campaignId))setStopNote(db,campaignId,runId,'bot_unknown');
+}
+// When the automation was last proven published: the publish read-back, then the box's status reads.
+export function automationChecked(db:DB,runId:string){
+ db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'automation-checked','{}',?)").run(runId,Date.now());
 }
 // Contacts the assistant still answers. An update that ended unpublished clears live but keeps them.
 function contactsHeld(db:DB,campaignId:string){
@@ -182,11 +209,12 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const r=linked(db,c,c.runId);
  const live=linked(db,c,c.live);
  const liveJob=live&&JSON.parse(live.job);
- const note=c.live?undefined:stopNote(db,c.id),notice=note?HELD[note]:undefined;
+ const note=c.live?undefined:stopData(db,c.id),notice=note&&HELD[note.hold]+(note.which?' '+note.which+'.':'');
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
-  campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
+  ...proof(db,c.live),mayBeOn:!c.live&&!!armedRun(db,c),
+  campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:['Published','Verified'].includes(x.status)&&proof(db,x.live).notChecked?'Not checked':x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
+  liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),heldNotice:heldNotice(db,p),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
    :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{
@@ -291,6 +319,12 @@ function enqueue(db:DB,c:Campaign,p:Profile,body:Body,cmd='install',original?:Ru
  if(a.reentry==='pilot-every-message' && p.pilotOnly===true && p.pilotEveryMessage===true)job.pilotEveryMessage=true;
  job.command=cmd;job.runId=id;job.controller=digest(p.ownerSubject);job.commandAt=now;
  delete job.bindings.pageTaskId;
+ // A Pause names every bot still on, old and new; the one in its bindings holds the contacts.
+ delete job.bots;
+ if(cmd==='pause'){
+  const bots=[...new Set([job.bindings.agentId,...armedBots(db,c).keys()].filter(Boolean))];
+  if(bots.length)job.bots=bots;
+ }
  job.planDigest=planDigest(job);
  const initial=original?JSON.parse(original.stages):Object.fromEntries(stages.map(s=>[s,'waiting']));
  if(original)Object.assign(initial,{workflow:'waiting',review:'waiting',delivery:'waiting'});
@@ -447,6 +481,54 @@ function preparedPause(db:DB,c:Campaign,r:Run):Run|undefined{
  }
  return {...r,bindings:JSON.stringify(target)};
 }
+// Every bot this campaign may have switched on and no later Pause read back off, with the revision it was built for.
+function armedBots(db:DB,c:Campaign):Map<string,number>{
+ const on=new Map<string,number>(),off=new Set<string>();
+ const events=db.prepare(`SELECT eventId,data FROM ats_events WHERE runId=? AND (eventId='bots-off'
+   OR eventId LIKE 'gate:%:deployment-prepare' OR eventId LIKE 'gate:%:deployment-resume-ready'
+   OR eventId LIKE 'snapshot:%:pause-target')`);
+ for(const r of db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC').all(c.id) as Run[]){
+  const job=JSON.parse(r.job),rows=events.all(r.id) as {eventId:string;data:string}[];
+  const found=(end:string)=>rows.filter(e=>e.eventId.endsWith(end)).map(e=>JSON.parse(e.data));
+  for(const e of rows)if(e.eventId==='bots-off')for(const id of JSON.parse(e.data))off.add(id);
+  let ids:unknown[]=[];
+  if(job.command==='install'&&found(':deployment-prepare').length)
+   ids=[...found(':pause-target').map(t=>t.agentId),JSON.parse(r.bindings).agentId];
+  else if(job.command==='resume'&&found(':deployment-resume-ready').length)ids=[job.bindings.agentId];
+  for(const id of ids)if(typeof id==='string'&&id&&!off.has(id)&&!on.has(id))on.set(id,job.revision);
+ }
+ return on;
+}
+// The newest run that may have switched HighLevel on and was not read back stopped since. After Edit or a
+// failed update no current or live run names it, or the current one still carries the old bot.
+function armedRun(db:DB,c:Campaign):Run|undefined{
+ const bots=armedBots(db,c);
+ let held=false;
+ for(const r of db.prepare('SELECT * FROM ats_run WHERE campaign=? ORDER BY revision DESC').all(c.id) as Run[]){
+  held||=['Paused','Archived'].includes(r.status);
+  const prepared=preparedPause(db,c,r);
+  if(!prepared)continue;
+  // A bot counts until it is read off. An external responder has none, so a later hold covers it.
+  const agent=JSON.parse(prepared.bindings).agentId;
+  if(agent?bots.has(agent):!held)return prepared;
+ }
+}
+// A stop may move to a refreshed permission grant; nothing else about the saved approval may differ.
+function regranted(p:Profile,c:Campaign,r:Run):Run{
+ const job=JSON.parse(r.job);
+ if(jobAuthorized(p,c,r)||!jobAuthorized({...p,permissionRevision:job.permissionRevision},c,r))return r;
+ job.permissionRevision=p.permissionRevision;job.planDigest=planDigest(job);
+ return {...r,job:JSON.stringify(job)};
+}
+// Whether any step behind this run moved to another grant. Only a Pause does, and later jobs copy it.
+function movedGrant(db:DB,r:Run|undefined):boolean{
+ while(r){
+  const job=JSON.parse(r.job),prior:Run|undefined=run(db,job.sourceRunId??null);
+  if(prior&&JSON.parse(prior.job).permissionRevision!==job.permissionRevision)return true;
+  r=prior;
+ }
+ return false;
+}
 
 export function command(db:DB,p:Profile,b:Body){
  if(b.command!=='pause')return act(db,p,b);
@@ -486,7 +568,8 @@ function act(db:DB,p:Profile,b:Body){
   // A revoked worker must not reopen intake on automatic retry. Keep the
   // old lease's timeout so no replacement can overlap an in-flight write.
   stopRun(db,c,r,'New entries are paused. Ask your assistant to reconcile work already in progress.');
-  const source=serving&&serving.id!==r.id?serving:preparedPause(db,c,r);
+  const found=serving&&serving.id!==r.id?serving:armedRun(db,c);
+  const source=found&&regranted(p,c,found);
   if(source && jobAuthorized(p,c,source)){
    // Pause the actual native service too. The location queue waits for
    // the revoked writer to leave its previous mutation window.
@@ -516,11 +599,18 @@ function act(db:DB,p:Profile,b:Body){
   db.prepare("UPDATE ats_campaign SET status='Draft',revision=revision+1,step=0,runId=NULL,updated=? WHERE id=?").run(Date.now(),c.id);
  }else{
   const allowed:Record<string,string[]>={pause:['Published','Verified','Needs attention','Draft','Built'],archive:['Paused','Published','Verified','Draft','Needs attention'],restore:['Archived'],resume:['Paused'],rollback:['Paused']};
-  requireThat(Object.hasOwn(allowed,cmd)&&allowed[cmd].includes(c.status),'Choose an action available for this campaign.',409);
-  requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.',409);
-  let source=linked(db,c,c.live)||r;
+  // A bot that was never read off keeps Pause open on a Paused or Archived campaign too.
+  const armed=cmd==='pause'&&!c.live?armedRun(db,c):undefined;
+  requireThat(Object.hasOwn(allowed,cmd)&&(allowed[cmd].includes(c.status)||(!!armed&&['Paused','Archived'].includes(c.status))),
+   'Choose an action available for this campaign.',409);
+  requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.'+(cmd==='pause'?' Press Pause again in two minutes.':''),409);
+  // With nothing live, a stopped install or Edit leaves the armed identities only in the prepare receipt.
+  let source=linked(db,c,c.live)||armed||r;
   if(cmd==='rollback')source=db.prepare("SELECT * FROM ats_run WHERE campaign=? AND status='Verified' AND revision<? AND json_extract(job,'$.command')='install' ORDER BY revision DESC LIMIT 1").get(c.id,r?JSON.parse(r.job).revision:c.revision) as Run|undefined;
   if(!source && ['archive','restore'].includes(cmd)){
+    // Archive with no box job says so when a bot may still be on.
+    const on=cmd==='archive'&&armedRun(db,c);
+    if(on)stopReplies(db,c,on.id);
     db.prepare("UPDATE ats_campaign SET revision=revision+1,status=?,updated=? WHERE id=?").run(cmd==='archive'?'Archived':'Draft',Date.now(),c.id);
     return {campaignId:c.id};
   }
@@ -533,7 +623,10 @@ function act(db:DB,p:Profile,b:Body){
    requireThat(prepared,'Reconcile the interrupted installation before changing this campaign.',409);
    source=prepared;
   }
-  requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
+  // A refreshed grant must not leave the bot on: Pause queues the switch-off on the first press.
+  if(cmd==='pause')source=regranted(p,c,source);
+  // It may stop under that grant, never start again: only Edit and a new approval do that.
+  requireThat(jobAuthorized(p,c,source)&&!(cmd==='resume'&&movedGrant(db,source)),'This installation needs a fresh account review.',409);
   // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.
   if(cmd==='pause'||(['archive','restore','rollback'].includes(cmd)&&c.live))stopReplies(db,c,c.live||source.id);
   return enqueue(db,{...c,revision:c.revision+1},p,b,cmd,source);
@@ -663,17 +756,35 @@ export function progress(db:DB,p:Profile,b:Body){
   db.prepare('UPDATE ats_campaign SET live=? WHERE id=?').run(r.id,c.id);
   // A new approved publish turns HighLevel on again; an earlier stop's notice no longer describes it.
   setStopNote(db,c.id,r.id);
+  automationChecked(db,r.id);
  }
  // Only a stopping run's own read-back changes the notice. A report without the code changes nothing.
  if(b.pauseState!==undefined&&!['install','resume'].includes(job.command)){
   const state=typeof b.pauseState==='string'?b.pauseState:'';
-  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)?state:'bot_unknown');
+  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)&&!['hand_unpublished','bots_on'].includes(state)?state:'bot_unknown');
+ }
+ if(job.command==='pause'&&b.final!==undefined){
+  const state=typeof b.pauseState==='string'?b.pauseState:'';
+  const claimsOff=status==='Paused'||[...CONFIRMED_OFF,'bot_off_published','bot_off_page_up'].includes(state);
+  const asked:string[]=job.bots??[];
+  // A box that sends no list switched off only the bot in its bindings.
+  const read:unknown[]=Array.isArray(b.botsOff)?b.botsOff:claimsOff?[job.bindings.agentId]:[];
+  db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'bots-off',?,?)")
+   .run(r.id,JSON.stringify(asked.filter(id=>read.includes(id))),now);
+  const on=asked.filter(id=>!read.includes(id));
+  // One bot reported not stopped already has its own sentence.
+  if(on.length&&(claimsOff||(!!state&&asked.length>1))){
+   const bots=armedBots(db,c);
+   setStopNote(db,c.id,r.id,'bots_on',on.map(id=>bots.get(id)??0).sort((x,y)=>x-y)
+    .map(revision=>revision?'the assistant built for Revision '+revision:'an assistant built earlier').join(', '));
+  }
  }
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);
  db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(r.id,eventId,serialized,now);
- // shortcut: operator-approved pictures are invisible here, so their build gets this text too; refine if the worker ever reports a reason.
- const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'&&b.stage==='creative'&&!job.capCents&&!job.approvals.suppliedArt?'The picture step stopped because this campaign has no pictures of your own. Press Edit campaign, add four under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish. Your saved work is safe, and you will need to approve again.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
+ const why=typeof b.reason==='string'&&Object.hasOwn(STOP_SENTENCES,b.reason)?STOP_SENTENCES[b.reason]:undefined;
+ // shortcut: a worker that sends no reason still gets the no-pictures text for operator-approved pictures; drop once every worker sends codes.
+ const issue=status==='Built'?'Installation saved as a draft. Retry after publication is enabled or edit to approve a new plan.':status==='Needs attention'&&why?why:status==='Needs attention'&&b.reason===undefined&&b.stage==='creative'&&!job.capCents&&!job.approvals.suppliedArt?'The picture step stopped because this campaign has no pictures of your own. Press Edit campaign, add four under Use your own ad images (two tall 1080 × 1920, two square 1080 × 1080), then press Build & Publish. Your saved work is safe, and you will need to approve again.':status==='Needs attention'?'The '+(stages.includes(String(b.stage))?String(b.stage):'campaign')+' step stopped. Your saved work is safe. Ask your assistant to review it. Resume after the issue is fixed.':null;
  db.prepare('UPDATE ats_run SET status=?,stages=?,kit=?,bindings=?,issue=?,fence=?,untilMs=?,dirty=1,updated=? WHERE id=?')
   .run(status,JSON.stringify(parts),JSON.stringify(kit),JSON.stringify(bindings),issue,b.final?null:r.fence,b.final?0:now+120000,now,r.id);
  db.prepare('UPDATE ats_campaign SET status=?,updated=? WHERE id=?').run(status,now,c.id);

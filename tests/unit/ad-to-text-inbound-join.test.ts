@@ -96,6 +96,17 @@ test('valid signed custom InboundMessage + exact message/conversation joins', ()
   assert.equal(out.messageRecord.id, MSG)
 })
 
+test('a late "CODE stop" with no opt-out flag is joined, a late code alone is not', () => {
+  const late = (body: string) => {
+    const input = signed({...customMessage(), body})
+    input.message.record = recordOf({body})
+    input.nowMs = input.message.observedAtMs = input.conversation.observedAtMs = NOW + 600_000
+    return input
+  }
+  assert.equal(joinSignedInboundMessage(late('464U-A-6QX9T4K2MP stop')).decision, 'joined')
+  assert.throws(() => joinSignedInboundMessage(late('464U-A-6QX9T4K2MP')), (e: InboundJoinBlocked) => e.reason === 'inbound-message-outside-live-window')
+})
+
 test('valid label resolves only with managed route and exact independent per-message delivery receipt', () => {
   const event = {...customMessage(), to: LABEL}
   const input = signed(event)
@@ -288,7 +299,7 @@ test('the shared inbound-app-account sample joins and resolves to the route numb
   assert.equal(out.evidence.deliveryEvidenceRef, APP.delivery.evidenceRef)
   assert.doesNotMatch(JSON.stringify([out.event, out.evidence]), /received on/i)
   // the sample's readbacks name the route number, as the merge requires
-  assert.equal(mergeInboundAuthority(out, APP.permission, APP.ownership, APP.nowMs).replyPermitted, true)
+  assert.equal(mergeInboundAuthority(out, APP.permission, APP.ownership, APP.nowMs, 'ABCD').replyPermitted, true)
 })
 
 test('each fault in an app-account text is refused with a named reason', () => {

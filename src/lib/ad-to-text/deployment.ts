@@ -1,7 +1,7 @@
 import {external,requireResponder,verifyResponderBindings} from './responder-binding';
 import {requireRoute} from './receiver';
 import { type Profile,type DB,campaign,run,requireThat } from './store';
-import {type Body,jobAuthorized,requireManagedApproval,requireTemplateBinding,locked,gateKey,bindingDigest,requireOwnedResources} from './jobs';
+import {type Body,jobAuthorized,requireManagedApproval,requireTemplateBinding,locked,gateKey,bindingDigest,requireOwnedResources,switchingOn} from './jobs';
 import { field } from './events';
 
 export function deployment(db:DB,p:Profile,b:Body){
@@ -39,6 +39,7 @@ export function deployment(db:DB,p:Profile,b:Body){
  const prior=db.prepare('SELECT data FROM ats_events WHERE runId=? AND eventId=?').get(r.id,id) as {data:string}|undefined;
  if(['deployment-prepare','deployment-resume-ready','deployment-open'].includes(name))requireRoute(db,p,job);
  if(prior||b.mode==='mutate')requireManagedApproval(db,p,r,job);
+ if(b.mode==='mutate'&&['deployment-prepare','deployment-resume-ready'].includes(name))switchingOn(db,c.id,r.id);
  if(prior){
   const receipt=JSON.parse(prior.data);
   requireThat(receipt.operationKey===key&&receipt.bindingDigest===fingerprint,'Deployment intent changed.',409);

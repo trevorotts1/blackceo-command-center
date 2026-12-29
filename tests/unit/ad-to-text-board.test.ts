@@ -7,6 +7,7 @@ import { projectAdToText, adToTextBoardIds, skill6PageOperationKey, type AdToTex
 import { normalizeBoardSource, isEngineOwnedBoardSource } from '../../src/lib/board-sources';
 import { shouldShowAdToTextEntry } from '../../src/lib/nav-gating';
 import { TASK_REQUEST_SCHEMA_SQL } from '../../src/lib/task-request-identity';
+import { loadTaskRow } from '../../src/lib/board/task-row-projection';
 
 const event: AdToTextBoardEvent = {
   companyId: 'ats-fixture-a',
@@ -189,4 +190,23 @@ test('syncBoard reconciles one missed Skill 6 page-task binding and refuses a co
     db.prepare('SELECT parent_task_id FROM tasks WHERE id=?').get('skill6-conflict-fixture-card'),
     { parent_task_id: 'foreign-parent-card' },
   );
+});
+
+test('a card stops saying Published once its proof is older than 15 minutes',()=>{
+  project({...event,status:'Published'});
+  const card=()=>loadTaskRow(adToTextBoardIds(event.companyId,event.campaignId,event.revision).parentId)!
+    .description!.split('\n')[0];
+  const proven=(minutes:number)=>db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'automation-checked','{}',?)")
+    .run(event.runId,Date.now()-minutes*60_000);
+  assert.equal(card(),'Status: Not checked'); // no proof at all
+  proven(14);
+  assert.equal(card(),'Status: Published');
+  proven(16);
+  assert.equal(card(),'Status: Not checked');
+  project({...event,status:'Paused'});
+  assert.equal(card(),'Status: Paused'); // only a Published or Verified claim ages
+  // Another system's card with the same words is left alone.
+  db.prepare("INSERT INTO tasks(id,title,description,workspace_id) VALUES('plain','Plain',?,?)")
+    .run('Status: Published\nRun: other',event.workspaceId);
+  assert.equal(loadTaskRow('plain')!.description,'Status: Published\nRun: other');
 });

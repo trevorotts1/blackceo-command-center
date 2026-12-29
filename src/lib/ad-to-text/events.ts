@@ -1,12 +1,12 @@
 import {responderMatches,external} from './responder-binding';
 import {reserveHandoff,revokeHandoff,sameOperator,continuedThread,ownsEscalation,sellingStopped,withdrawPaidClaims} from './responder-handoff';
 import { evaluateInbound, parseCode } from './sms.mjs';
-import {STOP} from './inbound-join';
+import { heldKind } from './optout.mjs';
 import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
 import { type DB, type Profile, type Run, type Campaign, campaign, digest, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
 
-import {jobAuthorized,gateKey,bindingDigest} from './jobs';
+import {jobAuthorized,gateKey,bindingDigest,handUnpublished,automationChecked} from './jobs';
 
 type Input = Record<string,unknown>;
 export function field(v:unknown){
@@ -75,6 +75,25 @@ export function register(db:DB,p:Profile,b:Input){
  }).immediate();
  return {accepted:true};
 }
+// The box writer's status check: which automations are live, which it read back as published, and which as not.
+export function automations(db:DB,p:Profile,b:Input){
+ const live=db.prepare(`SELECT r.* FROM ats_campaign c JOIN ats_run r ON c.live=r.id AND r.campaign=c.id
+  WHERE c.company=? AND c.location=? AND c.workspace=?`).all(p.companyId,p.locationId,p.workspaceId) as Run[];
+ if(b.checked!==undefined){
+  requireThat(Array.isArray(b.checked),'Missing reference.');
+  for(const r of live)if((b.checked as unknown[]).includes(r.id))automationChecked(db,r.id);
+  return {ok:true};
+ }
+ if(b.unpublished===undefined)return {ok:true,automations:live.map(r=>({job:JSON.parse(r.job),bindings:JSON.parse(r.bindings)}))};
+ const id=field(b.unpublished),run=live.find(r=>r.id===id),now=Date.now();
+ // A report for a run that is no longer live changes nothing.
+ if(!run)return {ok:true,applied:false};
+ db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(now,run.campaign);
+ db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,updated=? WHERE id=?").run(now,run.id);
+ handUnpublished(db,run.campaign,run.id);
+ db.prepare("UPDATE ats_campaign SET live=NULL,status=CASE WHEN status IN ('Published','Verified') THEN 'Needs attention' ELSE status END,updated=? WHERE id=?").run(now,run.campaign);
+ return {ok:true,applied:true};
+}
 // Shared by live, observation-only, opt-out, and historical ingestion.
 // Reject before looking up a conversation or changing even a review record.
 export function requirePilotContact(p:Profile,b:Input){
@@ -83,6 +102,14 @@ export function requirePilotContact(p:Profile,b:Input){
  requireThat(b.pilot===true&&Array.isArray(p.pilotContactIds)&&p.pilotContactIds.includes(contact),
    'This contact is outside the approved pilot.',403);
 }
+/** Who made the standing stop: 'customer' only for their own text; a stop with no source is a person's. */
+export function stopSource(db:DB,location:string,contact:string):'customer'|'person'|undefined{
+ const row=db.prepare(`SELECT s.source FROM ats_owner o LEFT JOIN ats_stop_source s USING(location,contact)
+   WHERE o.location=? AND o.contact=? AND o.owner IN ('suppressed','human-suppressed')`).get(location,contact) as
+   {source:string|null}|undefined;
+ return row&&(row.source==='customer'?'customer':'person');
+}
+
 export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  requirePilotContact(p,b);
  const now=Date.now(),location=p.locationId, contact=field(b.contactId), thread=field(b.conversationId), id=field(b.messageId);
@@ -97,15 +124,24 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  // Only when a caller supplies a HighLevel subtype: accept the two reviewed SMS
  // spellings (2 standard, 20 custom-provider) and fail closed on conflict/unknown.
  if (['messageType','messageTypeId','messageTypeString'].some(k => b[k] !== undefined) && smsMessageTypeId(b) === null) return ignore;
- const stop=b.optOut===true||STOP.test(String(b.body));
- if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||(!stop&&at<now-120000)||at>now+5000)))return ignore;
+ // Read without the campaign's code, so "CODE stop" is not dropped above as old or pilot-tagged.
+ const prefix=(db.prepare('SELECT prefix FROM ats_campaign WHERE id=? AND company=? AND location=? AND workspace=?')
+  .get(String(b.campaignId),p.companyId,location,p.workspaceId) as {prefix:string}|undefined)?.prefix;
+ const stopText=heldKind(String(b.body),prefix)==='stop',asksStop=stopText||b.optOut===true;
+ // A stop copied while the location was a pilot still counts after the move to production.
+ if(typeof b.pilot!=='boolean'||(!asksStop&&b.pilot!==(p.pilotOnly===true))||
+   (!historical&&(provider!=='ghl'||(!asksStop&&at<now-120000)||at>now+5000)))return ignore;
  if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
  const target=campaign(db,p,b.campaignId);
- const original=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(target.id,b.revision) as Run|undefined;
- if(!original||!jobAuthorized(p,target,original))return ignore;
+ // A stop needs no current approval or revision, only a line this campaign was installed on.
+ const original=(asksStop
+  ? db.prepare("SELECT * FROM ats_run WHERE campaign=? AND json_extract(job,'$.command')='install' AND json_extract(job,'$.number')=?")
+    .get(target.id,String(b.to))
+  : db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(target.id,b.revision)) as Run|undefined;
+ if(!original||(!asksStop&&!jobAuthorized(p,target,original)))return ignore;
  const plan=JSON.parse(original.job);
  if(plan.command!=='install'||b.to!==plan.number)return ignore;
- if(b.direction!=='inbound'||b.channel!=='SMS'||!p.lines.includes(String(b.to)))return ignore;
+ if(b.direction!=='inbound'||b.channel!=='SMS'||(!asksStop&&!p.lines.includes(String(b.to))))return ignore;
  // Signed readbacks can withdraw an outstanding claim even on a code-free follow-up.
  if(!historical && signedUntil>now && (!sameOperator(p,b)||b.replyPermitted!==true||b.suppressed||b.optOut)){
   revokeHandoff(db,p,contact);
@@ -118,8 +154,11 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
    .run(at,location,contact,target.id,thread,at);
  }
- if(stop||b.suppressed===true){
+ if(asksStop||b.suppressed===true){
   if(!historical){
+   // A standing stop keeps its source: the Do Not Disturb flag our own block sets arrives on the
+   // customer's next text. With nothing stored, a record made only from a flag is a person's.
+   const source=stopSource(db,location,contact)??(stopText?'customer':'person');
    // A new STOP must persist even before enrollment, and even when a later text was claimed first.
    // A human hold survives opt-in.
    db.prepare(`INSERT INTO ats_owner(location,contact,campaign,thread,owner,acquired)
@@ -128,6 +167,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
     campaign=CASE WHEN owner IN ('human','human-suppressed') THEN campaign ELSE excluded.campaign END,
     thread=CASE WHEN owner IN ('human','human-suppressed') THEN thread ELSE excluded.thread END,
     acquired=MAX(ats_owner.acquired,excluded.acquired)`).run(location,contact,target.id,thread,at);
+   db.prepare('INSERT OR REPLACE INTO ats_stop_source VALUES(?,?,?)').run(location,contact,source);
    revokeHandoff(db,p,contact);
   }
   return ignore;
@@ -570,12 +610,14 @@ export function outcome(db:DB,p:Profile,b:Input){
     .get(c.id,contact,thread,object,at);
   if(kind==='closed'&&!unresolved && db.prepare("DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='openclaw_inbound'").run(...args).changes)
    revokeHandoff(db,p,contact);
+  // START lifts only a stop the contact texted. A person's stop, or one with no source, stays.
+  const liftable=kind!=='opted-in'||stopSource(db,location,contact)==='customer';
   // The two independent holds may be cleared in either order, never by one event.
-  if(kind==='opted-in'||(kind==='released'&&!unresolved)){
+  if(liftable&&(kind==='opted-in'||(kind==='released'&&!unresolved))){
    db.prepare("UPDATE ats_owner SET owner=?,acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner='human-suppressed'")
     .run(kind==='opted-in'?'human':'suppressed',at,...args);
   }
-  if(Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
+  if(liftable&&Object.hasOwn(end,kind)&&!unresolved)db.prepare('DELETE FROM ats_owner WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=? AND owner=?').run(...args,end[kind]);
  }
  return {accepted:!!inserted};
 }

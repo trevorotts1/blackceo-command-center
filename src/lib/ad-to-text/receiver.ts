@@ -4,6 +4,9 @@ import {scope} from './service-auth';
 const ttl=90000;
 const subject=(p:Profile)=>digest(JSON.stringify([scope(p),p.pilotOnly,[...(p.pilotContactIds||[])].sort()]));
 
+// Most urgent first. A campaign may report one issue per reason.
+const inboundReasons=['stop-not-enforced','start-not-released','delivery_readback_missing','stop-unclear'];
+
 export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
  const now=Date.now(),key=subject(p);
  const denied='Private route report does not match the installation.';
@@ -26,19 +29,29 @@ export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
   routes.set(r.campaignId,[r.revision,r.number,r.prefix,r.expires]);
  }
  if(b.inboundIssues!==undefined){
-  requireThat(Array.isArray(b.inboundIssues)&&b.inboundIssues.length<=2000,denied,409);
+  requireThat(Array.isArray(b.inboundIssues)&&b.inboundIssues.length<=2000*inboundReasons.length,denied,409);
   const seen=new Set<string>();
   for(const issue of b.inboundIssues){
    const route=issue&&routes.get(issue.campaignId) as unknown[]|undefined;
    requireThat(route&&Object.keys(issue).sort().join(',')==='campaignId,observed,reason,revision'&&
-    issue.reason==='delivery_readback_missing'&&issue.revision===route[0]&&
+    inboundReasons.includes(issue.reason)&&issue.revision===route[0]&&
     Number.isSafeInteger(issue.observed)&&issue.observed>0&&issue.observed<=b.observed&&
-    !seen.has(issue.campaignId),denied,409);
-   seen.add(issue.campaignId);
+    !seen.has(issue.campaignId+' '+issue.reason),denied,409);
+   seen.add(issue.campaignId+' '+issue.reason);
+  }
+  // Held contacts, by the box's own campaign id. These need no route: a hold outlasts one.
+  const held=b.held??[],named=new Set<string>();
+  requireThat(Array.isArray(held)&&held.length<=2000,denied,409);
+  for(const h of held){
+   requireThat(h&&Object.keys(h).sort().join(',')==='campaignId,observed'&&typeof h.campaignId==='string'&&
+     h.campaignId.length<=256&&Number.isSafeInteger(h.observed)&&h.observed>0&&h.observed<=b.observed&&
+     !named.has(h.campaignId),denied,409);
+   named.add(h.campaignId);
   }
   db.prepare('DELETE FROM ats_inbound_issue WHERE subject=?').run(key);
-  for(const issue of b.inboundIssues)db.prepare('INSERT INTO ats_inbound_issue VALUES(?,?,?,?,?)')
-   .run(key,issue.campaignId,issue.revision,issue.reason,issue.observed);
+  const add=db.prepare('INSERT INTO ats_inbound_issue VALUES(?,?,?,?,?)');
+  for(const issue of b.inboundIssues)add.run(key,issue.campaignId,issue.revision,issue.reason,issue.observed);
+  for(const h of held)add.run(key,h.campaignId,0,'stop-held',h.observed);
  }
  db.prepare('INSERT OR REPLACE INTO ats_routes(subject,observed,data) VALUES(?,?,?)')
   .run(key,b.observed,JSON.stringify([...routes]));
@@ -53,8 +66,25 @@ export function requireRoute(db:DB,p:Profile,job:Record<string,unknown>){
   typeof match[3]==='number'&&match[3]>now,'Waiting for a current private receiver and matching SMS route.',409);
 }
 
+// One notice for the installation, whatever state its campaigns are in. A campaign that is not
+// this company's, location's and workspace's own is never named.
+export function heldNotice(db:DB,p:Profile){
+ const rows=db.prepare("SELECT campaign FROM ats_inbound_issue WHERE subject=? AND reason='stop-held' ORDER BY campaign")
+  .all(subject(p)) as {campaign:string}[];
+ if(!rows.length)return;
+ const find=db.prepare('SELECT prefix,answers FROM ats_campaign WHERE id=? AND company=? AND location=? AND workspace=?');
+ const names=rows.flatMap(row=>{
+  const c=find.get(row.campaign,p.companyId,p.locationId,p.workspaceId) as {prefix:string;answers:string}|undefined;
+  return c?['“'+(JSON.parse(c.answers).offer||'New campaign')+'” (Priority Code '+c.prefix+')']:[];
+ });
+ return 'A customer’s text may be asking to stop.'+(names.length?' Campaign: '+names.join(', ')+'.':'')+
+  ' Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.';
+}
+
 export function inboundIssue(db:DB,p:Profile,campaign:string,revision:number){
- const row=db.prepare('SELECT reason,observed FROM ats_inbound_issue WHERE subject=? AND campaign=? AND revision=?')
-  .get(subject(p),campaign,revision) as {reason:string;observed:number}|undefined;
- return row?.reason==='delivery_readback_missing'?{reason:row.reason,observed:row.observed}:undefined;
+ const rows=(db.prepare('SELECT reason,observed FROM ats_inbound_issue WHERE subject=? AND campaign=? AND revision=?')
+  .all(subject(p),campaign,revision) as {reason:string;observed:number}[])
+  .filter(row=>inboundReasons.includes(row.reason))
+  .sort((x,y)=>inboundReasons.indexOf(x.reason)-inboundReasons.indexOf(y.reason));
+ return rows[0]&&{reason:rows[0].reason,observed:rows[0].observed,...(rows.length>1&&{more:true})};
 }

@@ -45,10 +45,10 @@ test('missing or unknown goal never selects an alternate clip', () => {
 
 test('each goal collects its own destination fields alongside shared owner fields', () => {
   const expected: Record<string, string[]> = {
-    book: ['calendarId', 'bookingLink', 'timeZone', 'owner', 'backupOwner'],
-    qualify: ['question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage', 'nextStep', 'timeZone', 'owner', 'backupOwner'],
-    guide: ['price', 'nextStep', 'destination', 'timeZone', 'owner', 'backupOwner'],
-    close: ['price', 'terms', 'destination', 'paymentSource', 'successEvent', 'timeZone', 'owner', 'backupOwner'],
+    book: ['calendarId', 'bookingLink', 'timeZone', 'owner', 'backupOwner', 'helpContact', 'handoverLanguages'],
+    qualify: ['question', 'qualifyingAnswer', 'crmField', 'qualifyPositiveValues', 'qualifyDisqualifyingValues', 'stage', 'nextStep', 'timeZone', 'owner', 'backupOwner', 'helpContact', 'handoverLanguages'],
+    guide: ['price', 'nextStep', 'destination', 'timeZone', 'owner', 'backupOwner', 'helpContact', 'handoverLanguages'],
+    close: ['price', 'terms', 'destination', 'paymentSource', 'successEvent', 'timeZone', 'owner', 'backupOwner', 'helpContact', 'handoverLanguages'],
   };
   for (const [goal, prompts] of Object.entries(expected)) {
     const answers = { ...complete, goal };
