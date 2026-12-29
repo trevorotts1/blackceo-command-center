@@ -48,8 +48,9 @@ test('late guide grant in a mounted draft tab: same draft+revision only, guideBa
 
 test('late-grant path is visibility-gated, bounded, stops once enabled, and leaves the ordinary draft poll untouched', () => {
   const ws = readFileSync(new URL('../src/components/ad-to-text/Workspace.tsx', import.meta.url), 'utf8');
-  // ordinary draft poll is back to its original gate (no polling without liveRevision)
-  assert.match(ws, /if \(busy \|\| \(!session\.transfer && !listClaims && \(\(draftMode && !session\.liveRevision\) \|\|/);
+  // ordinary poll runs even for a draft with nothing live and for an archived screen; only busy gates it
+  assert.match(ws, /if \(busy\) return;/);
+  assert.doesNotMatch(ws, /!session\.transfer && !listClaims/);
   // ...and its draft merge still does NOT carry guideBase
   const draftMerge = ws.match(/\? \{ \.\.\.value, liveRevision: next\.liveRevision[^}]*\}/)?.[0];
   assert.ok(draftMerge);
