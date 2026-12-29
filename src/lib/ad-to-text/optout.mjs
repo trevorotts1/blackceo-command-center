@@ -302,7 +302,8 @@ const PAIRS = ('no longer,no more,no further,not interested,no interest,never ag
   + 'nah im,enough is,thats enough,enough already,es suficiente,nunca mas,end it,bug off,buzz off,'
   + 'screw off,sod off,butt out,zip it,lay off,knock it,goodbye forever,bye forever,forget it,'
   + 'forget about,forget me,lose me,lost interest,mind your,my wishes,plz no,pls no,last warning,wipe my,'
-  + 'wipe all,dio mi,dieron mi,saber nada,quiero nada').split(',').map(pair => ` ${pair} `);
+  + 'wipe all,dio mi,dieron mi,saber nada,quiero nada,let me be,let us be,let this be,'
+  + 'let it be,give up on,move on').split(',').map(pair => ` ${pair} `);
 // Words from every group, anywhere in the text.
 const TOGETHER = [
   ['wrong', 'number'],
@@ -393,18 +394,28 @@ const tokens = flat => (flat.match(new RegExp(`[a-z']+|[0-9]+|(?:(?!${MARK})[^ a
 const GOAL_PHRASES = ['find out']; // "How can I find out if I qualify?"; "out" alone stays never-harmless
 const NOT_OFFER = new Set([...NEVER, ...NO_WORDS, ...SHORT_WORDS, ...SIGNAL_WORDS,
   ...('go goes going gone close closed closing finish finished finishing reply replies replying respond responding '
-    + 'email emails').split(' ')]);
+    + 'email emails skip skips skipping drop drops dropped dropping exit exits pause paused hold trash waste '
+    + 'wasted wasting pest pests').split(' ')]);
 const offerWord = word => /^[a-z']*[a-z][a-z']*$/.test(word) && !NOT_OFFER.has(word) && !word.endsWith("n't")
   && ![...SIGNAL_STARTS, ...CONTACT_STARTS].some(start => word.startsWith(start));
 
-/** At least one word, and every one a number, a harmless word or one of the approved ad text's own. */
+// An ad's own word counts only inside the ad's own phrase ("junk removal"), so an offer name cannot open a
+// dismissal made from one of its words ("kick me", "take a hike"). No word list would know every offer.
+const GLUE = new Set('a an and at for in my of on or our the to with your'.split(' '));
+function neighbours(text) {
+  const found = tokens(text).filter(word => !GLUE.has(word));
+  return found.slice(1).map((word, i) => [found[i], word]);
+}
+
+/** At least one word, and every one a number, a harmless word or one from a phrase of the approved ad text. */
 function known(flat, adText) {
   const ad = words(cleaned(adText));
+  const phrases = new Set(neighbours(ad).map(pair => pair.join(' ')));
+  const own = new Set(neighbours(flat).filter(pair => phrases.has(pair.join(' '))).flat().filter(offerWord));
   for (const phrase of GOAL_PHRASES) {
     const edged = new RegExp(`(?<![a-z'])${phrase}(?![a-z'])`, 'g');
     if (ad.search(edged) >= 0) flat = flat.replace(edged, ' ');
   }
-  const own = new Set(tokens(ad).filter(offerWord));
   const found = tokens(flat);
   return found.length > 0 && found.every(word => /^[0-9]+$/.test(word) || HARMLESS.has(word) || own.has(word));
 }

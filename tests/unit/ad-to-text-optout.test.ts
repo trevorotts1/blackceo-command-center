@@ -187,3 +187,20 @@ test("the ad's own text is answered when the offer trips the screen",()=>{
   assert.equal(heldKind(`${ad} zzqz\n${adLine}`,'BR7K',ad),'unsure',ad);
  }
 });
+
+test('an offer name opens no dismissal made from its words',()=>{
+ const cases:[string,string,string[]][]=[
+  ['Skip Bin Hire','bin hire',['skip me','please skip us','you can skip my house']],
+  ['Drop Off Laundry','',['drop us','drop it']],['Exit Planning','',['exit']],
+  ['Trash and Waste Hauling','',['this is trash','what a waste of my time']],
+  ['Pest Control','',['you are a pest']],
+  ['Zzqx Vorpal Coaching','zzqx vorpal',['zzqx me','you vorpal','this is zzqx','go vorpal it']],
+ ];
+ for(const [offer,phrase,stops] of cases){
+  const ad=`Hi! I saw your ad about ${offer}. How can I book a time?`;
+  for(const body of stops) for(const text of [body,`${body}\n${adLine}`]) assert.notEqual(heldKind(text,'BR7K',ad),'ordinary',`${offer}: ${text}`);
+  if(phrase) assert.equal(heldKind(`how much is ${phrase}`,'BR7K',ad),'ordinary',phrase);
+ }
+ for(const word of 'skip drop exit pause trash waste pest'.split(' ')) assert.equal(heldKind(`zzqx ${word}`,'BR7K',`zzqx ${word}`),'unsure',word);
+ for(const body of ['please let me be','just let us be','please do me a favor and let this be','please give up on me','move on']) assert.notEqual(verdict(body),'ordinary',body);
+});
