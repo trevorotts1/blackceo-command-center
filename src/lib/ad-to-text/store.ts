@@ -82,6 +82,10 @@ export function setup(db:DB=getDb()){
     status TEXT NOT NULL, runId TEXT, live TEXT, updated INTEGER NOT NULL, UNIQUE(location,prefix)
   );
   CREATE INDEX IF NOT EXISTS ats_owned ON ats_campaign(company,location,workspace,updated);
+  -- A page path typed without its slash gets it on save; every other shape stays for Build to refuse.
+  CREATE TRIGGER IF NOT EXISTS ats_path_slash AFTER UPDATE OF answers ON ats_campaign
+  WHEN json_extract(NEW.answers,'$.path') GLOB '?*' AND json_extract(NEW.answers,'$.path') NOT GLOB '*[^a-zA-Z0-9_-]*'
+  BEGIN UPDATE ats_campaign SET answers=json_set(NEW.answers,'$.path','/'||json_extract(NEW.answers,'$.path')) WHERE id=NEW.id; END;
   CREATE TABLE IF NOT EXISTS ats_run (
     id TEXT PRIMARY KEY, campaign TEXT NOT NULL REFERENCES ats_campaign(id), revision INTEGER NOT NULL,
     status TEXT NOT NULL, job TEXT NOT NULL, stages TEXT NOT NULL, issue TEXT,
