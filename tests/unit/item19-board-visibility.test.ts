@@ -61,14 +61,6 @@ const RUN = `i19-${Date.now().toString(36)}`;
 const ROOTS = fs.mkdtempSync(path.join(os.tmpdir(), `i19-roots-${RUN}-`));
 process.env.PRESENTATION_RUNS_DIRS = ROOTS;
 
-// The resume door looks for an engine folder carrying presentation_job/launcher.py.
-// The vendored copy no longer has the old launcher, so the door gets its own
-// engine folder for these tests (the spawn itself is stubbed above).
-const ENGINE_DIR = path.join(ROOTS, 'engine');
-fs.mkdirSync(path.join(ENGINE_DIR, 'presentation_job'), { recursive: true });
-fs.writeFileSync(path.join(ENGINE_DIR, 'presentation_job', 'launcher.py'), '# stub launcher\n');
-process.env.PRESENTATION_ENGINE_SCRIPTS_DIR = ENGINE_DIR;
-
 const SALES_IDS = Object.entries(UPSELL_PHASE_TO_LABEL)
   .filter(([, l]) => l === 'Sales Page')
   .map(([id]) => id);
