@@ -16,7 +16,7 @@ import {isAdToTextOwner,type OwnerAccessProfile} from '@/lib/ad-to-text/owner-ac
 import {verifyCsrfToken,CSRF_COOKIE_NAME} from '@/lib/csrf-protection';
 import {boundOrigin,setup,campaign,profile,requireThat,digest,run,uid,syncBoard,Issue} from '@/lib/ad-to-text/store';
 import {type Body,jobAuthorized,lease,submit,list,progress,certify,command,draft,locked} from '@/lib/ad-to-text/jobs';
-import {results,requirePilotContact,incoming,outcome,readOutcomeMapping,register,field} from '@/lib/ad-to-text/events';
+import {results,requirePilotContact,incoming,outcome,readOutcomeMapping,register,field,automations} from '@/lib/ad-to-text/events';
 import {acceptSignedInbound,classifySignedInboundBody,signedInboundServerTimePayload} from '@/lib/ad-to-text/signed-inbound';
 import {transfer,transferInfo} from '@/lib/ad-to-text/transfer';
 import {launch} from '@/lib/ad-to-text/launch';
@@ -206,7 +206,7 @@ async function dispatch(req:NextRequest,ctx:Context,delegated=false):Promise<Res
      // so queued delivery cannot freeze the signed-inbound freshness window.
      return acceptSignedInbound(db,p,signedInboundServerTimePayload(b.signedInbound as Record<string,unknown>));
     }
-    case 'notices':return reminders(db,p,b);
+    case 'notices':return b.automations===true||b.unpublished!==undefined?automations(db,p,b):reminders(db,p,b);
     case 'history/outcomes':case 'events/outcomes':{
      if(b.schema==='ats.outcome-mapping.v1'){
       requireThat(action==='events/outcomes'&&worker==='EVENT'&&!delegated,'Use the signed EVENT service.',403);

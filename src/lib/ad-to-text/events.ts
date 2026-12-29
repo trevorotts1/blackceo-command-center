@@ -75,6 +75,20 @@ export function register(db:DB,p:Profile,b:Input){
  }).immediate();
  return {accepted:true};
 }
+// The box writer's status check: which automations are live, and which one it read back as unpublished.
+export function automations(db:DB,p:Profile,b:Input){
+ const live=db.prepare(`SELECT r.* FROM ats_campaign c JOIN ats_run r ON c.live=r.id AND r.campaign=c.id
+  WHERE c.company=? AND c.location=? AND c.workspace=?`).all(p.companyId,p.locationId,p.workspaceId) as Run[];
+ if(b.unpublished===undefined)return {ok:true,automations:live.map(r=>({job:JSON.parse(r.job),bindings:JSON.parse(r.bindings)}))};
+ const id=field(b.unpublished),run=live.find(r=>r.id===id),now=Date.now();
+ // A report for a run that is no longer live changes nothing.
+ if(!run)return {ok:true,applied:false};
+ db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(now,run.campaign);
+ db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,issue=?,updated=? WHERE id=?").run(
+  'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off. The landing page may still be up: unpublish it by hand in the page editor.',now,run.id);
+ db.prepare("UPDATE ats_campaign SET live=NULL,status=CASE WHEN status IN ('Published','Verified') THEN 'Needs attention' ELSE status END,updated=? WHERE id=?").run(now,run.campaign);
+ return {ok:true,applied:true};
+}
 // Shared by live, observation-only, opt-out, and historical ingestion.
 // Reject before looking up a conversation or changing even a review record.
 export function requirePilotContact(p:Profile,b:Input){
@@ -143,15 +157,6 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    duplicate.contact===contact && duplicate.thread===thread && duplicate.pilot===pilot && duplicate.atMs===at,
    'Conflicting message reference.',409);
   return {...ignore,accepted:false,duplicate:true};
- }
- // The box read the automation as no longer published: stop reading Published and drop the assigned contacts.
- // shortcut: no box code sends automationPublished yet, and the signed envelope cannot carry it.
- if(!historical && b.automationPublished===false && target.live===original.id && at>=original.updated){
-  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(now,target.id);
-  db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,issue=?,updated=? WHERE id=?").run(
-   'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off.',now,original.id);
-  db.prepare("UPDATE ats_campaign SET live=NULL,status=CASE WHEN status IN ('Published','Verified') THEN 'Needs attention' ELSE status END,updated=? WHERE id=?").run(now,target.id);
-  return ignore;
  }
  const prior = db.prepare('SELECT * FROM ats_owner WHERE location=? AND contact=?').get(location,contact) as {owner:string;campaign:string;thread:string;acquired:number}|undefined;
  const stopped = !historical && sellingStopped(db,location,contact,target.id,pilot===1);
