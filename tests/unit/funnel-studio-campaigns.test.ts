@@ -3,7 +3,7 @@
  * Real route and database; the box's engine is a stand-in Python module that keeps what it was asked.
  */
 import './_isolated-db';
-import test, { after, beforeEach } from 'node:test';
+import test, { after, beforeEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -79,22 +79,94 @@ async function request(method: 'GET' | 'POST', body?: unknown, subject: string |
 }
 const YES = { owner_approved: true, what: 'campaigns' };
 
-test('linking an empty box bounds its automatic move separately from the owner-pressed move', async (t) => {
-  const timeouts: number[] = [];
+/** An engine whose moves end only when the test says so, on a clock the test moves. A cut move is gone only after `end`. */
+function heldEngine(t: TestContext) {
+  const held = { started: 0, cut: 0, end: (_said: object | null) => {} };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   t.after(() => {
+    held.end(null);
     cp.execFile = realExecFile;
     syncBuiltinESMExports();
   });
   cp.execFile = ((_file: string, args: string[], options: { timeout?: number }, callback: (err: null, stdout: string) => void) => {
-    timeouts.push(options.timeout ?? 0);
-    callback(null, JSON.stringify(args.includes('--look') ? { state: 'done', campaigns: 0, pages: 0, quizzes: 0, moved: false } : { state: 'done' }));
-    return {} as cp.ChildProcess;
+    if (args.includes('--look')) {
+      assert.equal(options.timeout, 30_000);
+      callback(null, JSON.stringify({ state: 'done', campaigns: 0, pages: 0, quizzes: 0, moved: false }));
+    } else {
+      held.started += 1;
+      held.end = (said) => callback(null, said ? JSON.stringify(said) : '');
+      if (options.timeout) setTimeout(held.end, options.timeout, null); // as the real one ends a run at its own limit
+    }
+    return { kill: () => { held.cut += 1; return true; } } as unknown as cp.ChildProcess;
   }) as typeof cp.execFile;
   syncBuiltinESMExports();
+  return held;
+}
+/** Lets what is already under way go on; the held clock does not move. */
+const settle = async () => { for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+/** The request, and whether it has its answer yet. */
+const watched = (body: object) => {
+  const asked = { answer: request('POST', body), done: false };
+  void asked.answer.finally(() => { asked.done = true; });
+  return asked;
+};
+const LINK = { owner_approved: true };
 
-  assert.equal((await request('POST', { owner_approved: true })).status, 201);
-  assert.equal((await request('POST', YES)).status, 200);
-  assert.deepEqual(timeouts, [30_000, 30_000, 90_000]);
+test('linking an empty box bounds its automatic move separately from the owner-pressed move', async (t) => {
+  const engineHeld = heldEngine(t);
+  for (const [body, limit, status] of [[LINK, 30_000, 201], [YES, 90_000, 503]] as const) {
+    const asked = watched(body);
+    await settle();
+    t.mock.timers.tick(limit - 1);
+    await settle();
+    assert.equal(asked.done, false, `it waits ${limit} ms`);
+    t.mock.timers.tick(1);
+    assert.equal((await asked.answer).status, status);
+    engineHeld.end(null);
+    await settle();
+  }
+  assert.deepEqual([engineHeld.started, engineHeld.cut], [2, 2]);
+});
+
+test('a link and the owner\'s press share one move, and each waits its own time for it', async (t) => {
+  const engineHeld = heldEngine(t);
+
+  // The link's move is running when the owner presses: the link ends at its 30 seconds, the owner is not cut off with it.
+  const link = watched(LINK);
+  await settle();
+  t.mock.timers.tick(20_000);
+  const press = watched(YES);
+  await settle();
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.deepEqual([link.done, press.done], [true, false]);
+  assert.deepEqual((await link.answer).json, { linked: true, nothing_to_move: false });
+  t.mock.timers.tick(79_999); // one millisecond before the owner's own 90 seconds are over
+  await settle();
+  assert.deepEqual([press.done, engineHeld.started, engineHeld.cut], [false, 1, 0]);
+  engineHeld.end({ state: 'done' });
+  assert.deepEqual(await press.answer, { status: 200, json: { moved: true } });
+
+  // The other way round: the owner's move is running when a link comes, and the link is not held past its 30 seconds.
+  const first = watched(YES);
+  await settle();
+  const second = watched(LINK);
+  await settle();
+  t.mock.timers.tick(30_000);
+  await settle();
+  assert.deepEqual([first.done, second.done, engineHeld.started], [false, true, 2]);
+
+  // The last one waiting is gone: the move is cut, and a press while it is still ending starts the next one only after it.
+  t.mock.timers.tick(60_000);
+  assert.equal((await first.answer).status, 503);
+  const again = watched(YES);
+  await settle();
+  assert.equal(engineHeld.started, 2, 'no second move beside one that is still ending');
+  engineHeld.end(null);
+  await settle();
+  assert.deepEqual([again.done, engineHeld.started], [false, 3]);
+  engineHeld.end({ state: 'done' });
+  assert.equal((await again.answer).status, 200);
 });
 
 beforeEach(async () => {
