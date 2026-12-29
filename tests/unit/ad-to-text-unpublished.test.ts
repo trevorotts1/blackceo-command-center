@@ -610,3 +610,126 @@ describe('Pause stays reachable while a bot is on',()=>{
   }
  });
 });
+
+// The box leases the queued build and gets the receipt it waits for before it switches the bot on.
+function prepareBuild(x:Published,agentId:string){
+ const {job,fence}=lease(x.db,p,writer);
+ nextMs();
+ reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+  {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+ deployment(x.db,p,{runId:job.runId,fence,operation:'deployment-prepare',mode:'mutate',key:'deployment-prepare',
+  bindings:BINDINGS(job.answers.path,{agentId})});
+ return {job,fence};
+}
+
+describe('No earlier notice says off once the box switches HighLevel on again',()=>{
+ it('after Pause read off, Edit and a new build: while it runs, after it stops, and after Edit again',()=>{
+  for(const [first,agentId] of [['published','agent'],['published','new-agent'],['stopped','agent'],['stopped','new-agent']]){
+   const x=first==='published'?published():firstStopped(),label=first+' '+agentId;
+   const onNotOff=()=>{
+    assert.doesNotMatch(issueOf(x),SAYS_OFF,label);
+    assert.match(issueOf(x),/may still be on/,label);
+   };
+   try{
+    const leased=asked(x);
+    answer(x,leased,{final:'Needs attention',pauseState:'bot_off_page_up',botsOff:['agent']});
+    assert.match(issueOf(x),SAYS_OFF,label);
+    rebuild(x);
+    const {job,fence}=prepareBuild(x,agentId);
+    onNotOff();
+    progress(x.db,p,{runId:job.runId,fence,eventId:'ended',stage:'page',state:'blocked',final:'Needs attention'});
+    onNotOff();
+    act(x,'edit');
+    onNotOff();
+   }finally{x.db.close();}
+  }
+ });
+
+ it('after Resume gets its receipt',()=>{
+  const x=published();
+  try{
+   answer(x,asked(x),{final:'Paused',pauseState:'bot_off_published',botsOff:['agent']});
+   assert.match(issueOf(x),SAYS_OFF);
+   act(x,'resume');
+   const {job,fence}=lease(x.db,p,writer);
+   nextMs();
+   reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),routes:[
+    {campaignId:job.campaignId,prefix:job.prefix,number:job.number,revision:job.revision,expires:Date.now()+90000}]});
+   deployment(x.db,p,{runId:job.runId,fence,operation:'deployment-resume-ready',mode:'mutate',key:'resume-ready',
+    bindings:job.bindings});
+   assert.doesNotMatch(issueOf(x),SAYS_OFF);
+   assert.match(issueOf(x),/may still be on/);
+  }finally{x.db.close();}
+ });
+});
+
+// Pause, then whatever box job that one click queued under the refreshed grant.
+function press(x:Published,by:typeof p){
+ command(x.db,by,{campaignId:x.c.id,command:'pause',revision:x.now().revision});
+ x.db.prepare('UPDATE ats_run SET untilMs=0').run(); // the old worker's lease has run out
+ const job=lease(x.db,by,writer).job;
+ return job&&[job.command,job.permissionRevision,[...job.bots??[]].sort()];
+}
+
+describe('A refreshed permission grant does not keep Pause from a bot that is on',()=>{
+ const changed={...p,permissionRevision:'second'};
+ const contactless=(x:Published)=>x.db.prepare('DELETE FROM ats_owner').run();
+
+ it('queues the box job on the first press while a new build runs, before and after it armed its bot',()=>{
+  for(const held of [true,false])for(const armed of [false,true]){
+   const x=published();
+   try{
+    if(!held)contactless(x);
+    rebuild(x);
+    if(armed)prepareBuild(x,'new-agent');else lease(x.db,p,writer);
+    assert.deepEqual(press(x,changed),['pause','second',armed?['agent','new-agent']:['agent']],'held '+held+' armed '+armed);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('queues it on the first press for a first build, running or stopped at Publish',()=>{
+  for(const step of ['building','stopped']){
+   const x=firstStopped();
+   try{
+    if(step==='building'){
+     act(x,'retry');
+     lease(x.db,p,writer);
+    }
+    assert.deepEqual(press(x,changed),['pause','second',['agent']],step);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('is not refused after an update stopped at Publish with no Edit',()=>{
+  for(const held of [true,false]){
+   const x=published();
+   try{
+    if(!held)contactless(x);
+    rebuild(x);
+    stopAtPublish(x,{agentId:'new-agent'});
+    // With a contact held the first press only stops the replies, as before; the next one reaches the box.
+    if(held)assert.equal(press(x,changed),null);
+    assert.deepEqual(press(x,changed),['pause','second',['agent','new-agent']],'held '+held);
+   }finally{x.db.close();}
+  }
+ });
+
+ it('is not refused after a hand unpublish',()=>{
+  const x=published();
+  try{
+   report(x);
+   assert.deepEqual(press(x,changed),['pause','second',['agent']]);
+  }finally{x.db.close();}
+ });
+});
+
+it('warns on the Archived screen when Edit then Archive left a bot on',()=>{
+ const x=firstStopped();
+ try{
+  act(x,'edit');
+  act(x,'archive');
+  assert.equal(card(x).draft.status,'Archived');
+  assert.match(issueOf(x),/may still be on/);
+  for(const html of screens(card(x)))assert.match(html,/may still be on/);
+ }finally{x.db.close();}
+});

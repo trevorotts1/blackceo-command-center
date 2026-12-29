@@ -158,9 +158,21 @@ function setStopNote(db:DB,campaignId:string,runId:string,hold?:string,which?:st
  if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold,which}),Date.now());
 }
 export function handUnpublished(db:DB,campaignId:string,runId:string){setStopNote(db,campaignId,runId,'hand_unpublished');}
+// The box switches HighLevel on after its receipt, whether or not the publish ever finishes.
+export function switchingOn(db:DB,campaignId:string,runId:string){
+ if(stopNote(db,campaignId))setStopNote(db,campaignId,runId,'bot_unknown');
+}
 // When the automation was last proven published: the publish read-back, then the box's status reads.
 export function automationChecked(db:DB,runId:string){
  db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'automation-checked','{}',?)").run(runId,Date.now());
+}
+function wasPublished(db:DB,runId:string){
+ return !!db.prepare("SELECT 1 FROM ats_events WHERE runId=? AND eventId='automation-checked'").get(runId);
+}
+// A published campaign (its publish, or a Resume of it) that Pause already stopped once still asks for a
+// fresh account review. Every other stop may move to a refreshed grant.
+function awaitsReview(db:DB,r:Run){
+ return !!ownerPaused(db,r)&&(JSON.parse(r.job).command==='resume'||wasPublished(db,r.id));
 }
 // Contacts the assistant still answers. An update that ended unpublished clears live but keeps them.
 function contactsHeld(db:DB,campaignId:string){
@@ -544,7 +556,8 @@ function act(db:DB,p:Profile,b:Body){
   // A revoked worker must not reopen intake on automatic retry. Keep the
   // old lease's timeout so no replacement can overlap an in-flight write.
   stopRun(db,c,r,'New entries are paused. Ask your assistant to reconcile work already in progress.');
-  const source=serving&&serving.id!==r.id?serving:armedRun(db,c);
+  const found=serving&&serving.id!==r.id?serving:armedRun(db,c);
+  const source=found&&(awaitsReview(db,r)?found:regranted(p,c,found));
   if(source && jobAuthorized(p,c,source)){
    // Pause the actual native service too. The location queue waits for
    // the revoked writer to leave its previous mutation window.
@@ -583,6 +596,9 @@ function act(db:DB,p:Profile,b:Body){
   let source=linked(db,c,c.live)||armed||r;
   if(cmd==='rollback')source=db.prepare("SELECT * FROM ats_run WHERE campaign=? AND status='Verified' AND revision<? AND json_extract(job,'$.command')='install' ORDER BY revision DESC LIMIT 1").get(c.id,r?JSON.parse(r.job).revision:c.revision) as Run|undefined;
   if(!source && ['archive','restore'].includes(cmd)){
+    // Archive with no box job says so when a bot may still be on.
+    const on=cmd==='archive'&&armedRun(db,c);
+    if(on)stopReplies(db,c,on.id);
     db.prepare("UPDATE ats_campaign SET revision=revision+1,status=?,updated=? WHERE id=?").run(cmd==='archive'?'Archived':'Draft',Date.now(),c.id);
     return {campaignId:c.id};
   }
@@ -596,7 +612,7 @@ function act(db:DB,p:Profile,b:Body){
    source=prepared;
   }
   // After Edit, or after its own earlier attempt, a refreshed grant must not leave the bot on with Pause refused.
-  if(cmd==='pause'&&!c.live&&!contactsHeld(db,c.id)&&!(r&&['install','resume'].includes(JSON.parse(r.job).command)))
+  if(cmd==='pause'&&!c.live&&!contactsHeld(db,c.id)&&!(r&&awaitsReview(db,r)))
    source=regranted(p,c,source);
   requireThat(jobAuthorized(p,c,source),'This installation needs a fresh account review.',409);
   // Restore and rollback start from a confirmed pause, so only a click that stops something leaves a notice.
