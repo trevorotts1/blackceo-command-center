@@ -4,6 +4,7 @@ import {setupApproval,workflowApproval,workflowOperator,workflowReviewHint,guard
 import {reportRoutes} from '@/lib/ad-to-text/receiver';
 import {artHash,leasedArt,variants} from '@/lib/ad-to-text/art';
 import {bindSkill6PageTask,recordHandoff,reminders} from '@/lib/ad-to-text/handoff';
+import {automations} from '@/lib/ad-to-text/events';
 import {guide} from '@/lib/ad-to-text/guide';
 import {sync} from '@/lib/ad-to-text/sync';
 import {deployment} from '@/lib/ad-to-text/deployment';
@@ -16,7 +17,7 @@ import {isAdToTextOwner,type OwnerAccessProfile} from '@/lib/ad-to-text/owner-ac
 import {verifyCsrfToken,CSRF_COOKIE_NAME} from '@/lib/csrf-protection';
 import {boundOrigin,setup,campaign,profile,requireThat,digest,run,uid,syncBoard,Issue} from '@/lib/ad-to-text/store';
 import {type Body,jobAuthorized,lease,submit,list,progress,certify,command,draft,locked} from '@/lib/ad-to-text/jobs';
-import {results,requirePilotContact,incoming,outcome,readOutcomeMapping,register,field,automations} from '@/lib/ad-to-text/events';
+import {results,requirePilotContact,incoming,outcome,readOutcomeMapping,register,field} from '@/lib/ad-to-text/events';
 import {acceptSignedInbound,classifySignedInboundBody,signedInboundServerTimePayload} from '@/lib/ad-to-text/signed-inbound';
 import {transfer,transferInfo} from '@/lib/ad-to-text/transfer';
 import {launch} from '@/lib/ad-to-text/launch';
