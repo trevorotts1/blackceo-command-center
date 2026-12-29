@@ -1,3 +1,7 @@
+## [v8.0.105] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.104
+
+- Merge pull request #1187 from trevorotts1/batch/blackceo-command-center/20261229-0210-hand
+
 ## [Unreleased] - 2026-12-29 - Board resume follows the slide maker onboarding now ships
 
 - `src/lib/presentation-engine-launcher.ts`: a scripts folder counts only when it carries the new slide maker's runner (`runner/runner.py` and `runner/engine_switch.py`); the resume starts it through the same door the on-box poller uses (`python3 -m runner.doors.openclaw start --run-dir <run>`).
