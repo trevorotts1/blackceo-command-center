@@ -42,16 +42,16 @@
 #      key phase_id agreement, launcher refusal family intact per the
 #      pinned tree's own _check_contract (exit 0 live; tampered copy is
 #      refused).
-#   T5 run records origin: --new writes state.json engine_origin with
-#      distributor/digest/commit; --status prints it; diagnose.describe_park
-#      reports it. Needs the canonical pipeline manifest (ONBOARDING_CHECKOUT
-#      or ~/openclaw-onboarding); skips loudly when unreachable, as in CI.
+#   T5 run records origin: a state.json saved with this copy's engine_origin
+#      reads back with the same digest and diagnose.describe_park prints it;
+#      a state without one reports origin NOT RECORDED.
 #   T5c state compatibility: a state.json written by the PRE-SYNC CC copy
 #      (tests/fixtures/pres039/state-written-by-pre-sync-cc-copy.json,
-#      schema v1) is opened by the pinned engine's --status and diagnose
-#      paths without error.
+#      schema v1) is opened by the pinned engine's state store and diagnose
+#      without error.
 #   T6 census + wiring: .py modules on disk == the manifest's census;
-#      engine_origin is imported by __main__ + launcher (when present).
+#      diagnose reports engine_origin, and so do __main__ + launcher when
+#      the pinned tree still has them.
 #   T7 import/service search evidence: no active runtime caller imports
 #      this copy outside its own package (documents the no-delete
 #      rationale). The parity tooling names the package to VERIFY it
@@ -119,7 +119,7 @@ STALE="$(mktemp -d)/pres039-stale-$$"
 mkdir -p "$STALE/presentation_job"
 cp "$WT/presentation_job/__init__.py" "$WT/presentation_job/engine_origin.py" \
    "$WT/presentation_job/state.py" "$WT/presentation_job/board.py" \
-   "$WT/presentation_job/launcher.py" "$STALE/presentation_job/"
+   "$STALE/presentation_job/"
 python3 - "$STALE/presentation_job/state.py" <<'EOF' 2>/dev/null
 import sys
 p = sys.argv[1]
@@ -162,85 +162,51 @@ DRIFT="$(mktemp -d)/pres039-drift-$$"
 mkdir -p "$DRIFT/presentation_job"
 cp "$WT"/presentation_job/*.py "$DRIFT/presentation_job/" 2>/dev/null
 cp "$WT"/presentation_job/*.json "$DRIFT/presentation_job/" 2>/dev/null
-python3 - "$DRIFT/presentation_job/launcher.py" <<'EOF' 2>/dev/null
-import sys
-p = sys.argv[1]
-s = open(p).read().replace("DISPATCH_NOTIFY_REFUSED = -7", "DISPATCH_NOTIFY_REFUSED = -70")
-open(p, "w").write(s)
-EOF
+# Onboarding removed the old launcher (#5110); a box updated in place can still
+# hold one, so its numbers are still checked, on a stand-in with the same names.
 T4B_OUT="$(cd "$WT" && python3 -c "
 import sys; sys.path.insert(0,'.')
 from presentation_job import engine_origin as eo
 from pathlib import Path
 # contract check direct (preflight-from-cwd would flag the live copy as the
 # shadow; _check_contract isolates the drift verdict for the tampered dir).
-ok, probs = eo._check_contract(Path('$DRIFT/presentation_job'))
-assert not ok, probs
-assert any('DISPATCH_NOTIFY_REFUSED' in p for p in probs), probs
+pkg = Path('$DRIFT/presentation_job')
+intact = '\n'.join(['DISPATCH_CAPACITY_REFUSED = -4', 'DISPATCH_UNKNOWN_DECK_TYPE = -5',
+                    'DISPATCH_CREDIT_REFUSED = -6', 'DISPATCH_NOTIFY_REFUSED = -7',
+                    'DISPATCH_ENGINE_REFUSED = -12', 'CAPACITY_STATUS_UNDETERMINED = 1', ''])
+(pkg / 'launcher.py').write_text(intact)
+assert eo._check_contract(pkg) == (True, []), eo._check_contract(pkg)
+for name, good, bad in (('DISPATCH_NOTIFY_REFUSED', '-7', '-70'), ('DISPATCH_ENGINE_REFUSED', '-12', '-120')):
+    (pkg / 'launcher.py').write_text(intact.replace(name + ' = ' + good, name + ' = ' + bad))
+    ok, probs = eo._check_contract(pkg)
+    assert not ok, probs
+    assert any(name in p for p in probs), probs
 print('AF-ENGINE-CONTRACT-DRIFT')
 " 2>&1)" && ok "T4b drifted copy refused ($T4B_OUT)" || bad "T4b drifted copy: $T4B_OUT"
 rm -rf "$(dirname "$DRIFT")"
 
 # T5: run records origin ---------------------------------------------------------
-ONB_ROOT="${ONBOARDING_CHECKOUT:-$HOME/openclaw-onboarding}"
-ONB_MANIFEST_SRC="$ONB_ROOT/universal-sops/presentation-slide-craft/PIPELINE-MANIFEST.json"
-if [ ! -f "$ONB_MANIFEST_SRC" ]; then
-  skip "T5 run records origin: canonical pipeline manifest not reachable at $ONB_MANIFEST_SRC (set ONBOARDING_CHECKOUT to an onboarding checkout to run it)"
-else
 RUN_TMP="$(mktemp -d)/pres039-run-$$"
 mkdir -p "$RUN_TMP"
-cat > "$RUN_TMP/intake.json" <<'EOF'
-{"presentation_type": "from_scratch", "requester": {"chat_id": "qc-probe-039"}}
-EOF
-# --new needs a manifest passing the engine's own staleness gate
-# (>= v51, >= 40 phases). No canonical manifest ships in this repo, so the
-# fixture is generated from the live ONB canonical manifest byte-shape
-# (version + phase ids), never hand-counted.
-python3 - "$RUN_TMP/manifest.json" "$ONB_MANIFEST_SRC" <<'EOF'
-import json, sys
-src = json.load(open(sys.argv[2]))
-json.dump({"manifest_version": src["manifest_version"],
-           "phases": [{"id": p["id"], "order": p.get("order", 0)} for p in src["phases"]],
-           "autofails": src.get("autofails", []),
-           "deliverables_required": src.get("deliverables_required", [])},
-          open(sys.argv[1], "w"))
-print("fixture phases:", len(src["phases"]), "v:", src["manifest_version"])
-EOF
-T5_NEW="$(cd "$WT" && python3 -c "
+T5_OUT="$(cd "$WT" && python3 -c "
 import sys; sys.path.insert(0,'.')
-from presentation_job.__main__ import cmd_new
-import argparse
-args = argparse.Namespace(manifest='$RUN_TMP/manifest.json', run_dir=__import__('pathlib').Path('$RUN_TMP/job1'), intake=__import__('pathlib').Path('$RUN_TMP/intake.json'))
 from pathlib import Path
-import presentation_job.__main__ as m
-# cmd_new signature: (args, scripts_dir)
-rc = m.cmd_new(args, Path('.'))
-print('rc='+str(rc))
-" 2>&1)"
-if echo "$T5_NEW" | grep -q "engine origin: distributor=ONB"; then
-  EO_DIGEST="$(python3 -c "import json; print(json.load(open('$RUN_TMP/job1/state.json'))['engine_origin']['package_digest'][:12])" 2>&1)"
-  ok "T5 --new records origin (digest=$EO_DIGEST)"
-else
-  bad "T5 --new records origin: $T5_NEW"
-fi
-T5_STATUS="$(cd "$WT" && python3 -c "
-import sys; sys.path.insert(0,'.')
-import presentation_job.__main__ as m, argparse
-from pathlib import Path
-rc = m.cmd_status(argparse.Namespace(run_dir=Path('$RUN_TMP/job1'), json=False))
-" 2>&1)"
-echo "$T5_STATUS" | grep -q "engine   : distributor=ONB" \
-  && ok "T5 --status prints origin" || bad "T5 --status prints origin: $T5_STATUS"
-T5_DIAG="$(cd "$WT" && python3 -c "
-import sys, json; sys.path.insert(0,'.')
-from presentation_job import diagnose
-st = json.load(open('$RUN_TMP/job1/state.json'))
-print('\n'.join(diagnose.describe_park(st)))
-" 2>&1)"
-echo "$T5_DIAG" | grep -q "engine   : distributor=ONB" \
-  && ok "T5 diagnose reports origin" || bad "T5 diagnose reports origin: $T5_DIAG"
+from presentation_job import diagnose, engine_origin as eo
+from presentation_job.state import StateStore
+store = StateStore(Path('$RUN_TMP/job1'))
+store.save({'schema_version': 1, 'job_id': 'pj_t5', 'phases': [], 'engine_origin': eo.engine_origin()})
+st = store.load()
+digest = eo.package_digest()['digest']
+assert st['engine_origin']['package_digest'] == digest, st['engine_origin']
+lines = diagnose.describe_park(st)
+assert any(l.startswith('engine   : distributor=ONB') and digest[:12] in l for l in lines), lines
+del st['engine_origin']
+lines = diagnose.describe_park(st)
+assert lines[0] == 'engine   : origin NOT RECORDED (pre-PRES-039 run)', lines
+print('digest='+digest[:12])
+" 2>&1)" && ok "T5 saved state records origin and diagnose prints it ($T5_OUT)" \
+  || bad "T5 run records origin: $T5_OUT"
 rm -rf "$(dirname "$RUN_TMP")"
-fi
 fi
 
 # T5c: state written by the PRE-SYNC copy opens under the pinned engine ---------
@@ -249,15 +215,13 @@ mkdir -p "$COMPAT_TMP/job"
 cp "$WT/tests/fixtures/pres039/state-written-by-pre-sync-cc-copy.json" "$COMPAT_TMP/job/state.json"
 T5C_OUT="$(cd "$WT" && python3 -c "
 import sys, json; sys.path.insert(0,'.')
-import argparse
 from pathlib import Path
-import presentation_job.__main__ as m
 from presentation_job import diagnose
-rc = m.cmd_status(argparse.Namespace(run_dir=Path('$COMPAT_TMP/job'), json=False))
-assert rc == 0, rc
-st = json.load(open('$COMPAT_TMP/job/state.json'))
+from presentation_job.state import StateStore
+st = StateStore(Path('$COMPAT_TMP/job')).load()
+assert st == json.load(open('$COMPAT_TMP/job/state.json'))
 lines = diagnose.describe_park(st)
-assert isinstance(lines, list) and lines, lines
+assert any(l.startswith('engine   : distributor=ONB') for l in lines), lines
 print('status-ok job='+str(st.get('job_id'))+' describe_lines='+str(len(lines)))
 " 2>&1)" && ok "T5c pre-sync state opens under pinned engine ($T5C_OUT)" \
   || bad "T5c pre-sync state compat: $T5C_OUT"
@@ -279,10 +243,14 @@ assert on_disk == listed_py, (len(on_disk), len(listed_py))
 print('modules='+str(len(on_disk))+' (manifest census, total files '+str(man['file_count'])+')')
 " 2>&1)" && ok "T6 module census matches manifest ($T6_OUT)" || bad "T6 census: $T6_OUT"
 if [ "$HAVE_EO" -eq 1 ]; then
-  grep -q "engine_origin" "$WT/presentation_job/__main__.py" \
-    && grep -q "engine_origin" "$WT/presentation_job/launcher.py" \
-    && ok "T6 engine_origin wired into __main__ + launcher" \
-    || bad "T6 wiring grep failed"
+  T6_MISS=""
+  for m in diagnose.py __main__.py launcher.py; do
+    [ "$m" = diagnose.py ] || [ -f "$WT/presentation_job/$m" ] || continue
+    grep -q "engine_origin" "$WT/presentation_job/$m" || T6_MISS="$T6_MISS $m"
+  done
+  [ -z "$T6_MISS" ] \
+    && ok "T6 engine_origin wired into diagnose (and __main__ + launcher when present)" \
+    || bad "T6 wiring grep failed:$T6_MISS"
 else
   skip "T6 wiring grep: no engine_origin in the pinned tree to wire"
 fi

@@ -1,3 +1,8 @@
+## [Unreleased] - 2026-12-29 - Presentation engine copy follows onboarding: the old slide maker's files are gone
+
+- `presentation_job/` re-made by `scripts/sync-presentation-engine.sh sync` from onboarding main `40d072cf7185`: the 11 old slide maker files onboarding removed (#5110) leave this copy too, and 5 files are updated. 197 files in all. This clears the stale pin.
+- Test: `tests/unit/pres039-engine-origin.test.sh` no longer needs the removed files, the same change onboarding made to its own copy of the test. Its origin check now also runs in CI, where it used to skip.
+
 ## [v8.0.104] - 2026-12-29 - Ad to Text: board page refreshes while held notice can appear
 
 - `src/app/ad-to-text/board/BoardRefresh.tsx` (new) + `src/app/ad-to-text/board/page.tsx`: the board page now refreshes itself (4s while campaigns are live, 30s while all are draft/verified/paused/needs attention) so a held notice appears without a manual reload.
