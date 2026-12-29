@@ -124,13 +124,15 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  // Only when a caller supplies a HighLevel subtype: accept the two reviewed SMS
  // spellings (2 standard, 20 custom-provider) and fail closed on conflict/unknown.
  if (['messageType','messageTypeId','messageTypeString'].some(k => b[k] !== undefined) && smsMessageTypeId(b) === null) return ignore;
- const stop=b.optOut===true||heldKind(String(b.body))==='stop';
+ // Read without the campaign's code, so "CODE stop" is not dropped above as old or pilot-tagged.
+ const prefix=(db.prepare('SELECT prefix FROM ats_campaign WHERE id=? AND company=? AND location=? AND workspace=?')
+  .get(String(b.campaignId),p.companyId,location,p.workspaceId) as {prefix:string}|undefined)?.prefix;
+ const stopText=heldKind(String(b.body),prefix)==='stop',asksStop=stopText||b.optOut===true;
  // A stop copied while the location was a pilot still counts after the move to production.
- if(typeof b.pilot!=='boolean'||(!stop&&b.pilot!==(p.pilotOnly===true))||
-   (!historical&&(provider!=='ghl'||(!stop&&at<now-120000)||at>now+5000)))return ignore;
+ if(typeof b.pilot!=='boolean'||(!asksStop&&b.pilot!==(p.pilotOnly===true))||
+   (!historical&&(provider!=='ghl'||(!asksStop&&at<now-120000)||at>now+5000)))return ignore;
  if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
  const target=campaign(db,p,b.campaignId);
- const stopText=heldKind(b.body,target.prefix)==='stop',asksStop=stopText||b.optOut===true;
  // A stop needs no current approval or revision, only a line this campaign was installed on.
  const original=(asksStop
   ? db.prepare("SELECT * FROM ats_run WHERE campaign=? AND json_extract(job,'$.command')='install' AND json_extract(job,'$.number')=?")

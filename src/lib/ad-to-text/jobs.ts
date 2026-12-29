@@ -1,5 +1,5 @@
 import {external,responderBinding,responderMatches,requireResponder,verifyResponderBindings} from './responder-binding';
-import {requireRoute,inboundIssue} from './receiver';
+import {requireRoute,inboundIssue,heldNotice} from './receiver';
 import {artSelections,variants} from './art';
 import {cleanLayout,designKeys} from './custom';
 import {pendingHandoffs} from './handoff';
@@ -214,7 +214,7 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
   ...proof(db,c.live),mayBeOn:!c.live&&!!armedRun(db,c),
   campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:['Published','Verified'].includes(x.status)&&proof(db,x.live).notChecked?'Not checked':x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
-  liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
+  liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),heldNotice:heldNotice(db,p),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
    :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
 }
 export function strings(raw:unknown):Answers{

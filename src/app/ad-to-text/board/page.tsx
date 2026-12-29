@@ -4,6 +4,7 @@ import { resolveTenantContext } from '@/lib/auth/tenant-context';
 import { isAdToTextOwner, type OwnerAccessProfile } from '@/lib/ad-to-text/owner-access';
 import { boundOrigin, profile, setup, type Campaign } from '@/lib/ad-to-text/store';
 import { adToTextBoardIds, proof } from '@/lib/ad-to-text/board';
+import { heldNotice } from '@/lib/ad-to-text/receiver';
 import { notCheckedNote } from '@/components/ad-to-text/api';
 import { AD_TO_TEXT_BOARD_SOURCE } from '@/lib/board-sources';
 
@@ -34,6 +35,7 @@ export default async function PilotBoard() {
     'SELECT title,status FROM tasks WHERE workspace_id=? AND campaign_id=? AND parent_task_id=? ' +
     'AND source=? AND archived_at IS NULL ORDER BY created_at, id'
   );
+  const held = heldNotice(db, p);
   return <main className="min-h-screen bg-slate-50 text-slate-950 px-5 py-10 sm:py-16">
     <div className="mx-auto max-w-4xl">
       <p className="font-semibold text-emerald-800">{p.companyName} · Marketing</p>
@@ -42,6 +44,7 @@ export default async function PilotBoard() {
         <a className="font-semibold text-emerald-800 underline underline-offset-4 py-3" href="/approvals">Review approvals</a>
         <a className="rounded-xl bg-emerald-800 text-white px-5 py-3 font-semibold" href="/ad-to-text">Open mini app</a>
       </header>
+      {held && <p className="mb-5 rounded-xl bg-amber-50 p-4 text-amber-950" role="alert">{held}</p>}
       {process.env.AD_TO_TEXT_STOP_BUILDS === '1' && <p className="mb-5 rounded-xl bg-amber-50 p-4 text-amber-950">Private pilot · Campaign builds are paused.</p>}
       {!campaigns.length && <p>Open the mini app to begin your first campaign.</p>}
       {campaigns.map(c => {

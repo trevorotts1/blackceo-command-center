@@ -401,6 +401,18 @@ describe('A STOP needs no current approval or revision',()=>{
    }finally{x.db.close();}
   });
  }
+ it('records a late or pilot-tagged "CODE stop" that carries no optOut flag',()=>{
+  for(const extra of [{atMs:Date.now()-600000},{pilot:true}]){
+   const x=published();
+   try{
+    const code=x.job.prefix+'-A-6QX9T4K2MP';
+    assert.equal(send(x,{...extra,body:code,replyPermitted:true,messageId:'plain'}),'ignore');
+    assert.deepEqual(rows(x),assigned);
+    send(x,{...extra,body:code+' stop'});
+    assert.deepEqual(rows(x),recorded);
+   }finally{x.db.close();}
+  }
+ });
  it('still refuses anything that is not a stop from the old approval',()=>{
   const x=published();
   try{

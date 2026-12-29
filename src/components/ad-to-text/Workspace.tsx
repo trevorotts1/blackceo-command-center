@@ -98,7 +98,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
             setSession(value => value.draft.id !== next.draft.id ? value :
               value.draft.revision === next.draft.revision && draftRef.current.revision === next.draft.revision &&
               value.draft.status.toLowerCase() === 'draft' && next.draft.status.toLowerCase() === 'draft'
-              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue, run: next.run, contactsHeld: next.contactsHeld, mayBeOn: next.mayBeOn, campaigns: next.campaigns } : { ...value, inboundIssue: undefined, campaigns: next.campaigns });
+              ? { ...value, heldNotice: next.heldNotice, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue, run: next.run, contactsHeld: next.contactsHeld, mayBeOn: next.mayBeOn, campaigns: next.campaigns } : { ...value, heldNotice: next.heldNotice, inboundIssue: undefined, campaigns: next.campaigns });
           } else { draftRef.current = next.draft; setSession(next); }
         }
       } catch (reason) {
@@ -353,12 +353,13 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       </div>
     </header>
     {notice && <p className={s.note} role="status">{notice}</p>}
+    {session.heldNotice && <p className={s.error} role="alert">{session.heldNotice}</p>}
     {error && <div className={s.error} role="alert">{error}{conflict && <button type="button" disabled={busy} onClick={() => void reconcile()}>Apply my changes to the latest draft</button>}</div>}
     {draftMode && session.inboundIssue?.reason === 'stop-not-enforced' && <p className={s.error} role="alert">A customer asked to stop, and the CRM has not confirmed the block. Replies from any outside agent are paused.</p>}
     {draftMode && session.inboundIssue?.reason === 'start-not-released' && <p className={s.error} role="alert">A customer asked to get texts again, but their block could not be fully lifted. Check that contact’s Do Not Disturb setting in your CRM.</p>}
     {draftMode && session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go HighLevel before replying.</p>}
     {draftMode && session.run?.issue && <p className={s.error} role="alert">{session.run.issue}</p>}
-    {draftMode && session.inboundIssue?.reason === 'stop-unclear' && <p className={s.error} role="alert">A customer’s text may be asking to stop. Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.</p>}
+    {draftMode && session.inboundIssue?.reason === 'stop-unclear' && !session.heldNotice && <p className={s.error} role="alert">A customer’s text may be asking to stop. Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.</p>}
     {draftMode && session.inboundIssue?.more && <p className={s.error} role="alert">There is also another problem with this campaign’s texts.</p>}
     {draftMode ? <>
       <div className={s.row}>

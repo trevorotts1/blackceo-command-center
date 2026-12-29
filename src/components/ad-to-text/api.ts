@@ -7,6 +7,7 @@ export type Session = {
   requiresNativeTranslation?: boolean;
   pilotEveryMessage?: boolean;
   inboundIssue?: {reason: 'delivery_readback_missing' | 'stop-not-enforced' | 'start-not-released' | 'stop-unclear'; observed: number; more?: boolean};
+  heldNotice?: string;
   liveRevision?: number;
   contactsHeld?: boolean;
   mayBeOn?: boolean;

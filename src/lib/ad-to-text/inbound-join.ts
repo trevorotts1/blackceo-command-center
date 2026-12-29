@@ -405,6 +405,8 @@ export function joinSignedInboundMessage(input: JoinSignedInboundInput): Inbound
   const at = timestampMs(signed.dateAdded, 'message-time')
   // The record is read before exactJoin proves it is this message; it can only lift an age limit.
   const stop = input.optOut === true || STOP.test(signed.body) || heldKind(signed.body) === 'stop' || signed.status === 'opt_out' ||
+    // "CODE stop": this only lifts the age limit, and incoming() judges it again with the campaign's own code.
+    (signed.body.match(/[a-z0-9]{4}(?=-[abcdu]-)/gi) ?? []).some((code) => heldKind(signed.body, code.toUpperCase()) === 'stop') ||
     input.message?.record?.status === 'opt_out'
   if ((!stop && at < nowMs - LIVE_WINDOW_PAST) || at > nowMs + LIVE_WINDOW_FUTURE) blocked('inbound-message-outside-live-window')
   const maxAge = stop ? Infinity : OBSERVATION_PAST

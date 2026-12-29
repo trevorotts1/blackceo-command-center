@@ -2,7 +2,7 @@ import './_isolated-db';
 import {describe,it} from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import {reportRoutes} from '../../src/lib/ad-to-text/receiver';
+import {heldNotice,reportRoutes} from '../../src/lib/ad-to-text/receiver';
 import {campaign,create,setup,digest,type Profile} from '../../src/lib/ad-to-text/store';
 import {command,lease,list,progress,submit} from '../../src/lib/ad-to-text/jobs';
 import {automations,incoming,register} from '../../src/lib/ad-to-text/events';
@@ -378,6 +378,8 @@ async function boardPage(db:Published['db']){
  try{
   const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
   (globalThis as {React?:unknown}).React=React;
+  // Loaded afresh, or it keeps the first caller's stubbed database.
+  delete require.cache[require.resolve('../../src/app/ad-to-text/board/page')];
   const Board=require('../../src/app/ad-to-text/board/page').default;
   return (renderToStaticMarkup(await Board()) as string).replace(/<!-- -->/g,'');
  }finally{Module._load=load;process.env=env;}
@@ -753,4 +755,62 @@ it('warns on the Archived screen when Edit then Archive left a bot on',()=>{
   assert.match(issueOf(x),/may still be on/);
   for(const html of screens(card(x)))assert.match(html,/may still be on/);
  }finally{x.db.close();}
+});
+
+describe('A held contact is shown whatever state the campaign is in',()=>{
+ // The box's report with nothing live: no route, so no per-campaign issue either.
+ const tell=(x:Published,ids:string[],extra:Record<string,unknown>={})=>{
+  nextMs();
+  // Twice: the board page's installation is a pilot, a separate report subject from p.
+  for(const pilot of [false,true])reportRoutes(x.db,{...p,pilotOnly:pilot},{pilot,contactDigest:digest('[]'),
+   observed:Date.now(),routes:[],inboundIssues:[],held:ids.map(campaignId=>({campaignId,observed:1})),...extra});
+ };
+ const times=(html:string)=>html.split('may be asking to stop').length-1;
+ const named=(x:Published)=>'Campaign: “Consultation” (Priority Code '+x.job.prefix+'). Your assistant is paused for that person';
+
+ it('shows it once on the board page and both screens, and drops it when the box does',async()=>{
+  const x=published();
+  try{
+   tell(x,[x.c.id]);
+   for(const status of ['Published','Paused','Needs attention','Built','Archived','Draft']){
+    x.db.prepare('UPDATE ats_campaign SET status=?,live=CASE WHEN ?=\'Published\' THEN live END').run(status,status);
+    for(const html of [await boardPage(x.db),...screens({...card(x),installationId:p.installationId})]){
+     assert.equal(times(html),1,status);
+     assert.ok(html.includes(named(x)),status);
+    }
+   }
+   tell(x,[]);
+   assert.equal(card(x).heldNotice,undefined);
+   assert.equal(times(await boardPage(x.db)),0);
+  }finally{x.db.close();}
+ });
+
+ it('is not shown a second time by the live campaign\'s own issue line',()=>{
+  const x=published();
+  try{
+   nextMs();
+   const {prefix,number,revision}=x.job;
+   reportRoutes(x.db,p,{pilot:false,contactDigest:digest('[]'),observed:Date.now(),
+    routes:[{campaignId:x.c.id,prefix,number,revision,expires:Date.now()+90000}],
+    inboundIssues:[{campaignId:x.c.id,revision,reason:'stop-unclear',observed:1}],held:[{campaignId:x.c.id,observed:1}]});
+   assert.equal(card(x).inboundIssue?.reason,'stop-unclear');
+   for(const html of screens({...card(x),installationId:p.installationId}))assert.equal(times(html),1);
+  }finally{x.db.close();}
+ });
+
+ it('stays inside one company, workspace and location, and refuses a malformed report',()=>{
+  const x=published();
+  try{
+   const theirs=create(x.db,{...p,companyId:'other'},{offer:'Their offer'});
+   tell(x,[theirs.id,'']);
+   assert.match(card(x).heldNotice??'',/^A customer’s text may be asking to stop\. Your assistant/);
+   tell(x,[x.c.id]);
+   for(const other of [{companyId:'other'},{workspaceId:'other'},{locationId:'other'}])
+    assert.equal(heldNotice(x.db,{...p,...other}),undefined);
+   for(const held of [{},[{campaignId:x.c.id,observed:1,text:'x'}],[{campaignId:x.c.id}],
+     [{campaignId:x.c.id,observed:1},{campaignId:x.c.id,observed:1}]])
+    assert.throws(()=>tell(x,[],{held}),{status:409});
+   assert.match(card(x).heldNotice??'',/Consultation/);
+  }finally{x.db.close();}
+ });
 });

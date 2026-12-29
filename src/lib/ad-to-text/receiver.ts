@@ -39,9 +39,19 @@ export function reportRoutes(db:DB,p:Profile,b:Record<string,unknown>){
     !seen.has(issue.campaignId+' '+issue.reason),denied,409);
    seen.add(issue.campaignId+' '+issue.reason);
   }
+  // Held contacts, by the box's own campaign id. These need no route: a hold outlasts one.
+  const held=b.held??[],named=new Set<string>();
+  requireThat(Array.isArray(held)&&held.length<=2000,denied,409);
+  for(const h of held){
+   requireThat(h&&Object.keys(h).sort().join(',')==='campaignId,observed'&&typeof h.campaignId==='string'&&
+     h.campaignId.length<=256&&Number.isSafeInteger(h.observed)&&h.observed>0&&h.observed<=b.observed&&
+     !named.has(h.campaignId),denied,409);
+   named.add(h.campaignId);
+  }
   db.prepare('DELETE FROM ats_inbound_issue WHERE subject=?').run(key);
-  for(const issue of b.inboundIssues)db.prepare('INSERT INTO ats_inbound_issue VALUES(?,?,?,?,?)')
-   .run(key,issue.campaignId,issue.revision,issue.reason,issue.observed);
+  const add=db.prepare('INSERT INTO ats_inbound_issue VALUES(?,?,?,?,?)');
+  for(const issue of b.inboundIssues)add.run(key,issue.campaignId,issue.revision,issue.reason,issue.observed);
+  for(const h of held)add.run(key,h.campaignId,0,'stop-held',h.observed);
  }
  db.prepare('INSERT OR REPLACE INTO ats_routes(subject,observed,data) VALUES(?,?,?)')
   .run(key,b.observed,JSON.stringify([...routes]));
@@ -54,6 +64,21 @@ export function requireRoute(db:DB,p:Profile,job:Record<string,unknown>){
  const match=row&&new Map<string,unknown[]>(JSON.parse(row.data)).get(String(job.campaignId));
  requireThat(match&&match[0]===job.revision&&match[1]===job.number&&match[2]===job.prefix&&
   typeof match[3]==='number'&&match[3]>now,'Waiting for a current private receiver and matching SMS route.',409);
+}
+
+// One notice for the installation, whatever state its campaigns are in. A campaign that is not
+// this company's, location's and workspace's own is never named.
+export function heldNotice(db:DB,p:Profile){
+ const rows=db.prepare("SELECT campaign FROM ats_inbound_issue WHERE subject=? AND reason='stop-held' ORDER BY campaign")
+  .all(subject(p)) as {campaign:string}[];
+ if(!rows.length)return;
+ const find=db.prepare('SELECT prefix,answers FROM ats_campaign WHERE id=? AND company=? AND location=? AND workspace=?');
+ const names=rows.flatMap(row=>{
+  const c=find.get(row.campaign,p.companyId,p.locationId,p.workspaceId) as {prefix:string;answers:string}|undefined;
+  return c?['“'+(JSON.parse(c.answers).offer||'New campaign')+'” (Priority Code '+c.prefix+')']:[];
+ });
+ return 'A customer’s text may be asking to stop.'+(names.length?' Campaign: '+names.join(', ')+'.':'')+
+  ' Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.';
 }
 
 export function inboundIssue(db:DB,p:Profile,campaign:string,revision:number){
