@@ -138,8 +138,8 @@ function view(c:Campaign){
 const HELD:Record<string,string>={
  hand_unpublished:'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off. The landing page may still be up: unpublish it by hand in the page editor.',
  bot_off_page_up:'Replies from Ad to Text are stopped, the assistant is off and the automation is unpublished in HighLevel. The page is still up: unpublish it by hand in the page editor.',
- not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Switch the bot off and unpublish the automation there by hand.",
- bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand.",
+ not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Press Pause again. Switch the bot off and unpublish the automation there by hand.",
+ bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Press Pause again. Switch the bot off and unpublish the automation there by hand.",
  not_stopped:"Replies from Ad to Text are stopped. The assistant is still on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand now. The page may still be up: unpublish it in the page editor.",
  bot_off_published:'Replies from Ad to Text are stopped and the assistant is off in HighLevel. The automation is still published there; unpublish it by hand. The page may still be up: unpublish it in the page editor.',
  // Followed by the names of the assistants that were not read back off.
