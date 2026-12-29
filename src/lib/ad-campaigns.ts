@@ -771,7 +771,8 @@ function loadCampaignEnvelopes(jobId: string): Skill75Envelope[] {
     rows = queryAll<{ metadata: string | null }>(
       `SELECT ta.metadata FROM task_activities ta
          JOIN tasks t ON t.id = ta.task_id
-        WHERE t.campaign_id = ? AND ta.metadata IS NOT NULL`,
+        WHERE t.campaign_id = ? AND ta.metadata IS NOT NULL
+        ORDER BY ta.rowid`,
       [jobId],
     );
   } catch {
