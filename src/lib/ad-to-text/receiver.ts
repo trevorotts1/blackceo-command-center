@@ -77,7 +77,7 @@ export function heldNotice(db:DB,p:Profile){
   const c=find.get(row.campaign,p.companyId,p.locationId,p.workspaceId) as {prefix:string;answers:string}|undefined;
   return c?['“'+(JSON.parse(c.answers).offer||'New campaign')+'” (Priority Code '+c.prefix+')']:[];
  });
- return 'A customer’s text may be asking to stop.'+(names.length?' Campaign: '+names.join(', ')+'.':'')+
+ return 'A customer’s text is on hold.'+(names.length?' Campaign: '+names.join(', ')+'.':' No campaign is live on that line.')+
   ' Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.';
 }
 
