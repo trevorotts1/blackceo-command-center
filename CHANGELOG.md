@@ -1,3 +1,7 @@
+## [v8.0.101] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.100
+
+- Merge pull request #1181 from trevorotts1/XMAS-CC-SECOND-CHECK-FIXES
+
 ## [Unreleased] - 2026-12-28 - Each caller waits its own time for a Funnel Studio move that is already running
 
 - `src/lib/funnel-studio-campaigns.ts`: a link's automatic move and the owner's press still share one engine run, but each now waits for its own limit (30 and 90 seconds). The owner is no longer cut off at the link's 30 seconds, and a link is no longer held for the owner's 90. The run is cut only when nobody waits for it any more, and the next one starts only after it is gone.
