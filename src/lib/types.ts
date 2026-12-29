@@ -419,7 +419,7 @@ export interface Task {
   // when no engine state is readable — UNDETERMINED, never a guess.
   // NOT a tasks column and NOT a TaskStatus: the 10-status manifest above
   // is untouched; this is a derived board-truth field like qc_heuristic_park.
-  engine_terminal?: 'DONE' | 'BLOCKED' | 'ABANDONED' | null;
+  engine_terminal?: 'DONE' | 'BLOCKED' | 'ABANDONED' | 'STOPPED' | null;
   // Item 19 — the plain-words park view for a parked engine run (Item 10's
   // state["park_status"] record: waiting on whom, what is needed, since
   // when — never the raw blocked reason). Computed per-row by the same

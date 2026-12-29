@@ -46,9 +46,9 @@ import { operatorPresentationRunDir } from '@/lib/presentation-run-roots';
 import { loadOperatorPresentationContract } from '@/lib/presentation-operator-contract';
 import type { UpsellElections } from '@/lib/presentation-phases';
 
-export type EngineTerminal = 'DONE' | 'BLOCKED' | 'ABANDONED';
+export type EngineTerminal = 'DONE' | 'BLOCKED' | 'ABANDONED' | 'STOPPED';
 
-const ENGINE_TERMINALS: readonly string[] = ['DONE', 'BLOCKED', 'ABANDONED'];
+const ENGINE_TERMINALS: readonly string[] = ['DONE', 'BLOCKED', 'ABANDONED', 'STOPPED'];
 
 /**
  * Item 10's `state["park_status"]` record, as written by the engine's
@@ -120,12 +120,75 @@ function rec(v: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** Parse one run dir's state.json. Null when absent or unreadable. */
+/**
+ * A run of the NEW slide maker (runner/): a folder with RUN.json, no
+ * state.json. Its states are asking, working, working_and_waiting_on_you,
+ * done and stopped_by_you (runner/run_folder.py RUN_STATES; runner/CONTRACT.md).
+ * Mapped onto the board's engine vocabulary without inventing a value:
+ *   done              -> terminal DONE
+ *   stopped_by_you    -> terminal STOPPED (the runner never starts it again)
+ *   asking, working_and_waiting_on_you -> parked, waiting on the person,
+ *                       in the runner's own words (run_folder.py _RIGHT_NOW)
+ *   working           -> running, not parked
+ * Null when the folder holds no RUN.json or it is unreadable.
+ */
+function readNewRunnerState(runDir: string): EngineRunState | null {
+  let raw: unknown;
+  try {
+    const runJson = path.join(runDir, 'RUN.json');
+    if (!existsSync(runJson)) return null;
+    raw = JSON.parse(readFileSync(runJson, 'utf8'));
+  } catch {
+    return null;
+  }
+  const run = rec(raw);
+  if (!run) return null;
+  const state = str(run.state);
+  const at = str(run.created);
+  const parked =
+    state === 'asking'
+      ? {
+          label: 'Still asking you questions',
+          needed: 'Finish the questions. Then tap Build it.',
+        }
+      : state === 'working_and_waiting_on_you'
+        ? {
+            label: 'Waiting for your answer',
+            needed:
+              'Answer the open question. Everything else keeps going, and the runner picks the answer up.',
+          }
+        : null;
+  return {
+    jobId: str(run.run),
+    terminal: state === 'done' ? 'DONE' : state === 'stopped_by_you' ? 'STOPPED' : null,
+    blocked: parked ? { phase: null, at } : null,
+    parkStatus: parked
+      ? {
+          park_class: 'client_action',
+          label: parked.label,
+          waiting_on: 'client',
+          needed: parked.needed,
+          phase: null,
+          since: at,
+          recorded_at: at,
+          auto_resume: false,
+          attempts_used: null,
+          attempts_cap: null,
+          by: 'runner/run_folder.py',
+        }
+      : null,
+    configurationPending: null,
+    resumeHistoryCount: 0,
+    updatedAt: at,
+  };
+}
+
+/** Parse one run dir's state.json (old slide maker) or RUN.json (new runner). Null when absent or unreadable. */
 export function readEngineRunState(runDir: string): EngineRunState | null {
   const statePath = path.join(runDir, 'state.json');
   let raw: unknown;
   try {
-    if (!existsSync(statePath)) return null;
+    if (!existsSync(statePath)) return readNewRunnerState(runDir);
     raw = JSON.parse(readFileSync(statePath, 'utf8'));
   } catch {
     return null;
@@ -360,7 +423,8 @@ export function getTaskEngineView(taskId: string): TaskEngineView {
   // mask it.
   if (!runDir && resolution.kind === 'unbound') {
     const operatorDir = operatorPresentationRunDir(taskId);
-    if (existsSync(path.join(operatorDir, 'state.json'))) {
+    // Old decks keep state.json; runs of the new slide maker keep RUN.json.
+    if (existsSync(path.join(operatorDir, 'state.json')) || existsSync(path.join(operatorDir, 'RUN.json'))) {
       runDir = operatorDir;
     }
   }

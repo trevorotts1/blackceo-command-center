@@ -1,24 +1,26 @@
 /**
- * PD-020 — resume with the department's engine and interpreter.
+ * PD-020 — resume with the department's slide maker scripts folder and interpreter.
  *
  * The defect: the board's resume ran whatever engine sat in the Command
  * Center directory under a hardcoded `python3`. A run started by the
- * department's materialized engine was resumed by the vendored copy, and an
- * operator repair receipt (tied to the hash of the dispatcher file that
- * issued it) was then refused by the engine that actually ran.
+ * department's materialized engine was resumed by the vendored copy.
  *
- * What this pins:
- *   1. the four-candidate engine order — PRESENTATION_ENGINE_SCRIPTS_DIR,
+ * What this pins, for the NEW slide maker (runner/, onboarding #5110 removed
+ * the old slide maker and its launcher):
+ *   1. the four-candidate scripts folder order — PRESENTATION_ENGINE_SCRIPTS_DIR,
  *      the run's own recorded `engine_origin.package_dir`, the department
- *      scripts folder under the OpenClaw workspace, the vendored copy last;
+ *      scripts folder under the OpenClaw workspace, the working directory
+ *      last — each counted only when it carries the new maker's runner
+ *      (runner/runner.py and runner/engine_switch.py, runner/engine_switch.py);
  *   2. a configured-but-wrong explicit path is a refusal, never a silent
- *      fallthrough to a different engine;
- *   3. a stored department folder still wins when the vendored copy exists;
+ *      fallthrough to a different folder;
+ *   3. a stored department folder still wins when the working directory carries one;
  *   4. the interpreter order — PRESENTATION_PIPELINE_INTERPRETER when it is
  *      an executable file, the department venv's Python, then `python3`;
- *   5. the version refusal: a chosen engine whose content digest differs
- *      from the digest the run recorded never spawns the launcher;
- *   6. the dispatch outcome names the folder and interpreter it used.
+ *   5. an old deck (state.json only) is refused before any folder is chosen:
+ *      the old slide maker is gone, it can only be started again as a new deck;
+ *   6. a parked new run (RUN.json) is started through the new maker's folder
+ *      and interpreter, and the outcome names both.
  *
  * The process spawn is the only stubbed seam; every resolver runs for real.
  */
@@ -81,13 +83,15 @@ function scratchDir(prefix: string): string {
   return dir;
 }
 
-/** A directory that can run the engine: presentation_job/launcher.py. */
+/** A scripts folder the new slide maker runs from: runner/runner.py + runner/engine_switch.py. */
 function engineDir(extraFiles: Record<string, string> = {}): string {
   const dir = scratchDir('engine');
-  fs.mkdirSync(path.join(dir, 'presentation_job'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'presentation_job', 'launcher.py'), '# stub launcher\n');
+  fs.mkdirSync(path.join(dir, 'runner', 'doors'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'runner', 'runner.py'), '# stub runner\n');
+  fs.writeFileSync(path.join(dir, 'runner', 'engine_switch.py'), '# stub switch\n');
+  fs.writeFileSync(path.join(dir, 'runner', 'doors', 'openclaw.py'), '# stub door\n');
   for (const [name, body] of Object.entries(extraFiles)) {
-    fs.writeFileSync(path.join(dir, 'presentation_job', name), body);
+    fs.writeFileSync(path.join(dir, 'runner', name), body);
   }
   return dir;
 }
@@ -171,12 +175,13 @@ describe('PD-020 engine directory: the four-candidate order', () => {
     const vendored = engineDir();
     const env = childEnv({ HOME: home });
     const dept = departmentScriptsDir(env);
-    fs.mkdirSync(path.join(dept, 'presentation_job'), { recursive: true });
-    fs.writeFileSync(path.join(dept, 'presentation_job', 'launcher.py'), '# dept launcher\n');
+    fs.mkdirSync(path.join(dept, 'runner'), { recursive: true });
+    fs.writeFileSync(path.join(dept, 'runner', 'runner.py'), '# dept runner\n');
+    fs.writeFileSync(path.join(dept, 'runner', 'engine_switch.py'), '# dept switch\n');
     expect(resolveEngineScriptsDirDetail(env, vendored)).toEqual({ dir: dept, source: 'department' });
   });
 
-  it('candidate 4: the vendored copy is last, and only when it carries the launcher', () => {
+  it('candidate 4: the working directory is last, and only when it carries the new runner', () => {
     const home = scratchDir('home');
     const vendored = engineDir();
     expect(resolveEngineScriptsDirDetail(childEnv({ HOME: home }), vendored)).toEqual({
@@ -185,14 +190,20 @@ describe('PD-020 engine directory: the four-candidate order', () => {
     });
     const empty = scratchDir('empty');
     expect(resolveEngineScriptsDirDetail(childEnv({ HOME: home }), empty)).toBeNull();
+    // presentation_job alone (the old package) is not a scripts folder the new maker runs from.
+    const oldOnly = scratchDir('old-only');
+    fs.mkdirSync(path.join(oldOnly, 'presentation_job'), { recursive: true });
+    fs.writeFileSync(path.join(oldOnly, 'presentation_job', 'state.py'), '# old package\n');
+    expect(resolveEngineScriptsDirDetail(childEnv({ HOME: home }), oldOnly)).toBeNull();
   });
 
   it('amendment: a state recording the department folder resumes with it even when the vendored copy exists', () => {
     const home = scratchDir('home');
     const env = childEnv({ HOME: home });
     const dept = departmentScriptsDir(env);
-    fs.mkdirSync(path.join(dept, 'presentation_job'), { recursive: true });
-    fs.writeFileSync(path.join(dept, 'presentation_job', 'launcher.py'), '# dept launcher\n');
+    fs.mkdirSync(path.join(dept, 'runner'), { recursive: true });
+    fs.writeFileSync(path.join(dept, 'runner', 'runner.py'), '# dept runner\n');
+    fs.writeFileSync(path.join(dept, 'runner', 'engine_switch.py'), '# dept switch\n');
     const vendored = engineDir();
     const resolved = resolveEngineScriptsDirDetail(env, vendored, { recordedPackageDir: dept });
     expect(resolved).toEqual({ dir: dept, source: 'state_origin' });
@@ -240,12 +251,15 @@ describe('PD-020 interpreter: the pipeline order', () => {
 
 describe('PD-020 engine identity', () => {
   it('the content digest covers .py/.json files and excludes the parity manifest', () => {
-    const dir = engineDir({
-      'a.py': 'A = 1\n',
-      'b.json': '{}\n',
-      'PARITY-MANIFEST.json': '{"generated":true}\n',
-      'README.md': 'not counted\n',
-    });
+    // The vendored presentation_job package layout (a presentation_job/ folder
+    // under the scripts dir). The new slide maker records no engine digest;
+    // this pins the identity helper the vendored package's engine still carries.
+    const dir = scratchDir('digest');
+    fs.mkdirSync(path.join(dir, 'presentation_job'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'presentation_job', 'a.py'), 'A = 1\n');
+    fs.writeFileSync(path.join(dir, 'presentation_job', 'b.json'), '{}\n');
+    fs.writeFileSync(path.join(dir, 'presentation_job', 'PARITY-MANIFEST.json'), '{"generated":true}\n');
+    fs.writeFileSync(path.join(dir, 'presentation_job', 'README.md'), 'not counted\n');
     const digest = enginePackageDigest(dir);
     expect(digest).toMatch(/^[0-9a-f]{64}$/);
     // Deterministic for identical bytes.
@@ -289,76 +303,66 @@ describe('PD-020 engine identity', () => {
   });
 });
 
-// ── 4. The resume: version refusal and the dispatch it names ────────────────
+// ── 4. The resume: the new maker's folder and interpreter, and the old deck ──
 
-describe('PD-020 resume with the recorded engine', () => {
-  const MISMATCH_TASK = 'pd020-mismatch';
-  const MATCH_TASK = 'pd020-match';
+describe('PD-020 resume with the new slide maker', () => {
+  const NEW_TASK = 'pd020-new';
+  const OLD_TASK = 'pd020-old';
   let chosen = '';
-  let mismatchDir = '';
-  let matchDir = '';
+  let newDir = '';
+  let oldDir = '';
 
   beforeAll(() => {
-    insertTask(MISMATCH_TASK);
-    insertTask(MATCH_TASK);
+    insertTask(NEW_TASK);
+    insertTask(OLD_TASK);
 
-    chosen = engineDir({ 'a.py': 'A = 1\n' });
+    chosen = engineDir();
     process.env.PRESENTATION_ENGINE_SCRIPTS_DIR = chosen;
 
-    const parked = {
-      job_id: 'job-parked',
-      terminal: 'BLOCKED',
+    newDir = makeRunDir(NEW_TASK);
+    fs.writeFileSync(path.join(newDir, 'RUN.json'), JSON.stringify({
+      run: `run-${NEW_TASK}`, title: 'PD-020 new deck', created: '2026-12-29T10:00:00-05:00',
+      state: 'working_and_waiting_on_you', asked: ['deck'], mode: 'standard', models: {},
+    }));
+    registerPresentationRun({ taskId: NEW_TASK, runRoot: newDir, runId: `run-${NEW_TASK}` });
+
+    oldDir = makeRunDir(OLD_TASK);
+    writeState(oldDir, {
+      job_id: 'job-old', terminal: 'BLOCKED',
       blocked: { phase: 'P4-RENDER', reason: 'engine diagnostic', at: '2026-10-03T09:00:00.000Z' },
       resume_history: [],
-    };
-
-    mismatchDir = makeRunDir(MISMATCH_TASK);
-    writeState(mismatchDir, {
-      ...parked,
       engine_origin: { package_dir: chosen, package_digest: 'ab'.repeat(32) },
     });
-    registerPresentationRun({ taskId: MISMATCH_TASK, runRoot: mismatchDir, runId: `run-${MISMATCH_TASK}` });
-
-    matchDir = makeRunDir(MATCH_TASK);
-    writeState(matchDir, {
-      ...parked,
-      engine_origin: {
-        package_dir: chosen,
-        package_digest: enginePackageDigest(chosen),
-      },
-    });
-    registerPresentationRun({ taskId: MATCH_TASK, runRoot: matchDir, runId: `run-${MATCH_TASK}` });
+    registerPresentationRun({ taskId: OLD_TASK, runRoot: oldDir, runId: `run-${OLD_TASK}` });
   });
 
   afterAll(() => {
     delete process.env.PRESENTATION_ENGINE_SCRIPTS_DIR;
   });
 
-  it('a different engine version refuses in plain words and never spawns', async () => {
+  it('an old deck (state.json only) is refused in the old-deck words and never spawns', async () => {
     launcherMock.launch.mockReset();
-    const outcome = await resumeParkedEngineRun(MISMATCH_TASK, { settleMs: 0 });
+    const outcome = await resumeParkedEngineRun(OLD_TASK, { settleMs: 0 });
     expect(outcome.kind).toBe('refused');
     if (outcome.kind !== 'refused') return;
-    expect(outcome.code).toBe('engine_version_mismatch');
+    expect(outcome.code).toBe('old_deck');
     expect(outcome.refusal).toBe(
-      'This build was started with a different engine version. Update this box, then press Resume again.',
+      'This deck was started by the older slide maker, which is no longer installed, so it must be started again as a new deck.',
     );
     expect(launcherMock.launch).not.toHaveBeenCalled();
   });
 
-  it('the matching engine resumes through the recorded folder and interpreter, and says so', async () => {
+  it('a parked new run resumes through the chosen folder and interpreter, and says so', async () => {
     launcherMock.launch.mockReset();
     launcherMock.launch.mockImplementation(async () => {
-      const state = JSON.parse(fs.readFileSync(path.join(matchDir, 'state.json'), 'utf8'));
-      state.terminal = null;
-      state.blocked = null;
-      state.resume_history = [{ at: '2026-10-03T10:00:00.000Z', by: 'cc-board-resume' }];
-      writeState(matchDir, state);
-      return { exitCode: 0, output: 'launcher: spawned engine pid 5150' };
+      const run = JSON.parse(fs.readFileSync(path.join(newDir, 'RUN.json'), 'utf8'));
+      run.state = 'working';
+      fs.writeFileSync(path.join(newDir, 'RUN.json'), JSON.stringify(run));
+      return { exitCode: 0, output: 'Started the run (process 5150).' };
     });
 
     const interpreter = resolvePipelineInterpreter(process.env).path;
-    const outcome = await resumeParkedEngineRun(MATCH_TASK, { settleMs: 0 });
+    const outcome = await resumeParkedEngineRun(NEW_TASK, { settleMs: 0 });
 
     expect(outcome.kind).toBe('resumed');
     if (outcome.kind !== 'resumed') return;
@@ -367,6 +371,6 @@ describe('PD-020 resume with the recorded engine', () => {
     expect(outcome.detail).toContain(chosen);
     expect(outcome.detail).toContain(interpreter);
     expect(launcherMock.launch).toHaveBeenCalledTimes(1);
-    expect(launcherMock.launch).toHaveBeenCalledWith(matchDir, chosen, interpreter);
+    expect(launcherMock.launch).toHaveBeenCalledWith(newDir, chosen, interpreter);
   });
 });
