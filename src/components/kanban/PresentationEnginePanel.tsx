@@ -18,9 +18,9 @@
  *   raw blocked reason never renders here: it is an engine diagnostic,
  *   and this panel is the client-safe surface the record was built for.
  *
- * The Resume action POSTs /api/presentations/[taskId]/resume, which calls
- * the engine's own launcher resume path and answers with the engine's
- * RESULTING state. This component never flips a status locally: it shows
+ * The Resume action POSTs /api/presentations/[taskId]/resume, which starts
+ * the new slide maker's runner on a parked run (or refuses an old deck in
+ * plain words) and answers with the run's RESULTING state. This component never flips a status locally: it shows
  * the server's outcome text (accepted / dispatched-pending / refused,
  * verbatim) and asks the parent card to refetch, so what the operator
  * sees next is the engine state, not a UI claim.
@@ -202,7 +202,7 @@ export function PresentationEnginePanel({
         </p>
       )}
 
-      {/* Item 19 — the resume action: the engine's own launcher path via
+      {/* Item 19 — the resume action: the slide maker's own start path via
           the resume route; the outcome text is the server's, verbatim. */}
       <div className="pt-1.5 mt-1 border-t border-sky-200/70" data-testid="presentation-resume-area">
         <button

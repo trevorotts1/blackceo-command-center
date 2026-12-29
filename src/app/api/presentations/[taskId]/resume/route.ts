@@ -1,25 +1,27 @@
 /**
  * POST /api/presentations/[taskId]/resume — Item 19 (FIX-PLAN).
  *
- * The board's resume action for a PARKED presentation engine run. It calls
- * the same resume path the engine honors (the launcher dispatch the on-box
- * poller uses for parked runs: presentation_job.launcher --resume, via
- * src/lib/presentation-engine-resume.ts) and reports the engine's
- * RESULTING state, read back from the run's state.json. It never writes
- * engine state and never moves the board task: a board-side status flip
- * would fabricate a state change for a card the board does not dispatch.
+ * The board's resume action for a PARKED presentation run. It calls the same
+ * resume path the on-box poller uses: for a new run (RUN.json) the new slide
+ * maker's door (runner.doors.openclaw start; the runner picks the run up),
+ * via src/lib/presentation-engine-resume.ts; a folder with only state.json
+ * was started by the old slide maker and is refused in plain words. It
+ * reports the run's RESULTING state, read back from RUN.json (or state.json
+ * on an old box). It never writes run state and never moves the board task:
+ * a board-side status flip would fabricate a state change for a card the
+ * board does not dispatch.
  *
  * Responses:
- *   200 { resumed: true,  detail, engine }  — the engine consumed the
+ *   200 { resumed: true,  detail, engine }  — the runner consumed the
  *          resume; `engine` is the fresh state read (park cleared, or a
- *          new park the engine recorded after consuming it).
- *   202 { resumed: false, dispatched: true, detail, engine } — the
- *          launcher spawned the engine but the state has not caught up
- *          yet; the card keeps reading the engine state, unchanged here.
+ *          new park the runner recorded after consuming it).
+ *   202 { resumed: false, dispatched: true, detail, engine } — the door
+ *          started the runner but the state has not caught up yet; the card
+ *          keeps reading the engine state, unchanged here.
  *   409 { resumed: false, code, error, engine } — a refusal, in plain
- *          words: unbound run, unavailable binding, no engine state,
- *          terminal run, not parked, launcher missing, or the launcher's
- *          own refusal output.
+ *          words: unbound run, unavailable binding, old deck (the old slide
+ *          maker is gone), no run state, terminal run, not parked, the new
+ *          runner missing, or the door's own refusal output.
  *   404 — the task does not exist in the active company's scope (the same
  *          PRES-009 predicate the sibling presentation reads use).
  */
