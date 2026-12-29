@@ -142,7 +142,7 @@ const HELD:Record<string,string>={
 // Why a build stopped, as the worker's fixed codes (87-ad-to-text-system/worker.py STOP_CODES). Only a
 // listed code is shown; anything else gets the generic line, and no worker text ever reaches the screen.
 export const STOP_SENTENCES:Record<string,string>={
- 'page-approval-needed':'Approve “Publish your Ad to Text landing page” in Command Center Approvals (if it is not listed, ask your assistant for it), then press Retry build within 60 minutes.',
+ 'page-approval-needed':'Approve “Publish your Ad to Text landing page” in Command Center Approvals (if it is not listed, ask your assistant for it), ask your assistant to confirm your approval, then press Retry build within 60 minutes.',
  'automation-publish-needed':'In Convert and Flow, turn on the automation’s Publish switch, then press Retry build.',
  'page-publish-needed':'In Convert and Flow, press Publish in the landing page editor (change no domain), then press Retry build; if it stops here again, do not press Publish twice.',
  'guard-key-needed':'In Convert and Flow, open the automation’s safety check step, set Authorization to Bearer Token with the saved key, press Save, then press Retry build.',

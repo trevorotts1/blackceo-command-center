@@ -24,7 +24,7 @@ const scope={origin:p.commandOrigin,installationId:p.installationId,tenantId:p.t
 const keys=Object.fromEntries(['PORTAL','WRITER','EVENT','HISTORY','VISIT','REVIEW','DISPATCH','LAUNCH'].map(r=>[r,sha('key:'+r)]));
 const GENERIC=/^The \w+ step stopped\. Your saved work is safe\. Ask your assistant to review it\./;
 const SENTENCES:Record<string,RegExp>={
- 'page-approval-needed':/^Approve “Publish your Ad to Text landing page”.*press Retry build within 60 minutes\.$/,
+ 'page-approval-needed':/^Approve “Publish your Ad to Text landing page”.*ask your assistant to confirm your approval, then press Retry build within 60 minutes\.$/,
  'automation-publish-needed':/^In Convert and Flow, turn on the automation’s Publish switch, then press Retry build\.$/,
  'page-publish-needed':/^In Convert and Flow, press Publish in the landing page editor.*do not press Publish twice\.$/,
  'guard-key-needed':/safety check step.*Bearer Token.*press Retry build\.$/,
