@@ -388,20 +388,35 @@ const HARMLESS = new Set(harmless.split(/\s+/).filter(word => word && !NEVER.has
 const tokens = flat => (flat.match(new RegExp(`[a-z']+|[0-9]+|(?:(?!${MARK})[^ a-z0-9'])+`, 'gu')) || [])
   .map(word => word.replace(/^'+|'+$/g, '')).filter(Boolean);
 
-/** At least one word, and every one a number or a harmless word. */
-function known(flat) {
+// A campaign's approved ad text brings its own words and default goal wording, for that campaign only. Never a
+// no-word, a going-away word or a word about texting.
+const GOAL_PHRASES = ['find out']; // "How can I find out if I qualify?"; "out" alone stays never-harmless
+const NOT_OFFER = new Set([...NEVER, ...NO_WORDS, ...SHORT_WORDS, ...SIGNAL_WORDS,
+  ...('go goes going gone close closed closing finish finished finishing reply replies replying respond responding '
+    + 'email emails').split(' ')]);
+const offerWord = word => /^[a-z']*[a-z][a-z']*$/.test(word) && !NOT_OFFER.has(word) && !word.endsWith("n't")
+  && ![...SIGNAL_STARTS, ...CONTACT_STARTS].some(start => word.startsWith(start));
+
+/** At least one word, and every one a number, a harmless word or one of the approved ad text's own. */
+function known(flat, adText) {
+  const ad = words(cleaned(adText));
+  for (const phrase of GOAL_PHRASES) {
+    const edged = new RegExp(`(?<![a-z'])${phrase}(?![a-z'])`, 'g');
+    if (ad.search(edged) >= 0) flat = flat.replace(edged, ' ');
+  }
+  const own = new Set(tokens(ad).filter(offerWord));
   const found = tokens(flat);
-  return found.length > 0 && found.every(word => /^[0-9]+$/.test(word) || HARMLESS.has(word));
+  return found.length > 0 && found.every(word => /^[0-9]+$/.test(word) || HARMLESS.has(word) || own.has(word));
 }
 
 /** "stop" is recorded; "asked" and "unsure" hold the contact; "ordinary" is answered. The whole text is
  * judged, and each line and sentence on its own; the strictest answer wins. A sentence alone records a
  * stop only where main's own rule records the whole text. isKnown also holds any text with a word that is
- * not harmless.
- * @param {unknown} body @param {boolean} [isKnown] @returns {'stop'|'asked'|'unsure'|'ordinary'} */
-export function verdict(body, isKnown = true) {
+ * not harmless, or in the campaign's approved ad text.
+ * @param {unknown} body @param {boolean} [isKnown] @param {string} [adText] @returns {'stop'|'asked'|'unsure'|'ordinary'} */
+export function verdict(body, isKnown = true, adText = '') {
   if (typeof body !== 'string') return 'ordinary';
-  const whole = judge(body, isKnown), parts = body.split(BOUNDARY);
+  const whole = judge(body, isKnown, adText), parts = body.split(BOUNDARY);
   if (parts.length === 1) return whole;
   let worst = STRICTEST[Math.min(...parts.filter(part => part.trim()).map(part => STRICTEST.indexOf(judge(part, false))), 3)];
   if (worst === 'stop' && !MAIN.test(body)) worst = 'asked';
@@ -409,10 +424,10 @@ export function verdict(body, isKnown = true) {
 }
 
 /** @returns {'stop'|'asked'|'unsure'|'ordinary'} */
-function judge(body, isKnown) {
+function judge(body, isKnown, adText = '') {
   const plain = cleaned(body);
   if (optedOut(body)) return MAIN.test(body) || ALONE.test(bare(words(foreignAsWord(plain)))) ? 'stop' : 'asked';
-  return MAIN.test(body) || signal(words(plain)) || (isKnown && !known(words(plain))) ? 'unsure' : 'ordinary';
+  return MAIN.test(body) || signal(words(plain)) || (isKnown && !known(words(plain), adText)) ? 'unsure' : 'ordinary';
 }
 
 // Punctuation and brackets; not emoji, which say something on their own.
@@ -423,8 +438,8 @@ export const CODE_LABEL = "Here's my priority code:";
 
 /** The verdict on what the customer wrote. The ad's code is taken out, with the punctuation around it and
  * the fixed label, and the rest is judged as if neither had been there. The code excuses nothing the customer
- * wrote: the known-word rule is lifted only when no word is left, or when what is left is exactly the approved
- * ad text, so the ad's own first text is never held for an unknown word.
+ * wrote. The approved ad text's words are harmless for its campaign. Exactly that text beside its code is held
+ * only if the opt-out rule itself reads it as a request, so the ad's own first text is never held.
  * @param {unknown} body @param {string} [prefix] the route's four-character code prefix, if known
  * @param {unknown} [adText] the campaign's approved customer message
  * @returns {'stop'|'asked'|'unsure'|'ordinary'} */
@@ -434,10 +449,14 @@ export function heldKind(body, prefix, adText) {
   const [gap, edge] = ['[ \\t\\r\\n\\xa0]', '[^ \\t\\r\\n\\xa0]']; // spelled out: \s differs from Python's
   const around = `(?:(?<!${edge})${MARK}+${gap}+)*${MARK}*${code}${MARK}*(?:${gap}+${MARK}+(?!${edge}))*`;
   const rest = body.replace(new RegExp(around, 'giu'), ' ');
-  if (rest === body) return verdict(body);
+  const ad = typeof adText === 'string' ? adText : '';
+  if (rest === body) return verdict(body, true, ad);
   const label = CODE_LABEL.slice(0, -1).replaceAll("'", "['\u2018\u2019]?").split(' ').join(`${gap}+`); // any apostrophe or none
   const own = rest.replace(new RegExp(`${label}(?:${gap}*:)?`, 'giu'), ' '); // colon or not
   const flat = words(cleaned(own));
-  const approved = typeof adText === 'string' && words(cleaned(adText)) === flat;
-  return verdict(own, tokens(flat).length > 0 && !approved);
+  if (ad && words(cleaned(ad)) === flat) {
+    const kind = verdict(own, false);
+    return kind === 'unsure' ? 'ordinary' : kind; // "Junk removal": the owner's own words
+  }
+  return verdict(own, tokens(flat).length > 0, ad);
 }

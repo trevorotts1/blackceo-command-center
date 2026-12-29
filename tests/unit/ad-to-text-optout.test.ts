@@ -158,11 +158,32 @@ test('only the exact approved ad text is answered with an unknown word',()=>{
  const ad='Hi! I saw your ad about zzqx roofing. How can I find out if I qualify?';
  assert.equal(heldKind(`${ad}\n${adLine}`,'BR7K',ad),'ordinary');
  assert.equal(heldKind(`  ${ad.toUpperCase()} \n\n${adLine}`,'BR7K',ad),'ordinary');
- for(const body of [ad,`${ad} zzqx\n${adLine}`,`${ad}\nbuzz somebody else\n${adLine}`,`${ad.replace('zzqx','zzqy')}\n${adLine}`])
+ for(const body of [`${ad} zzqz\n${adLine}`,`${ad}\nbuzz somebody else\n${adLine}`,`${ad.replace('zzqx','zzqy')}\n${adLine}`])
   assert.equal(heldKind(body,'BR7K',ad),'unsure',body);
  assert.equal(heldKind(`stop texting me\n${adLine}`,'BR7K','stop texting me'),'stop');
  const campaign={companyId:'c',locationId:'l',campaignId:'k',revision:1,prefix:'BR7K',number:'+12025550123',answers:{draft:ad}};
  const state={authenticated:true,suppressed:false,replyPermitted:true,optOut:false,duplicate:false,campaignActive:true};
  assert.notEqual(evaluateInbound({companyId:'c',locationId:'l',to:campaign.number,channel:'SMS',direction:'inbound',
   messageId:'m',contactId:'p',conversationId:'t',body:`${ad}\n${adLine}`},campaign,state).reason,'suppressed-or-permission-unknown');
+});
+
+test("the campaign's own words and goal wording count for that campaign only",()=>{
+ const ad='Hi! I saw your ad about zzqx roofing. How can I find out if I qualify?';
+ for(const body of ['how much is zzqx roofing','can i find out how much',ad,`can i find out how much\n${adLine}`]){
+  assert.equal(heldKind(body,'BR7K',ad),'ordinary',body);
+  assert.equal(heldKind(body,'BR7K'),'unsure',body);
+  assert.equal(heldKind(body,'BR7K','Hi! Can you tell me more?'),'unsure',body);
+ }
+ const words=('no not never out off stop quit leave goodbye bye done gone finished forget lose cancel remove text message '
+  +'call number phone list reply contact wrong who dont won\'t \u{1f44b}').split(' ');
+ for(const word of words) assert.equal(heldKind(word,'BR7K',`zzqx ${words.join(' ')}`),heldKind(word,'BR7K'),word);
+});
+
+test("the ad's own text is answered when the offer trips the screen",()=>{
+ for(const offer of ['junk removal','a free legal consultation','our spam call blocker']){
+  const ad=`Hi! I saw your ad about ${offer}. How can I buy it?`;
+  assert.equal(verdict(ad),'unsure',ad);
+  assert.equal(heldKind(`${ad}\n${adLine}`,'BR7K',ad),'ordinary',ad);
+  assert.equal(heldKind(`${ad} zzqz\n${adLine}`,'BR7K',ad),'unsure',ad);
+ }
 });
