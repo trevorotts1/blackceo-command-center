@@ -30,6 +30,7 @@ appointment
 are
 area
 around
+asap
 ask
 at
 available
@@ -129,6 +130,7 @@ esposo
 esta
 estacionamiento
 estan
+estimate
 evening
 evenings
 example
@@ -143,6 +145,7 @@ filled
 find
 fine
 finished
+five
 floor
 follow
 for
@@ -221,6 +224,7 @@ jane
 january
 join
 just
+k
 kids
 kitchen
 know
@@ -384,6 +388,7 @@ saturday
 saw
 say
 says
+schedule
 school
 se
 see
@@ -400,6 +405,7 @@ si
 sign
 silver
 sink
+six
 size
 small
 smaller
@@ -441,6 +447,7 @@ then
 there
 think
 this
+three
 thursday
 ticket
 tickets
@@ -452,6 +459,7 @@ to
 todavia
 today
 tomorrow
+tonight
 too
 transfer
 tres
@@ -472,6 +480,7 @@ vemos
 very
 vi
 video
+visit
 vivo
 voicemail
 voy
@@ -486,6 +495,7 @@ we
 we're
 webinar
 website
+wednesday
 week
 weekend
 went
@@ -510,12 +520,14 @@ y
 ya
 yeah
 year
+yep
 yes
 yesterday
 yet
 yoga
 you
 your
+yup
 zelle
 zip
 zoom

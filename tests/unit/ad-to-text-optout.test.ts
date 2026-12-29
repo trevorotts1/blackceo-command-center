@@ -129,7 +129,7 @@ test('the inbound gate uses the shared rule',()=>{
 test('a word off the harmless list is never answered',async()=>{
  const {default:list}=await import('../../src/lib/ad-to-text/harmless-words.mjs');
  // The same bytes as onboarding's crm/harmless-words.txt, which pins this hash too.
- assert.equal(createHash('sha256').update(list).digest('hex'),'56f81cf1e39c60940d64db091a1a9a349a93c03ca18a0ba36823a2976b449319');
+ assert.equal(createHash('sha256').update(list).digest('hex'),'a04120579ba42a606d9517c7bbd09b36e44eda07e9e380ca6c36b3253ee61f24');
  for(const body of ['please stop texting me','leave me alone','wrong number','take me off this list','opt me out']){
   assert.notEqual(verdict(body),'ordinary',body);
   assert.notEqual(heldKind(`${body}\nHere's my priority code: BR7K-A-TEST234567`,'BR7K'),'ordinary',body);
