@@ -125,14 +125,21 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
  // spellings (2 standard, 20 custom-provider) and fail closed on conflict/unknown.
  if (['messageType','messageTypeId','messageTypeString'].some(k => b[k] !== undefined) && smsMessageTypeId(b) === null) return ignore;
  const stop=b.optOut===true||heldKind(String(b.body))==='stop';
- if(b.pilot!==(p.pilotOnly===true)||(!historical&&(provider!=='ghl'||(!stop&&at<now-120000)||at>now+5000)))return ignore;
+ // A stop copied while the location was a pilot still counts after the move to production.
+ if(typeof b.pilot!=='boolean'||(!stop&&b.pilot!==(p.pilotOnly===true))||
+   (!historical&&(provider!=='ghl'||(!stop&&at<now-120000)||at>now+5000)))return ignore;
  if(typeof b.campaignId!=='string'||!Number.isSafeInteger(b.revision))return ignore;
  const target=campaign(db,p,b.campaignId);
- const original=db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(target.id,b.revision) as Run|undefined;
- if(!original||!jobAuthorized(p,target,original))return ignore;
+ const stopText=heldKind(b.body,target.prefix)==='stop',asksStop=stopText||b.optOut===true;
+ // A stop needs no current approval or revision, only a line this campaign was installed on.
+ const original=(asksStop
+  ? db.prepare("SELECT * FROM ats_run WHERE campaign=? AND json_extract(job,'$.command')='install' AND json_extract(job,'$.number')=?")
+    .get(target.id,String(b.to))
+  : db.prepare('SELECT * FROM ats_run WHERE campaign=? AND revision=?').get(target.id,b.revision)) as Run|undefined;
+ if(!original||(!asksStop&&!jobAuthorized(p,target,original)))return ignore;
  const plan=JSON.parse(original.job);
  if(plan.command!=='install'||b.to!==plan.number)return ignore;
- if(b.direction!=='inbound'||b.channel!=='SMS'||!p.lines.includes(String(b.to)))return ignore;
+ if(b.direction!=='inbound'||b.channel!=='SMS'||(!asksStop&&!p.lines.includes(String(b.to))))return ignore;
  // Signed readbacks can withdraw an outstanding claim even on a code-free follow-up.
  if(!historical && signedUntil>now && (!sameOperator(p,b)||b.replyPermitted!==true||b.suppressed||b.optOut)){
   revokeHandoff(db,p,contact);
@@ -145,8 +152,7 @@ export function incoming(db:DB,p:Profile,b:Input,signedUntil=0) {
    acquired=? WHERE location=? AND contact=? AND campaign=? AND thread=? AND acquired<=?`)
    .run(at,location,contact,target.id,thread,at);
  }
- const stopText=heldKind(b.body,plan.prefix)==='stop';
- if(stopText||b.optOut===true||b.suppressed===true){
+ if(asksStop||b.suppressed===true){
   if(!historical){
    // A standing stop keeps its source: the Do Not Disturb flag our own block sets arrives on the
    // customer's next text. With nothing stored, a record made only from a flag is a person's.

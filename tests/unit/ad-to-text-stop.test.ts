@@ -364,6 +364,68 @@ describe('Ad to Text owner stop',()=>{
  });
 });
 
+describe('A STOP needs no current approval or revision',()=>{
+ type Published=ReturnType<typeof published>;
+ const send=(x:Published,extra:Record<string,unknown>={},by:Profile=p)=>incoming(x.db,by,{campaignId:x.c.id,
+  revision:x.job.revision,locationId:p.locationId,contactId:'person',conversationId:'thread',provider:'ghl',pilot:false,
+  atMs:Date.now(),messageId:'later',channel:'SMS',direction:'inbound',body:'STOP',to:p.lines[0],replyPermitted:false,
+  suppressed:false,optOut:false,owner:'none',...extra}).decision;
+ const rows=(x:Published)=>x.db.prepare(`SELECT o.location,o.contact,o.owner,s.source FROM ats_owner o
+  LEFT JOIN ats_stop_source s USING(location,contact)`).all();
+ const messages=(x:Published)=>x.db.prepare('SELECT count(*) FROM ats_message').pluck().get();
+ const recorded=[{location:'demo',contact:'person',owner:'suppressed',source:'customer'}];
+ const assigned=[{location:'demo',contact:'person',owner:'native_ghl',source:null}];
+ const renewed={...p,permissionRevision:'second'};
+ type Case={by?:Profile;extra?:Record<string,unknown>;first?:(x:Published)=>void};
+ for(const [name,{by,extra,first}] of Object.entries<Case>({
+  'a renewed grant':{by:renewed},
+  'a disabled account':{by:{...p,enabled:false}},
+  'a line that was moved':{by:{...p,lines:['+12025550199']}},
+  'a changed domain':{by:{...p,domain:'other.example'}},
+  'a revision with no run':{extra:{revision:99}},
+  'the pilot copy after the move to production':{by:renewed,extra:{pilot:true}},
+  'a paused campaign under a renewed grant':{by:renewed,first:x=>{x.pause(renewed);}},
+  'an archived campaign under a renewed grant':{by:renewed,first:x=>{x.pause();x.hold();x.act('archive');}},
+  'the CRM opt-out record under a renewed grant':{by:renewed,extra:{body:'what time?',optOut:true,suppressed:true}},
+ })){
+  it('records it once for that contact under '+name,()=>{
+   const x=published();
+   try{
+    first?.(x);
+    assert.equal(send(x,extra,by),'ignore');
+    send(x,{...extra,messageId:'again'},by);
+    // A pause has already handed the contact to a person, and that hold stays under the stop.
+    // A CRM flag alone is nobody's own words, so only a person can lift it.
+    assert.deepEqual(rows(x),[{...recorded[0],...(first?{owner:'human-suppressed'}:{}),
+     ...(extra?.optOut?{source:'person'}:{})}]);
+   }finally{x.db.close();}
+  });
+ }
+ it('still refuses anything that is not a stop from the old approval',()=>{
+  const x=published();
+  try{
+   const before=messages(x),code=x.job.prefix+'-A-6QX9T4K2MP';
+   for(const extra of [{body:code,replyPermitted:true},{body:'what time?',replyPermitted:true},{body:'what time?',suppressed:true}]){
+    assert.equal(send(x,extra,renewed),'ignore');
+    assert.equal(send(x,{...extra,revision:99}),'ignore');
+   }
+   assert.deepEqual([rows(x),messages(x)],[assigned,before]);
+  }finally{x.db.close();}
+ });
+ it('keeps the contact, location and line checks in front of a stop',()=>{
+  const x=published();
+  try{
+   assert.throws(()=>send(x,{locationId:'other'},renewed),/Invalid message/);
+   for(const other of [{locationId:'other'},{companyId:'other'},{workspaceId:'other'}])
+    assert.throws(()=>send(x,{locationId:other.locationId??p.locationId},{...renewed,...other}),{status:404});
+   assert.throws(()=>send(x,{},{...renewed,pilotOnly:true,pilotContactIds:['someone-else']}),{status:403});
+   for(const extra of [{to:'+12025550199'},{to:undefined},{direction:'outbound'},{channel:'Email'},{provider:'other'}])
+    assert.equal(send(x,extra,renewed),'ignore');
+   assert.deepEqual(rows(x),assigned);
+  }finally{x.db.close();}
+ });
+});
+
 describe('A renewed grant may stop, it may not start again',()=>{
  const renewed={...p,permissionRevision:'second'};
  const REVIEW={status:409,message:'This installation needs a fresh account review.'};
