@@ -9,6 +9,9 @@ export type Session = {
   inboundIssue?: {reason: 'delivery_readback_missing'; observed: number};
   liveRevision?: number;
   contactsHeld?: boolean;
+  handUnpublished?: boolean;
+  notChecked?: boolean;
+  lastChecked?: number;
   handoffs?: {id:string;state:string;due:number;assignee:string;overdue:number}[];
   companyId: string; locationId: string; workspaceId: string; companyName: string;
   userId?: string; locationName?: string; boardUrl?: string;

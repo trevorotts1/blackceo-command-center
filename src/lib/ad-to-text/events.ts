@@ -6,7 +6,7 @@ import {smsMessageTypeId} from './sms-trigger';
 import {extractTriggerIdentity} from './workflow-runtime-output';
 import { type DB, type Profile, type Run, type Campaign, campaign, digest, fixedOffsetMinutes, permitsNativeResponder, requireThat } from './store';
 
-import {jobAuthorized,gateKey,bindingDigest} from './jobs';
+import {jobAuthorized,gateKey,bindingDigest,handUnpublished,automationChecked} from './jobs';
 
 type Input = Record<string,unknown>;
 export function field(v:unknown){
@@ -75,17 +75,22 @@ export function register(db:DB,p:Profile,b:Input){
  }).immediate();
  return {accepted:true};
 }
-// The box writer's status check: which automations are live, and which one it read back as unpublished.
+// The box writer's status check: which automations are live, which it read back as published, and which as not.
 export function automations(db:DB,p:Profile,b:Input){
  const live=db.prepare(`SELECT r.* FROM ats_campaign c JOIN ats_run r ON c.live=r.id AND r.campaign=c.id
   WHERE c.company=? AND c.location=? AND c.workspace=?`).all(p.companyId,p.locationId,p.workspaceId) as Run[];
+ if(b.checked!==undefined){
+  requireThat(Array.isArray(b.checked),'Missing reference.');
+  for(const r of live)if((b.checked as unknown[]).includes(r.id))automationChecked(db,r.id);
+  return {ok:true};
+ }
  if(b.unpublished===undefined)return {ok:true,automations:live.map(r=>({job:JSON.parse(r.job),bindings:JSON.parse(r.bindings)}))};
  const id=field(b.unpublished),run=live.find(r=>r.id===id),now=Date.now();
  // A report for a run that is no longer live changes nothing.
  if(!run)return {ok:true,applied:false};
  db.prepare("UPDATE ats_owner SET owner='human',acquired=? WHERE campaign=? AND owner IN ('native_ghl','openclaw_inbound')").run(now,run.campaign);
- db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,issue=?,updated=? WHERE id=?").run(
-  'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off. The landing page may still be up: unpublish it by hand in the page editor.',now,run.id);
+ db.prepare("UPDATE ats_run SET status='Needs attention',dirty=1,updated=? WHERE id=?").run(now,run.id);
+ handUnpublished(db,run.campaign,run.id);
  db.prepare("UPDATE ats_campaign SET live=NULL,status=CASE WHEN status IN ('Published','Verified') THEN 'Needs attention' ELSE status END,updated=? WHERE id=?").run(now,run.campaign);
  return {ok:true,applied:true};
 }

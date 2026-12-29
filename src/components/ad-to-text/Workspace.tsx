@@ -97,7 +97,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
             setSession(value => value.draft.id !== next.draft.id ? value :
               value.draft.revision === next.draft.revision && draftRef.current.revision === next.draft.revision &&
               value.draft.status.toLowerCase() === 'draft' && next.draft.status.toLowerCase() === 'draft'
-              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue } : { ...value, inboundIssue: undefined });
+              ? { ...value, liveRevision: next.liveRevision, inboundIssue: next.inboundIssue, run: next.run, contactsHeld: next.contactsHeld, handUnpublished: next.handUnpublished } : { ...value, inboundIssue: undefined });
           } else { draftRef.current = next.draft; setSession(next); }
         }
       } catch (reason) {
@@ -388,7 +388,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
         </section>
       </div>
       <TransferStatus {...{ session, busy, decide }} />
-      {(session.liveRevision || session.contactsHeld) && <button type="button" disabled={busy || conflict} onClick={() => {
+      {(session.liveRevision || session.contactsHeld || session.handUnpublished) && <button type="button" disabled={busy || conflict} onClick={() => {
         if(window.confirm('Pause the current version? New enrollments stop and active conversations go to a human. Pause separately placed ads yourself. Your draft stays saved.'))
           void manage('pause');
       }}>Pause current version</button>}

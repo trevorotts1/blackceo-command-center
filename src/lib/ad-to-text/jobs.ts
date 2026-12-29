@@ -134,6 +134,7 @@ function view(c:Campaign){
 }
 // What HighLevel may still be doing after a stop (see the pauseState report in progress()).
 const HELD:Record<string,string>={
+ hand_unpublished:'The automation is no longer published in HighLevel. Replies from Ad to Text are stopped. Press Pause to switch the assistant off. The landing page may still be up: unpublish it by hand in the page editor.',
  bot_off_page_up:'Replies from Ad to Text are stopped, the assistant is off and the automation is unpublished in HighLevel. The page is still up: unpublish it by hand in the page editor.',
  not_told:"Replies from Ad to Text are stopped. HighLevel has not been told yet, so the assistant may still be on there and people already in the campaign may still get replies until it's switched off. Switch the bot off and unpublish the automation there by hand.",
  bot_unknown:"Replies from Ad to Text are stopped. The assistant may still be on in HighLevel; people already in the campaign may still get replies until it's switched off there. Switch the bot off and unpublish the automation there by hand.",
@@ -142,14 +143,28 @@ const HELD:Record<string,string>={
 };
 // Read back by the worker as bot off and automation unpublished. Only these clear the notice.
 const CONFIRMED_OFF=['off','bot_off_unfinished'];
+function stopRow(db:DB,campaignId:string){
+ return db.prepare("SELECT e.runId,e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
+  .get(campaignId) as {runId:string;data:string}|undefined;
+}
 function stopNote(db:DB,campaignId:string):string|undefined{
- const row=db.prepare("SELECT e.data FROM ats_events e JOIN ats_run r ON r.id=e.runId WHERE r.campaign=? AND e.eventId='owner-stop'")
-  .get(campaignId) as {data:string}|undefined;
+ const row=stopRow(db,campaignId);
  return row&&JSON.parse(row.data).hold;
 }
 function setStopNote(db:DB,campaignId:string,runId:string,hold?:string){
  db.prepare("DELETE FROM ats_events WHERE eventId='owner-stop' AND runId IN (SELECT id FROM ats_run WHERE campaign=?)").run(campaignId);
  if(hold)db.prepare('INSERT INTO ats_events VALUES(?,?,?,?)').run(runId,'owner-stop',JSON.stringify({hold}),Date.now());
+}
+// Only for a run that was live at this moment: Pause falls back to the run this note names.
+export function handUnpublished(db:DB,campaignId:string,runId:string){setStopNote(db,campaignId,runId,'hand_unpublished');}
+// When the automation was last proven published: the publish read-back, then the box's status reads.
+export function automationChecked(db:DB,runId:string){
+ db.prepare("INSERT OR REPLACE INTO ats_events VALUES(?,'automation-checked','{}',?)").run(runId,Date.now());
+}
+function proof(db:DB,liveRunId:string|null){
+ const row=liveRunId?db.prepare("SELECT atMs FROM ats_events WHERE runId=? AND eventId='automation-checked'")
+  .get(liveRunId) as {atMs:number}|undefined:undefined;
+ return {lastChecked:row?.atMs,notChecked:!!liveRunId&&!(row&&Date.now()-row.atMs<=15*60_000)};
 }
 // Contacts the assistant still answers. An update that ended unpublished clears live but keeps them.
 function contactsHeld(db:DB,campaignId:string){
@@ -186,7 +201,8 @@ export function list(db:DB,p:Profile,id:string|null,csrf:string){
  const note=c.live?undefined:stopNote(db,c.id),notice=note?HELD[note]:undefined;
  return {companyId:p.companyId,userId:digest(p.ownerSubject),workspaceId:p.workspaceId,locationId:p.locationId,companyName:p.companyName,
   locationName:p.locationName,requiresNativeTranslation:permitsNativeResponder(p),pilotEveryMessage:p.pilotOnly===true && p.pilotEveryMessage===true,boardUrl:'/tasks/all',csrf,lines:p.lines,domain:p.domain,calendars:p.calendars,guideBase:p.guideBase,
-  campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
+  ...proof(db,c.live),handUnpublished:note==='hand_unpublished',
+  campaigns:rows.map(x=>({id:x.id,revision:x.revision,status:['Published','Verified'].includes(x.status)&&proof(db,x.live).notChecked?'Not checked':x.status,name:JSON.parse(x.answers).offer||'New campaign'})),
   liveRevision:liveJob?.revision,contactsHeld:contactsHeld(db,c.id),inboundIssue:liveJob ? inboundIssue(db,p,c.id,liveJob.revision) : undefined,handoffs:pendingHandoffs(db,c),draft:view(c),run:r&&(notice||jobAuthorized(p,c,r))?{held:!!notice,id:r.id,planDigest:JSON.parse(r.job).planDigest,status:r.status,stages:JSON.parse(r.stages),issue:notice?[notice,r.issue].filter(Boolean).join(' '):r.issue,kit:r.status==='Verified'&&c.status==='Verified'&&c.live===r.id?JSON.parse(r.kit):undefined}
    :notice?{held:true,id:'',planDigest:'',status:c.status,stages:{},issue:notice,kit:undefined}:undefined};
 }
@@ -519,7 +535,8 @@ function act(db:DB,p:Profile,b:Body){
   const allowed:Record<string,string[]>={pause:['Published','Verified','Needs attention','Draft','Built'],archive:['Paused','Published','Verified','Draft','Needs attention'],restore:['Archived'],resume:['Paused'],rollback:['Paused']};
   requireThat(Object.hasOwn(allowed,cmd)&&allowed[cmd].includes(c.status),'Choose an action available for this campaign.',409);
   requireThat(!r||r.untilMs<Date.now(),'Wait for the previous installer to stop.',409);
-  let source=linked(db,c,c.live)||r;
+  let source=linked(db,c,c.live)||r
+   ||(cmd==='pause'&&stopNote(db,c.id)==='hand_unpublished'?linked(db,c,stopRow(db,c.id)!.runId):undefined);
   if(cmd==='rollback')source=db.prepare("SELECT * FROM ats_run WHERE campaign=? AND status='Verified' AND revision<? AND json_extract(job,'$.command')='install' ORDER BY revision DESC LIMIT 1").get(c.id,r?JSON.parse(r.job).revision:c.revision) as Run|undefined;
   if(!source && ['archive','restore'].includes(cmd)){
     db.prepare("UPDATE ats_campaign SET revision=revision+1,status=?,updated=? WHERE id=?").run(cmd==='archive'?'Archived':'Draft',Date.now(),c.id);
@@ -664,11 +681,12 @@ export function progress(db:DB,p:Profile,b:Body){
   db.prepare('UPDATE ats_campaign SET live=? WHERE id=?').run(r.id,c.id);
   // A new approved publish turns HighLevel on again; an earlier stop's notice no longer describes it.
   setStopNote(db,c.id,r.id);
+  automationChecked(db,r.id);
  }
  // Only a stopping run's own read-back changes the notice. A report without the code changes nothing.
  if(b.pauseState!==undefined&&!['install','resume'].includes(job.command)){
   const state=typeof b.pauseState==='string'?b.pauseState:'';
-  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)?state:'bot_unknown');
+  setStopNote(db,c.id,r.id,CONFIRMED_OFF.includes(state)?undefined:Object.hasOwn(HELD,state)&&state!=='hand_unpublished'?state:'bot_unknown');
  }
  requireThat(b.kit===undefined||(Array.isArray(b.kit)&&job.command==='install'&&!job.adoptionOnly),'Invalid creative update.');
  const kit=b.kit||JSON.parse(r.kit);

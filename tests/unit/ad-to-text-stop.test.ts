@@ -199,7 +199,7 @@ describe('Ad to Text owner stop',()=>{
  it('offers Pause and shows the stop notice on both screens',()=>{
   for(const dir of ['src','central/src']){
    const screen=(name:string)=>readFileSync(dir+'/components/ad-to-text/'+name+'.tsx','utf8');
-   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld) && <button'),dir);
+   assert.ok(screen('Workspace').includes('(session.liveRevision || session.contactsHeld || session.handUnpublished) && <button'),dir);
    assert.ok(screen('Workspace').includes('{draftMode && session.run?.issue && <p'),dir);
    assert.ok(screen('Campaign').includes("session.contactsHeld ? ['pause' as const] : []"),dir);
   }
