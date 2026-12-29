@@ -1,3 +1,7 @@
+## [v8.0.102] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.101
+
+- Merge pull request #1183 from trevorotts1/s87/batch-cc
+
 ## [v8.0.101] - 2026-12-29 - Auto-tagged: shipped changes merged since v8.0.100
 
 - Merge pull request #1181 from trevorotts1/XMAS-CC-SECOND-CHECK-FIXES
