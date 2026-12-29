@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {visitCode, createDraft, parseCode, evaluateInbound} from './sms.mjs';
 
 const code = 'BR7K-A-6QX9T4K2MP';
-const body = 'Hi! Me + you & 50% off?\nRésumé 🎤';
+const body = 'Hi! Me + you & 50% back?\nRésumé 🎤';
 const number = '+12025550123';
 const rng = () => {
   let n = 0;
@@ -69,7 +69,7 @@ test('a single exact code is required even alongside incomplete references', () 
 });
 
 const campaign = {companyId:'demo',locationId:'here',campaignId:'review',revision:1,
-  prefix:'BR7K',number,requireRegisteredVisit:true};
+  prefix:'BR7K',number,requireRegisteredVisit:true,answers:{draft:body}};
 const inbound = {companyId:'demo',locationId:'here',conversationId:'thread',contactId:'contact',
   messageId:'received-1',to:number,direction:'inbound',channel:'SMS',body:body+' '+code};
 const ready = {authenticated:true,campaignActive:true,replyPermitted:true,suppressed:false,
@@ -81,7 +81,14 @@ test('eligibility still needs a transactional claim and never sends a message', 
   assert.deepEqual(decide(),{decision:'eligible',reason:'claim-required',code,variant:'A',attribution:'registered'});
   assert.equal(decide({body:code.replace('-A-','-U-')}).variant,'U');
   assert.equal(decide({body:'My name is Maya'}).decision,'ignore');
-  assert.equal(decide({body:code+' BR7K-B-BAD'}).decision,'review');
+  assert.equal(decide({body:code+' BR7K-B-ZZZZZZZZZZ'}).decision,'review');
+  // Words beside the code are the customer's own, so a broken second code is held for a person.
+  assert.equal(decide({body:code+' BR7K-B-BAD'}).reason,'suppressed-or-permission-unknown');
+});
+
+test('the earlier "50% off" ad text is now held for a person', () => {
+  const held = decide({body:'Hi! Me + you & 50% off?\nRésumé 🎤 '+code});
+  assert.deepEqual([held.decision,held.reason],['ignore','suppressed-or-permission-unknown']);
 });
 
 test('a syntactically valid invented code cannot earn verified attribution', () => {

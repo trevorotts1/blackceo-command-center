@@ -288,7 +288,7 @@ test('the shared inbound-app-account sample joins and resolves to the route numb
   assert.equal(out.evidence.deliveryEvidenceRef, APP.delivery.evidenceRef)
   assert.doesNotMatch(JSON.stringify([out.event, out.evidence]), /received on/i)
   // the sample's readbacks name the route number, as the merge requires
-  assert.equal(mergeInboundAuthority(out, APP.permission, APP.ownership, APP.nowMs).replyPermitted, true)
+  assert.equal(mergeInboundAuthority(out, APP.permission, APP.ownership, APP.nowMs, 'ABCD').replyPermitted, true)
 })
 
 test('each fault in an app-account text is refused with a named reason', () => {

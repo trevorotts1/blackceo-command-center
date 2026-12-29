@@ -78,7 +78,7 @@ export function promptsAt(step: number, a: Answers): string[] {
   switch (step) {
     case 0: return ['offer', 'facts'];
     case 6: return (a.voice || '').toLowerCase() === 'custom' ? ['voice', 'custom'] : ['voice'];
-    case 8: return [...(goalFields[a.goal] || []), 'timeZone', 'owner', 'backupOwner'];
+    case 8: return [...(goalFields[a.goal] || []), 'timeZone', 'owner', 'backupOwner', 'helpContact', 'handoverLanguages'];
     case 9: return [
       'style',
       ...(['3', '6', '7'].includes(a.style) ? ['assetId'] : []),
@@ -118,6 +118,8 @@ export function promptCopy(step: number, key: string, a: Answers) {
     timeZone: ['What time zone does your team use?', 'Enter the region and city used for appointments and reports.', 'America/New_York'],
     owner: ['Who should take over when someone asks for help?', 'Your AI pauses when a person takes over. Name the first person or team to notify.', 'Customer care'],
     backupOwner: ['Who is the backup?', 'If the first person has not accepted the conversation in 30 minutes, we’ll notify this person or team.', 'Customer care manager'],
+    helpContact: ['Where can people get help?', 'Optional. A phone number or email your AI gives to someone who texts HELP. Leave it blank if you have none.', 'help@yourbusiness.com'],
+    handoverLanguages: ['Which other languages can your team take over in?', 'Optional. Leave blank and your AI answers in the customer’s language. Enter none to have a person take those conversations instead.', 'Spanish, French, or none'],
     assetId: a.style === '7'
       ? ['Would you like to add a product image?', 'Upload an approved photo or keep the illustrated cover.']
       : ['Which photo should appear on this page?', 'Upload an approved image to use in your selected design.'],
@@ -162,6 +164,7 @@ export function promptIssue(step: number, key: string, a: Answers, session: Sess
       if (lines.some(line => /^\*+$/.test(line))) return 'Enter exact disqualifying values, one per line, or leave blank. A wildcard is not allowed.';
       return;
     }
+    case 'helpContact': case 'handoverLanguages': return;
     case 'timeZone':
       if (!value) return 'Enter your business time zone.';
       if (/^[+-]/.test(value)) {
