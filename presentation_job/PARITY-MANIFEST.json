@@ -1,6 +1,6 @@
 {
   "canonical_repo": "trevorotts1/openclaw-onboarding",
-  "canonical_commit": "40d072cf7185a1d371dfbd6c7b5c5b34fa1ffef1",
+  "canonical_commit": "bd9d9cee4647a88e482e7b9d733e0dbc922db829",
   "canonical_package_path": "23-ai-workforce-blueprint/templates/role-library/presentations/scripts/presentation_job",
   "source": {
     "repo": "trevorotts1/openclaw-onboarding",
@@ -8,9 +8,9 @@
     "url": "https://github.com/trevorotts1/openclaw-onboarding",
     "mainline_ref": "refs/remotes/origin/main"
   },
-  "generated_at": "2026-12-29T17:33:05Z",
+  "generated_at": "2026-12-30T15:45:46Z",
   "generator_version": 1,
-  "package_digest": "f1fa5946322ae4ca3991fb5474d35bcfb37e08f5bd9c04b6cfc57b4d9d42782e",
+  "package_digest": "263e23e74b99c741396777c5e1dc40711b5027fbfb0971e9441cb92625c50bdc",
   "package_files": 71,
   "file_count": 197,
   "origin": {
@@ -169,9 +169,9 @@
     },
     {
       "path": "governor.py",
-      "git_blob_sha": "b9dd49bb895a05ec04b68269ef8d461f56dc9b06",
-      "sha256": "98055414e84d3c25326191804865f2059f9bb480388f6fc61dd10437c8be696f",
-      "bytes": 92275
+      "git_blob_sha": "f64546bf36f8518e4bbf549da81e3da2218e621c",
+      "sha256": "c201d17454b8b54f4c4d15670e2b00ecb7356afab1b87e5e30687c8d1c4b467f",
+      "bytes": 92406
     },
     {
       "path": "governor_store.py",
@@ -199,9 +199,9 @@
     },
     {
       "path": "manifest.py",
-      "git_blob_sha": "6252d761e3f2dc47bfc3695e4309debb0ffaeba7",
-      "sha256": "38373d13d6d0dd0ce2701c8aca398a7ada951d2b95b0a9fa332667c9299ddcbf",
-      "bytes": 63117
+      "git_blob_sha": "71298e8c4b3a1095c42ecdf12112acfa123f4107",
+      "sha256": "9009a03c9fb131d01f78fc650dd7c5b8f715249a90b50a2eebe271906fa134be",
+      "bytes": 63419
     },
     {
       "path": "model_catalog.json",
