@@ -1,3 +1,7 @@
+## [v8.0.108] - 2026-12-30 - Auto-tagged: shipped changes merged since v8.0.107
+
+- Merge pull request #1191 from trevorotts1/batch/blackceo-command-center/20261230-1050-hand
+
 ## [v8.0.107] - 2026-12-29 - Ad to Text: app-text signed copy with empty-object to/from joins
 
 - `src/lib/ad-to-text/inbound-join.ts`: HighLevel's signed app text carries `to: {}` and `from: {}`; for custom SMS (subtype 20) only, an empty object now counts as not given (non-empty objects and subtype 2 still refused). Route line proof, provider id, managed-route and single-number guards unchanged.
