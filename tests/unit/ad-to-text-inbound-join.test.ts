@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createHash, generateKeyPairSync, sign as cryptoSign} from 'node:crypto'
+import Database from 'better-sqlite3'
 import {
   InboundJoinBlocked,
   inboundSmsKind,
@@ -11,10 +12,14 @@ import {
   fetchExactCrmMessage,
   fetchExactCrmConversation,
   joinSignedInboundFromCrm,
+  verifySignedInboundMessage,
   type InboundDeliveryReceipt,
   type InboundVerificationKey,
 } from '../../src/lib/ad-to-text/inbound-join'
-import {mergeInboundAuthority} from '../../src/lib/ad-to-text/signed-inbound'
+import {mergeInboundAuthority, resolveSignedInboundRoute} from '../../src/lib/ad-to-text/signed-inbound'
+import {requirePilotContact} from '../../src/lib/ad-to-text/events'
+import {reportRoutes} from '../../src/lib/ad-to-text/receiver'
+import {Issue, digest, setup, type Profile} from '../../src/lib/ad-to-text/store'
 
 const NOW = Date.UTC(2026, 11, 26, 19, 0, 0)
 const AT = NOW - 1000
@@ -395,4 +400,71 @@ test('the measured app copy is refused by name for each fault', () => {
   delete none.delivery
   assert.throws(() => joinSignedInboundMessage(none),
     (e: unknown) => e instanceof InboundJoinBlocked && e.reason === 'app-copy-needs-app-account-receipt')
+})
+
+// ---- empty-object to/from on the signed app copy: not given for subtype 20 only ----
+
+const PROFILE: Profile = {
+  conversationResponder: 'native_ghl', enabled: true, permissionRevision: 'first', pilotOnly: false,
+  tenantId: 'sample-tenant', commandOrigin: 'https://private.example', companyId: 'example', ownerSubject: 'owner',
+  ownerChatId: 'private', workspaceId: 'sales', locationId: 'lab', installationId: 'local', domain: 'page.example',
+  lines: [APP_LINE], calendars: [], companyName: 'Example', locationName: 'Demo', guideBase: '',
+  publicBase: 'https://visits.example/api/ad-to-text',
+}
+
+test('an empty-object to and from on a custom SMS joins as not given', () => {
+  const out = joinSignedInboundMessage(appInput({event: {to: {}, from: {}}}, APP.signedAsMeasured))
+  assert.equal(out.decision, 'joined')
+  if (out.decision !== 'joined') return
+  assert.equal(out.event.to, APP_LINE)
+  assert.equal(out.event.from, APP.crmRecordAsPosted.from)
+})
+
+test('an empty-object to and from on a type 2 SMS is still refused', () => {
+  assert.equal(joinSignedInboundMessage(appInput({event: {to: {}, from: {}}}, APP.signedAsMeasured)).decision, 'joined') // control
+  const standard = {
+    event: {messageType: 'SMS', messageTypeId: 2, messageTypeString: 'TYPE_SMS', to: {}, from: {}},
+    record: {messageType: 'TYPE_SMS', type: 2, messageTypeString: 'TYPE_SMS'},
+  }
+  assert.throws(() => joinSignedInboundMessage(appInput(standard, APP.signedAsMeasured)),
+    (e: unknown) => e instanceof InboundJoinBlocked && e.reason === 'invalid-sender')
+})
+
+test('a non-empty object for from or to is still refused', () => {
+  const faults: [string, Record<string, unknown>, string][] = [
+    ['from', {from: {number: '+12025550111'}, to: {}}, 'invalid-sender'],
+    ['to', {from: {}, to: {name: 'Sample Store'}}, 'invalid-recipient'],
+  ]
+  for (const [label, event, reason] of faults) {
+    assert.throws(() => joinSignedInboundMessage(appInput({event}, APP.signedAsMeasured)),
+      (e: unknown) => e instanceof InboundJoinBlocked && e.reason === reason, label)
+  }
+})
+
+test('an empty-object app text resolves no line when the location has two managed numbers', () => {
+  const two: Profile = {...PROFILE, lines: [APP_LINE, '+12025550199']}
+  const db = setup(new Database(':memory:'))
+  const original = verifySignedInboundMessage(appInput({event: {to: {}, from: {}}}, APP.signedAsMeasured)).message
+  assert.equal(original.to, '') // {} counts as not given
+  let observed = Date.now()
+  const resolve = (...routes: [string, string, string][]) => {
+    reportRoutes(db, two, {pilot: two.pilotOnly, contactDigest: digest(JSON.stringify([])), observed: observed++,
+      routes: routes.map(([campaignId, prefix, number]) => ({campaignId, prefix, number, revision: 1, expires: Date.now() + 90000}))})
+    return resolveSignedInboundRoute(db, two, {to: original.to, locationId: original.locationId, body: original.body},
+      APP.delivery, Date.now(), APP_LINE)
+  }
+  assert.equal(resolve(['one', 'ABCD', APP_LINE])?.number, APP_LINE) // control: one managed number
+  assert.equal(resolve(['one', 'ABCD', APP_LINE], ['two', 'WXYZ', '+12025550199']), null) // two managed numbers
+  db.close()
+})
+
+test('a non-pilot contact is unchanged: the pilot gate still refuses outside the approved list', () => {
+  const pilot: Profile = {...PROFILE, pilotOnly: true, pilotContactIds: ['lead']}
+  const out = joinSignedInboundMessage(appInput({event: {to: {}, from: {}}}, APP.signedAsMeasured))
+  assert.equal(out.decision, 'joined')
+  if (out.decision !== 'joined') return
+  requirePilotContact(PROFILE, {...out.event}) // non-pilot installation: no gate, unchanged
+  assert.doesNotThrow(() => requirePilotContact(pilot, {...out.event})) // approved pilot contact
+  assert.throws(() => requirePilotContact({...pilot, pilotContactIds: ['approved-contact']}, {...out.event}),
+    (e: unknown) => e instanceof Issue && e.message === 'This contact is outside the approved pilot.' && e.status === 403)
 })
