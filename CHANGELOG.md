@@ -1,3 +1,7 @@
+## [v8.0.107] - 2026-12-29 - Ad to Text: app-text signed copy with empty-object to/from joins
+
+- `src/lib/ad-to-text/inbound-join.ts`: HighLevel's signed app text carries `to: {}` and `from: {}`; for custom SMS (subtype 20) only, an empty object now counts as not given (non-empty objects and subtype 2 still refused). Route line proof, provider id, managed-route and single-number guards unchanged.
+
 ## [v8.0.106] - 2026-12-29 - Owner sign-in lands on Command Center home
 
 - `src/app/owner-login/page.tsx` and `src/lib/auth/owner-login.ts`: owner sign-in now lands on the Command Center main page (`/`) instead of `/hq`, kept as one fixed server destination with no caller-chosen redirect.
