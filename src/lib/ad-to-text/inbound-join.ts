@@ -196,6 +196,11 @@ export function isLabeledRecipient(value: unknown): boolean {
     /\p{L}/u.test(value) && !/[0-9+]/.test(value)
 }
 
+/** HighLevel's signed app copy sends an empty object for a party it does not name. */
+function emptyObject(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0
+}
+
 /**
  * Return the independently matched subtype (2 normal / 20 custom) rather than
  * trusting a generic webhook's channel name. A mixture of contradictory subtype
@@ -296,16 +301,17 @@ export function verifySignedInboundMessage(input: VerifySignedInboundInput): {me
   text(message.conversationId, 'conversation')
   text(message.contactId, 'contact')
   if (typeof message.body !== 'string' || message.body.length >= 16_000) blocked('invalid-message-body')
-  // A texting app's copy ("Custom") may name neither party; '' until withRecordParties fills it.
-  const app = o.messageType === 'Custom'
-  if (app) {
-    message.from ??= ''
-    message.to ??= ''
+  // A texting app's copy ("Custom", subtype 20) may name neither party; HighLevel sends {} for both.
+  // '' until withRecordParties fills it. An empty object counts as not given for subtype 20 only.
+  const kind = inboundSmsKind(o, true)
+  if (kind === null) blocked('not-inbound-sms')
+  if (kind === 20) {
+    if (message.from === undefined || message.from === null || emptyObject(message.from)) message.from = ''
+    if (message.to === undefined || message.to === null || emptyObject(message.to)) message.to = ''
   }
-  if (!(app && message.from === '') && (typeof message.from !== 'string' || !E164.test(message.from))) blocked('invalid-sender')
-  if (!(app && message.to === '') && (typeof message.to !== 'string' || !message.to)) blocked('invalid-recipient')
+  if (!(kind === 20 && message.from === '') && (typeof message.from !== 'string' || !E164.test(message.from))) blocked('invalid-sender')
+  if (!(kind === 20 && message.to === '') && (typeof message.to !== 'string' || !message.to)) blocked('invalid-recipient')
   timestampMs(message.dateAdded, 'message-time')
-  if (inboundSmsKind(o, true) === null) blocked('not-inbound-sms')
   return {message, evidenceRef: 'ghl:' + input.kid + ':' + createHash('sha256').update(raw).digest('hex')}
 }
 
@@ -380,17 +386,19 @@ export function resolveInboundDestination(original: ParsedInboundMessage, messag
 }
 
 /**
- * HighLevel signs a texting app's text with no `to` and no `from`. Only an app-account receipt may
- * stand in: it gives the name, the message record gives the sender.
+ * HighLevel signs a texting app's text with no `to` and no `from` — sometimes `{}` for both. Only an
+ * app-account receipt may stand in: it gives the name, the message record gives the sender.
  */
 function withRecordParties(signed: ParsedInboundMessage, message: ExactObservation<CrmMessageRecord>,
                            delivery: InboundDeliveryReceipt | null | undefined): ParsedInboundMessage {
-  if (signed.from && signed.to) return signed
+  const fromGiven = Boolean(signed.from) && !emptyObject(signed.from)
+  const toGiven = Boolean(signed.to) && !emptyObject(signed.to)
+  if (fromGiven && toGiven) return signed
   if (delivery?.kind !== 'inbound-app-account') blocked('app-copy-needs-app-account-receipt')
-  const from = signed.from || message.record.from
+  const from = fromGiven ? signed.from : message.record.from
   if (typeof from !== 'string' || !E164.test(from)) blocked('invalid-sender')
-  const to = signed.to || delivery.recipientLabel
-  if (!signed.to && !isLabeledRecipient(to)) blocked('opaque-recipient-label-mismatch')
+  const to = toGiven ? signed.to : delivery.recipientLabel
+  if (!toGiven && !isLabeledRecipient(to)) blocked('opaque-recipient-label-mismatch')
   return {...signed, from, to}
 }
 
