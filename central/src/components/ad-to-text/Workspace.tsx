@@ -71,6 +71,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const authEnded = (reason: unknown) => reason instanceof ApiError && (reason.status === 401 || reason.status === 403 || reason.status === 419);
   const [showGuide, setShowGuide] = useState(true);
   const [guideLoaded, setGuideLoaded] = useState(false);
   const [approval, setApproval] = useState<Approval>(emptyApprovals);
@@ -160,7 +162,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
           setSession(next);
         }
       } catch (reason) {
-        if (alive) setError(message(reason));
+        if (alive) { if (authEnded(reason)) setExpired(true); else setError(message(reason)); }
       } finally { polling = false; }
     }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
@@ -219,7 +221,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
           conflictRef.current = true;
           setConflict(true);
           setError('This draft changed on another device. Your edits are still here.');
-        } else setError(message(reason));
+        } else if (authEnded(reason)) setExpired(true);
+        else setError(message(reason));
         return false;
       }
     };
@@ -237,6 +240,14 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     const timer = window.setTimeout(() => { void save(step); }, 650);
     return () => window.clearTimeout(timer);
   }, [answers, busy, conflict, dirty, draftMode, save, step]);
+
+  useEffect(() => {
+    const probe = () => { if (!busyRef.current) void getSession(id).catch(reason => { if (authEnded(reason)) setExpired(true); }); };
+    const onVisible = () => { if (document.visibilityState === 'visible') probe(); };
+    window.addEventListener('focus', probe);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { window.removeEventListener('focus', probe); document.removeEventListener('visibilitychange', onVisible); };
+  }, [id]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -277,7 +288,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     setBusy(true); setNotice('');
     if (!conflictRef.current) setError('');
     try { await action(); }
-    catch (reason) { setError(message(reason)); }
+    catch (reason) { if (authEnded(reason)) setExpired(true); else setError(message(reason)); }
     finally { busyRef.current = false; setBusy(false); }
   }
 
@@ -566,7 +577,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
             <button type="button" disabled={(!position && !step && !trail.current.length) || busy} onClick={back}>Back</button>
             <div className={s.actions}>
               <button type="button" disabled={busy} onClick={() => void editAction(async () => { if (await save(step, { force: true })) setNotice('Draft saved.'); })}>Save draft</button>
-              {review ? <button type="button" className={s.primary} disabled={busy || conflict} onClick={() => void build()}>Build &amp; Publish</button>
+              {expired ? <div className={s.note} role="alert"><p>{dirty ? 'This page timed out. Your latest edits are not saved yet — they are still on this screen.' : 'This page timed out. Your answers are saved.'}</p><a className={s.button} href={session.commandOrigin ? session.commandOrigin + '/ad-to-text/board' : '/ad-to-text/board'}>Open it again</a></div>
+                : review ? <button type="button" className={s.primary} disabled={busy || conflict} onClick={() => void build()}>Build &amp; Publish</button>
                 : <button type="button" className={s.primary} disabled={busy || conflict} onClick={advance}>Continue</button>}
             </div>
           </div>

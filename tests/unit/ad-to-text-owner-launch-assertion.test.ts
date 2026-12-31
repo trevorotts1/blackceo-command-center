@@ -67,3 +67,25 @@ test('CC portal-start gives an approved Access-only actor sessionKind access-onl
     assert.equal(a.ownerActorSha256, createHash('sha256').update('ats.owner-actor.v1\n' + OWNER_EMAIL).digest('hex'));
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('portal grant outlives the 8-hour session by one minute and the assertion window is 8 hours', async () => {
+  process.env.AD_TO_TEXT_CENTRAL_ORIGIN = CENTRAL;
+  process.env.AD_TO_TEXT_PILOT_CENTRAL_ORIGIN = CENTRAL;
+  process.env.AD_TO_TEXT_RELEASE = RELEASE;
+  const roles = ['PORTAL', 'WRITER', 'EVENT', 'HISTORY', 'VISIT', 'REVIEW', 'DISPATCH', 'LAUNCH'];
+  const keys = Object.fromEntries(roles.map((r) => [r, createHash('sha256').update('key:' + r).digest('hex')]));
+  process.env.AD_TO_TEXT_SERVICE_KEYS = JSON.stringify([{scope: SCOPE, keys}]);
+  const portal: any = await import('../../src/lib/ad-to-text/portal');
+  const realFetch = globalThis.fetch; let captured: any = null; const grantRun: any[] = [];
+  globalThis.fetch = (async (url: any, init: any) => { captured = {init}; return new Response(JSON.stringify({code: 'a'.repeat(64)}), {status: 200, headers: {'content-type': 'application/json'}}); }) as any;
+  const db: any = {exec(){}, prepare(sql: string){return {run(...args: any[]){if (String(sql).includes('INSERT INTO ats_portal_grant')) grantRun.push(args); return {changes: 1}}, get(){return undefined}}}};
+  try {
+    await portal.start(db, p, {}, {subject: EXPECTED_SUBJECT, email: null, sessionKind: 'owner'});
+    const a = JSON.parse(captured.init.body).ownerLaunchAssertion;
+    assert.equal(Date.parse(a.expiresAt) - Date.parse(a.issuedAt), 8 * 60 * 60000);
+    assert.equal(portal.OWNER_LAUNCH_ASSERTION_TTL_MS, 8 * 60 * 60000);
+    assert.equal(grantRun.length, 1);
+    const grantDelta = grantRun[0][2] - Date.now();
+    assert.ok(grantDelta > (8 * 60 + 0.5) * 60000 && grantDelta < (8 * 60 + 1.5) * 60000, 'grant expiry about 481 minutes out: ' + grantDelta);
+  } finally { globalThis.fetch = realFetch; }
+});

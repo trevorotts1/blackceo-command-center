@@ -15,7 +15,7 @@ export type Session = {
   lastChecked?: number;
   handoffs?: {id:string;state:string;due:number;assignee:string;overdue:number}[];
   companyId: string; locationId: string; workspaceId: string; companyName: string;
-  userId?: string; locationName?: string; boardUrl?: string;
+  userId?: string; locationName?: string; boardUrl?: string; commandOrigin?: string;
   campaigns: { id: string; name: string; status: string; revision: number }[];
   draft: Draft;
   run?: { id: string; status: string; stages: Record<string, string>; issue?: string; kit?: KitItem[] };
