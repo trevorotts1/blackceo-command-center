@@ -29,6 +29,7 @@ export default defineConfig({
       // Owner approvals inbox: the "N approvals waiting" badge (dashboard home + Header).
       'tests/unit/approvals-badge.test.tsx',
       'tests/unit/ad-to-text-workspace-expired.test.tsx',
+      'tests/unit/ad-to-text-workspace-expired-central.test.tsx',
       // U104 acceptance (a)/(b)/(c) — engine-mirrored card honesty real render proof.
       'tests/unit/u104-engine-card-honesty.test.tsx',
       // U49/U61 (H+L.7) — Prove action outcome (pass/fail/fail-closed) real

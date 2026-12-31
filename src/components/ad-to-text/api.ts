@@ -116,7 +116,7 @@ async function send<T>(path: string, init: RequestInit | undefined, mode: Reques
 
   const detail = isJson ? errorDetail(body) : undefined;
   if (response.status === 401 || response.status === 419) throw new ApiError(SESSION_EXPIRED, response.status);
-  if (response.status === 403) throw new ApiError('Your session may have expired, or you may not have permission to do that. Reload the page and sign in again.', response.status);
+  if (response.status === 403) throw new ApiError(detail || 'Your session may have expired, or you may not have permission to do that. Reload the page and sign in again.', response.status);
   if (write && response.status >= 500) throw new ApiError('The server could not confirm your changes. ' + CHECK_SAVED, response.status);
   if (detail) throw new ApiError(detail, response.status);
   throw new ApiError('The server could not complete this request (HTTP ' + response.status + '). Try again.', response.status);
