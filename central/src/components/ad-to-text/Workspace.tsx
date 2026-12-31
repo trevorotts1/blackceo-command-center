@@ -71,6 +71,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const sessionEnded = (reason: unknown) => reason instanceof ApiError && (reason.status === 401 || reason.status === 403 || reason.status === 419);
+  const actionEnded = (reason: unknown) => reason instanceof ApiError && (reason.status === 401 || reason.status === 419);
   const [showGuide, setShowGuide] = useState(true);
   const [guideLoaded, setGuideLoaded] = useState(false);
   const [approval, setApproval] = useState<Approval>(emptyApprovals);
@@ -135,6 +138,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
       polling = true;
       try {
         const next = await getSession(id);
+        if (alive) setExpired(false);
         if (alive) {
           if (draftMode) {
             setSession(value => value.draft.id !== next.draft.id ? value :
@@ -160,7 +164,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
           setSession(next);
         }
       } catch (reason) {
-        if (alive) setError(message(reason));
+        if (alive) { if (sessionEnded(reason)) setExpired(true); else setError(message(reason)); }
       } finally { polling = false; }
     }, draftMode || ['Verified','Paused','Needs attention'].includes(session.draft.status)?30000:4000);
     return () => { alive = false; window.clearInterval(interval); };
@@ -219,7 +223,8 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
           conflictRef.current = true;
           setConflict(true);
           setError('This draft changed on another device. Your edits are still here.');
-        } else setError(message(reason));
+        } else if (actionEnded(reason)) setExpired(true);
+        else setError(message(reason));
         return false;
       }
     };
@@ -237,6 +242,14 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     const timer = window.setTimeout(() => { void save(step); }, 650);
     return () => window.clearTimeout(timer);
   }, [answers, busy, conflict, dirty, draftMode, save, step]);
+
+  useEffect(() => {
+    const probe = () => { if (!busyRef.current) void getSession(id).then(() => setExpired(false)).catch(reason => { if (sessionEnded(reason)) setExpired(true); }); };
+    const onVisible = () => { if (document.visibilityState === 'visible') probe(); };
+    window.addEventListener('focus', probe);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { window.removeEventListener('focus', probe); document.removeEventListener('visibilitychange', onVisible); };
+  }, [id]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -277,7 +290,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     setBusy(true); setNotice('');
     if (!conflictRef.current) setError('');
     try { await action(); }
-    catch (reason) { setError(message(reason)); }
+    catch (reason) { if (actionEnded(reason)) setExpired(true); else setError(message(reason)); }
     finally { busyRef.current = false; setBusy(false); }
   }
 
@@ -520,6 +533,7 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
     {notice && <p className={s.note} role="status">{notice}</p>}
     {session.heldNotice && <p className={s.error} role="alert">{session.heldNotice}</p>}
     {error && !draftMode && <div className={s.error} role="alert">{error}</div>}
+    {!draftMode && expired && <div className={s.note} role="alert"><p>This page timed out. Your answers are saved.</p><a className={s.button} href={session.commandOrigin ? session.commandOrigin + '/ad-to-text/board' : '/ad-to-text/board'}>Open it again</a></div>}
     {draftMode && session.inboundIssue?.reason === 'delivery_readback_missing' && <p className={s.error} role="alert">A text needs review. We couldn’t verify which number received it. Last detected {new Date(session.inboundIssue.observed).toLocaleString()}. Review the conversation in Convert and Flow Go HighLevel before replying.</p>}
     {draftMode && session.run?.issue && <p className={s.error} role="alert">{session.run.issue}</p>}
     {draftMode && session.inboundIssue?.reason === 'stop-unclear' && !session.heldNotice && <p className={s.error} role="alert">A customer’s text may be asking to stop. Your assistant is paused for that person and no automated texts will go to them. Open the conversation in your CRM to read it. Nothing else is needed to keep them safe.</p>}
@@ -565,8 +579,9 @@ function CampaignWorkspace({ initial, install }: { initial: Session; install: (s
           <div className={s.controls}>
             <button type="button" disabled={(!position && !step && !trail.current.length) || busy} onClick={back}>Back</button>
             <div className={s.actions}>
-              <button type="button" disabled={busy} onClick={() => void editAction(async () => { if (await save(step, { force: true })) setNotice('Draft saved.'); })}>Save draft</button>
-              {review ? <button type="button" className={s.primary} disabled={busy || conflict} onClick={() => void build()}>Build &amp; Publish</button>
+              {!expired && <button type="button" disabled={busy} onClick={() => void editAction(async () => { if (await save(step, { force: true })) setNotice('Draft saved.'); })}>Save draft</button>}
+              {expired ? <div className={s.note} role="alert"><p>{dirty ? 'This page timed out. Your latest edits are not saved yet — they are still on this screen.' : 'This page timed out. Your answers are saved.'}</p><a className={s.button} href={session.commandOrigin ? session.commandOrigin + '/ad-to-text/board' : '/ad-to-text/board'}>Open it again</a></div>
+                : review ? <button type="button" className={s.primary} disabled={busy || conflict} onClick={() => void build()}>Build &amp; Publish</button>
                 : <button type="button" className={s.primary} disabled={busy || conflict} onClick={advance}>Continue</button>}
             </div>
           </div>

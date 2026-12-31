@@ -8,7 +8,7 @@ const release=()=>digest(process.env.AD_TO_TEXT_RELEASE||'')
 
 export const OWNER_LAUNCH_ASSERTION_SCHEMA='ats.owner-launch-assertion.v1'
 export const OWNER_LAUNCH_ASSERTION_VERSION=1
-export const OWNER_LAUNCH_ASSERTION_TTL_MS=60*60*1000
+export const OWNER_LAUNCH_ASSERTION_TTL_MS=8*60*60000
 export type OwnerLaunchActor={subject:string;email?:string|null;sessionKind?:string|null}
 export function ownerLaunchAssertionFor(p:Profile,actor:OwnerLaunchActor,grant:string,now=Date.now()){
  const sessionKind=actor.sessionKind==='owner'?'owner':'access-only'
@@ -70,7 +70,7 @@ export async function start(db:DB,p:Profile,b:Record<string,unknown>,actor?:Owne
  }
  const grant=random()
  grants(db)
- db.prepare('INSERT INTO ats_portal_grant VALUES(?,?,?)').run(digest(grant),release(),Date.now()+31*60000)
+ db.prepare('INSERT INTO ats_portal_grant VALUES(?,?,?)').run(digest(grant),release(),Date.now()+OWNER_LAUNCH_ASSERTION_TTL_MS+60000)
  let minted=''
  try{
   if(actor&&actor.sessionKind&&actor.sessionKind!=='owner')requireThat(false,denied,403)
