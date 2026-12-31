@@ -301,6 +301,18 @@ test('owner-launch provenance assertion is REQUIRED: missing or invalid assertio
   assert.equal(g(access, null).allow, true);
 });
 
+test('owner launch assertion with an 8-hour window: accepted at 7h59, refused after 8 hours', async () => {
+  const { validateOwnerLaunchAssertion } = await import('../src/lib/owner-launch-assertion');
+  const t0 = Date.parse('2026-12-30T15:00:00Z');
+  const a = makeOwnerLaunchAssertion({
+    issuedAt: new Date(t0).toISOString(),
+    expiresAt: new Date(t0 + 8 * 3600 * 1000).toISOString(),
+  });
+  const expected = { installationId: INST, installationEpoch: 7, activeReleaseDigest: 'a'.repeat(64), ownerSubject: OWNER_HASH };
+  assert.equal(validateOwnerLaunchAssertion(a, expected, t0 + (7 * 3600 + 59 * 60) * 1000).expiresAt, a.expiresAt);
+  assert.throws(() => validateOwnerLaunchAssertion(a, expected, t0 + (8 * 3600 + 60) * 1000), /has expired/);
+});
+
 test('realistic registration: owner_hash = hash(profile.ownerSubject); actor digest is distinct from the owner hash', () => {
   // runtime-1337 #1: register.ts sets owner_hash = hash(profile.ownerSubject); the fixture
   // must not use a raw label as owner_hash. ownerActorSha256 (assertion) is the domain

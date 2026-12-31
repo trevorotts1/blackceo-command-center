@@ -17,13 +17,13 @@ export async function POST(req:Request){
   const sealed=grant===undefined?undefined:ownerLaunchAssertion===undefined
     ?seal('grant/'+row.installation+'/'+session,grant)
     :seal('grant/'+row.installation+'/'+session,JSON.stringify({grant,ownerLaunchAssertion}))
-  await db().query("INSERT INTO sessions VALUES($1,$2,$3,$4,$5,now()+interval '30 minutes')",
+  await db().query("INSERT INTO sessions VALUES($1,$2,$3,$4,$5,now()+interval '8 hours')",
     [session,row.installation,row.epoch,hash(tab),sealed])
   const target='/ad-to-text'+(campaignId?'?campaignId='+encodeURIComponent(campaignId):'')+(ticket?'#ticket='+encodeURIComponent(ticket):'')
   const data=JSON.stringify([tab,row.installation,target]).replace(/</g,'\\u003c')
   const res=new NextResponse('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Opening Ad to Text</title><p>Opening your campaign…</p><script nonce="'+nonce+'">const [tab,installation,target]='+data+';sessionStorage.setItem("ats.workspace",tab);sessionStorage.setItem("ats.installation",installation);location.replace(target)</script></html>',
    {headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; base-uri 'none'; frame-ancestors 'none'"}})
-  res.cookies.set(cookie,token,{httpOnly:true,secure:true,sameSite:'lax',path:'/',maxAge:1800})
+  res.cookies.set(cookie,token,{httpOnly:true,secure:true,sameSite:'lax',path:'/',maxAge:28800})
   return res
  }catch{
   return new Response('That sign-in link is unavailable or has expired. Reopen Ad to Text in your Command Center.',{status:403,headers})
