@@ -66,7 +66,7 @@ describe('expired Ad to Text page (central copy)', () => {
     render(<Workspace initial={session} />);
     await approveAll();
     fireEvent.click(screen.getByRole('button', { name: /Build & Publish/i }));
-    expect(await screen.findByText(/Keep the existing conversation responder\./)).toBeTruthy();
+    expect(await screen.findByText('Keep the existing conversation responder.')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Build & Publish/i })).toBeTruthy();
     expect(screen.queryByText('This page timed out. Your answers are saved.')).toBeNull();
   });

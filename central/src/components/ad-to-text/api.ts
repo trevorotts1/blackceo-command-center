@@ -177,7 +177,7 @@ export async function uploadAsset(file: File, campaignId: string, csrf: string, 
 }
 
 export const message = (error: unknown) =>
-  error instanceof ApiError && (error.status === 401 || error.status === 403)
+  error instanceof ApiError && error.status === 401
     ? /Command Center/i.test(error.message) ? error.message : error.message + ' Reopen Ad to Text System from your Command Center to refresh access.'
     : error instanceof Error ? error.message : 'Something went wrong. Try again.';
 
