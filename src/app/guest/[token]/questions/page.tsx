@@ -3,9 +3,13 @@
  *
  * The private link opens this page. The raw token is resolved through
  * src/lib/guest/token.ts (never logged). A valid interview invitation whose
- * 2-hour guest session is open (src/lib/guest/session.ts) gets the Duo
- * question set for the story style the guest picked in the survey, minus
- * what the survey already answered.
+ * 2-hour guest session is open (src/lib/guest/session.ts) gets its question
+ * set from the question library by the version saved on the invitation:
+ *   - Duo (F52): the story style the guest picked in the survey, minus what
+ *     the survey already answered.
+ *   - Roundtable (F34): the three Roundtable questions, with the host's main
+ *     question and the group deadline (in the guest's own time zone) kept in
+ *     view above every question screen.
  *
  * Resume: the screen starts at the first question with no saved answer.
  * When every question is saved, the next unfinished step is the voice page.
@@ -21,6 +25,8 @@ import { sendEvent } from '@/lib/guest/events';
 import GuestQuestionsFlow from '@/components/guest/questions/GuestQuestionsFlow';
 import { loadGuestQuestionContext } from '@/components/guest/questions/question-context';
 import { answersByQuestion, readGuestAnswers } from '@/components/guest/questions/answers-store';
+import { ROUNDTABLE_PRODUCT_NAME } from '@/components/guest/questions/roundtable-questions';
+import GuestLocalTime from '../../connect/GuestLocalTime';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -70,7 +76,7 @@ export default async function GuestQuestionsPage({ params }: { params: Promise<{
     redirect(`/guest/${linkToken}`);
   }
 
-  const context = loadGuestQuestionContext(invitation.job_id, invitation.contact_id);
+  const context = loadGuestQuestionContext(invitation);
   const questions = context.questions;
 
   const stored = readGuestAnswers(invitation.invitation_id);
@@ -103,6 +109,22 @@ export default async function GuestQuestionsPage({ params }: { params: Promise<{
 
   return (
     <div className="w-full">
+      {context.isRoundtable ? (
+        <div className="mb-5 rounded-xl border border-gray-200 bg-gray-50 p-4">
+          <p className="text-base font-semibold text-gray-900">{ROUNDTABLE_PRODUCT_NAME}</p>
+          {context.roundtableMainQuestion ? (
+            <p className="mt-1 text-base text-gray-800">
+              <span className="font-medium">Your host asks: </span>
+              {context.roundtableMainQuestion}
+            </p>
+          ) : null}
+          {context.roundtableDeadlineIso ? (
+            <p className="mt-1 text-base text-gray-800">
+              Please finish by <GuestLocalTime iso={context.roundtableDeadlineIso} /> (your time zone).
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <GuestQuestionsFlow
         questions={questions}
         savedAnswers={savedAnswers}
