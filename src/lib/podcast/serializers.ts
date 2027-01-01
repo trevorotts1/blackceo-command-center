@@ -14,18 +14,131 @@
  */
 
 import type {
+  ClientDeliverySummary,
+  ClientDestination,
   ClientEvent,
   ClientJob,
   ClientQueueRow,
+  OperatorDeliverySummary,
+  OperatorDestination,
   OperatorEvent,
   OperatorJob,
   OperatorQueueRow,
   PodcastJobEventRow,
+  PodcastJobReadContext,
   PodcastJobRow,
   PodcastSummary,
 } from './types';
 
+type JobWithContext = PodcastJobRow & Partial<PodcastJobReadContext>;
+
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+const UNKNOWN_DELIVERY: OperatorDeliverySummary = {
+  status: 'unknown',
+  guestsTotal: null,
+  guestsReached: null,
+  guestsUnreached: null,
+  failedByChannel: null,
+  reason: 'Delivery records were not read',
+  guests: [],
+  failed: [],
+};
+
+const UNKNOWN_DESTINATION: OperatorDestination = {
+  status: 'unknown',
+  clientLabel: null,
+  showName: null,
+  episodeTitle: null,
+  coverAvailable: false,
+  checkedAt: null,
+  channelId: null,
+  coverPath: null,
+  reason: 'Destination was not checked',
+};
+
+/**
+ * F50: client-safe delivery counts. Unknown is never zero; when the table is
+ * missing or unreadable every count stays null.
+ */
+export function toClientDeliverySummary(
+  delivery: OperatorDeliverySummary | null | undefined
+): ClientDeliverySummary {
+  const d = delivery ?? UNKNOWN_DELIVERY;
+  const known = d.status === 'known';
+  return {
+    status: known ? 'known' : 'unknown',
+    guestsTotal: known ? d.guestsTotal : null,
+    guestsReached: known ? d.guestsReached : null,
+    guestsUnreached: known ? d.guestsUnreached : null,
+    failedByChannel: known ? d.failedByChannel : null,
+    // Client copy stays a fixed plain phrase; the operator view carries detail.
+    reason: known ? null : 'Delivery status is unknown',
+  };
+}
+
+/** F50: operator delivery view with the per-guest drill-down. */
+export function toOperatorDeliverySummary(
+  delivery: OperatorDeliverySummary | null | undefined
+): OperatorDeliverySummary {
+  const d = delivery ?? UNKNOWN_DELIVERY;
+  if (d.status !== 'known') {
+    return {
+      status: 'unknown',
+      guestsTotal: null,
+      guestsReached: null,
+      guestsUnreached: null,
+      failedByChannel: null,
+      reason: d.reason,
+      guests: [],
+      failed: [],
+    };
+  }
+  return {
+    status: 'known',
+    guestsTotal: d.guestsTotal,
+    guestsReached: d.guestsReached,
+    guestsUnreached: d.guestsUnreached,
+    failedByChannel: d.failedByChannel,
+    reason: d.reason,
+    guests: d.guests,
+    failed: d.failed,
+  };
+}
+
+/** F50: client-safe destination; never exposes channel id or server path. */
+export function toClientDestination(
+  destination: OperatorDestination | null | undefined,
+  coverImageUrl: string | null
+): ClientDestination {
+  const d = destination ?? UNKNOWN_DESTINATION;
+  return {
+    status: d.status,
+    clientLabel: d.clientLabel,
+    showName: d.showName,
+    episodeTitle: d.episodeTitle,
+    coverAvailable: Boolean(d.coverPath) || Boolean(coverImageUrl),
+    checkedAt: d.checkedAt,
+  };
+}
+
+/** F50: operator destination with channel id, cover path and read reason. */
+export function toOperatorDestination(
+  destination: OperatorDestination | null | undefined
+): OperatorDestination {
+  const d = destination ?? UNKNOWN_DESTINATION;
+  return {
+    status: d.status,
+    clientLabel: d.clientLabel,
+    showName: d.showName,
+    episodeTitle: d.episodeTitle,
+    coverAvailable: Boolean(d.coverPath),
+    checkedAt: d.checkedAt,
+    channelId: d.channelId,
+    coverPath: d.coverPath,
+    reason: d.reason,
+  };
+}
 
 /** Whole days since an ISO timestamp (UTC), floored at 0. */
 export function daysSince(iso: string | null): number | null {
@@ -36,7 +149,7 @@ export function daysSince(iso: string | null): number | null {
 }
 
 /** Client-clean job: strict whitelist (design Section 9 matrix). */
-export function toClientJob(row: PodcastJobRow): ClientJob {
+export function toClientJob(row: JobWithContext): ClientJob {
   return {
     jobId: row.job_id,
     submitterFirstName: row.submitter_first_name,
@@ -69,13 +182,18 @@ export function toClientJob(row: PodcastJobRow): ClientJob {
     completedAt: row.completed_at,
     agedOutAt: row.aged_out_at,
     piiScrubbed: row.pii_scrubbed_at !== null,
+    delivery: toClientDeliverySummary(row.delivery),
+    destination: toClientDestination(row.destination, row.cover_image_url),
   };
 }
 
 /** Operator-verbose job: the client shape plus internals. */
-export function toOperatorJob(row: PodcastJobRow): OperatorJob {
+export function toOperatorJob(row: JobWithContext): OperatorJob {
   return {
     ...toClientJob(row),
+    delivery: toOperatorDeliverySummary(row.delivery),
+    destination: toOperatorDestination(row.destination),
+    recovery: row.recovery ?? null,
     clientId: row.client_id,
     locationId: row.location_id,
     contactId: row.contact_id,
@@ -185,4 +303,5 @@ export const OPERATOR_ONLY_JOB_KEYS = [
   'queuedAt',
   'queueDeadline',
   'resumeStage',
+  'recovery',
 ] as const;
