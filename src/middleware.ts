@@ -184,6 +184,15 @@ const WEBHOOK_SECRET_DYNAMIC_ROUTES: RegExp[] = [
  */
 const PARTICIPANT_PUBLIC_ROUTE = '/participant';
 
+/**
+ * Podcast guest mini app (F24). A guest arrives on a private invitation link
+ * and has no Command Center login, so the guest pages and their JSON routes
+ * open the same way /participant does. Each page and route proves its own
+ * visitor from the scoped /guest session cookie (src/lib/guest/session.ts).
+ */
+const GUEST_PUBLIC_ROUTE = '/guest';
+const GUEST_API_PUBLIC_ROUTE = '/api/guest';
+
 function matchesRoute(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(prefix + '/');
 }
@@ -410,6 +419,10 @@ function isInterviewGateExempt(pathname: string): boolean {
   // surface for external co-authors (SPEC 11.3) — it must never be redirected
   // to the operator interview shell.
   if (matchesRoute(pathname, PARTICIPANT_PUBLIC_ROUTE)) return true;
+  // Podcast guest mini app: private-link pages for guests with no Command
+  // Center login; the shell lock must never swallow a guest page.
+  if (matchesRoute(pathname, GUEST_PUBLIC_ROUTE)) return true;
+  if (matchesRoute(pathname, GUEST_API_PUBLIC_ROUTE)) return true;
   if (pathname.startsWith('/api/')) return true;
   if (pathname.startsWith('/_next/')) return true;
   const last = pathname.slice(pathname.lastIndexOf('/') + 1);
@@ -699,6 +712,17 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // interview-shell gate applies. SUBTREE match (see PARTICIPANT_PUBLIC_ROUTE).
   if (matchesRoute(pathname, PARTICIPANT_PUBLIC_ROUTE)) {
     return NextResponse.next();
+  }
+
+  // Podcast guest mini app (F24): the private invitation pages and their JSON
+  // routes, treated the same way as /participant above: the guest has no CF
+  // Access login and no MC_API_TOKEN, and every guest page and route verifies
+  // its own scoped /guest session cookie (src/lib/guest/session.ts). Guest
+  // pages send no referrer to anywhere (F24 step 4).
+  if (matchesRoute(pathname, GUEST_PUBLIC_ROUTE) || matchesRoute(pathname, GUEST_API_PUBLIC_ROUTE)) {
+    const guestResponse = NextResponse.next();
+    guestResponse.headers.set('Referrer-Policy', 'no-referrer');
+    return guestResponse;
   }
 
   // L11 / UL-001 — launch reads are tenant-bound BEFORE any handler or page
