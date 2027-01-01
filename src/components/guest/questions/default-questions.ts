@@ -48,7 +48,20 @@ export interface GuestQuestion {
   id: string;
   text: string;
   captions: string;
+  /** The host clip id at the pinned question-library version, or null. */
+  clipId: string | null;
+  /** Guest audio URL for that clip (set by the question context), or null. */
   clipUrl: string | null;
+}
+
+/**
+ * Guest audio URL for a host question clip, served by the guest clip route
+ * `src/app/api/guest/answers/clip/[clipId]/route.ts`. The host clip route
+ * needs a Command Center login, so guest screens play the same pinned clip
+ * through their own session-scoped route.
+ */
+export function guestClipUrl(clipId: string): string {
+  return `/api/guest/answers/clip/${encodeURIComponent(clipId)}`;
 }
 
 const FOLLOW_UP: DuoQuestion = {
@@ -245,6 +258,7 @@ export function buildDuoQuestionSet(input: BuildDuoQuestionSetInput): GuestQuest
     id: q.id,
     text: q.text,
     captions: q.captions,
+    clipId: null,
     clipUrl: q.clipUrl,
   }));
 }

@@ -19,7 +19,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getGuestInvitationById } from '@/lib/guest/token';
 import { readGuestApiSession } from '@/lib/guest/session';
 import { sendEvent } from '@/lib/guest/events';
-import { DUO_QUESTION_SET_VERSION } from '@/components/guest/questions/default-questions';
 import { loadGuestQuestionContext } from '@/components/guest/questions/question-context';
 import {
   readGuestAnswers,
@@ -61,7 +60,7 @@ export async function POST(req: NextRequest) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('invalid_request', 400);
   const input = body as Record<string, unknown>;
 
-  const context = loadGuestQuestionContext(invitation.job_id, invitation.contact_id);
+  const context = loadGuestQuestionContext(invitation);
   const questions = context.questions;
 
   // ---------------------------------------------------------------- finish
@@ -116,7 +115,7 @@ export async function POST(req: NextRequest) {
       job_id: invitation.job_id,
       contact_id: invitation.contact_id,
       product: invitation.product ?? 'duo',
-      question_set_version: DUO_QUESTION_SET_VERSION,
+      question_set_version: context.questionSetVersion,
       total_questions: questions.length,
       pronunciation_hint: null,
       answers: [],
@@ -141,7 +140,7 @@ export async function POST(req: NextRequest) {
     job_id: invitation.job_id,
     contact_id: invitation.contact_id,
     product: current.product || invitation.product || 'duo',
-    question_set_version: current.question_set_version || DUO_QUESTION_SET_VERSION,
+    question_set_version: current.question_set_version || context.questionSetVersion,
     total_questions: questions.length,
     pronunciation_hint: hint !== null && hint.length > 0 ? hint : current.pronunciation_hint,
     answers,
