@@ -2,11 +2,14 @@
 
 /**
  * Episode detail (design Section 8.1): header with cover thumbnail, the
- * "Your episode" links panel, facts grid, event timeline, hold and failed
- * banners. Rendered inside the desktop drawer or the mobile full page.
- * Client view shows friendly stage transitions only; operator view adds
- * notes, cost deltas, and failure internals. Fixed client copy strings are
- * used verbatim (Section 8.3, acceptance criterion 13).
+ * destination before publishing (F50: verified client, show title and cover
+ * together, or the held copy when destination.json does not say ok), the
+ * "Your episode" links panel, the delivered drill-down, facts grid, event
+ * timeline, hold and failed banners, and the operator recovery panel (F50).
+ * Rendered inside the desktop drawer or the mobile full page. Client view
+ * shows friendly stage transitions only; operator view adds notes, cost
+ * deltas, failure internals and the recovery panel. Fixed client copy strings
+ * are used verbatim (Section 8.3, acceptance criterion 13).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -21,9 +24,17 @@ import {
 } from 'lucide-react';
 import StagePill from './StagePill';
 import ProgressMeter from './ProgressMeter';
+import RecoveryPanel from './RecoveryPanel';
 import { ErrorState, LoadingState } from './states';
-import type { ClientEvent, OperatorEvent, PodcastStatus } from '@/lib/podcast/types';
-import type { AnyJob } from './EpisodeRow';
+import type {
+  ClientEvent,
+  OperatorDeliverySummary,
+  OperatorDestination,
+  OperatorEvent,
+  PodcastStatus,
+  RecoverySnapshot,
+} from '@/lib/podcast/types';
+import { deliveryCopy, guestReadinessCopy, type AnyJob } from './EpisodeRow';
 import {
   FAILED_BANNER_COPY,
   MODE_LABELS,
@@ -49,6 +60,7 @@ interface DetailPayload {
     queuedService?: string | null;
     queueDeadline?: string | null;
     resumeStage?: string | null;
+    recovery?: RecoverySnapshot | null;
   };
   events: AnyEvent[];
 }
@@ -97,9 +109,11 @@ function stageLabelOf(status: string | null): string {
 export function EpisodeDetailContent({
   data,
   operator,
+  onRefresh,
 }: {
   data: DetailPayload;
   operator: boolean;
+  onRefresh?: () => void;
 }) {
   const { job, events } = data;
   const name = displayName(job.submitterFirstName, job.submitterLastName);
@@ -110,6 +124,15 @@ export function EpisodeDetailContent({
     const t = Date.parse(job.publishTimestamp);
     return Number.isFinite(t) && t > Date.now();
   })();
+
+  const destination = job.destination ?? null;
+  const operatorDestination = operator ? (destination as OperatorDestination | null) : null;
+  const delivery = job.delivery ?? null;
+  const operatorDelivery = operator ? (delivery as OperatorDeliverySummary | null) : null;
+  const recovery = job.recovery ?? null;
+  const unreachedGuests = (operatorDelivery?.guests ?? []).filter((g) => !g.reached);
+  const failureReasonFor = (contactId: string, channel: string): string | null =>
+    operatorDelivery?.failed?.find((f) => f.contactId === contactId && f.channel === channel)?.reason ?? null;
 
   const links: Array<{ href: string | null; label: string; icon: React.ReactNode; primary?: boolean; badge?: string }> = [
     { href: job.links.podbeanPermalink, label: 'Listen on Podbean', icon: <Headphones className="h-4 w-4" aria-hidden="true" />, primary: true },
@@ -179,6 +202,92 @@ export function EpisodeDetailContent({
             FAILED_BANNER_COPY
           )}
         </div>
+      ) : null}
+
+      {destination ? (
+        destination.status === 'ok' ? (
+          <section
+            aria-label="Publishing destination"
+            className="rounded-2xl border border-gray-200 bg-white px-4 py-4"
+          >
+            <h3 className="text-sub-heading text-gray-900">Publishing destination</h3>
+            <div className="mt-3 flex items-start gap-3">
+              {job.links.coverImageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={job.links.coverImageUrl}
+                  alt={`Cover for ${destination.showName ?? 'this show'}`}
+                  className="h-14 w-14 flex-shrink-0 rounded-xl object-cover border border-gray-200"
+                />
+              ) : (
+                <span className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-xl bg-gray-100">
+                  <ImageIcon className="h-5 w-5 text-gray-400" aria-hidden="true" />
+                </span>
+              )}
+              <div className="min-w-0">
+                <div className="text-label text-gray-500">Verified client</div>
+                <div className="text-body font-medium text-gray-900">
+                  {destination.clientLabel ?? 'unknown'}
+                </div>
+                <div className="text-label text-gray-500 mt-1">Show</div>
+                <div className="text-body text-gray-900">{destination.showName ?? 'unknown'}</div>
+              </div>
+            </div>
+            {operator && operatorDestination?.channelId ? (
+              <div className="mt-2 font-mono text-xs text-gray-500">
+                channel: {operatorDestination.channelId}
+              </div>
+            ) : null}
+          </section>
+        ) : (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm text-amber-800">
+            Held: we could not confirm the show for this episode.
+            {operator && operatorDestination?.reason ? (
+              <div className="mt-1 font-mono text-xs text-amber-700">{operatorDestination.reason}</div>
+            ) : null}
+          </div>
+        )
+      ) : null}
+
+      {delivery ? (
+        <section aria-label="Delivery" className="rounded-2xl border border-gray-200 bg-white px-4 py-4">
+          <h3 className="text-sub-heading text-gray-900">Delivery</h3>
+          <p className="mt-1 text-body text-gray-900">Delivered: {deliveryCopy(delivery)}</p>
+          <p className="text-caption text-gray-500">Guest readiness: {guestReadinessCopy(delivery)}</p>
+          {delivery.status !== 'known' ? (
+            <p className="mt-1 text-caption text-gray-500">
+              {delivery.reason ?? 'Delivery records are unknown.'}
+            </p>
+          ) : null}
+          {operatorDelivery && operatorDelivery.status === 'known' ? (
+            unreachedGuests.length > 0 ? (
+              <div className="mt-3">
+                <h4 className="text-label text-gray-500">Guests not reached</h4>
+                <ul className="mt-1 space-y-1">
+                  {unreachedGuests.map((g) => (
+                    <li key={g.contactId} className="text-body text-gray-900">
+                      <span className="font-mono text-caption">{g.contactId}</span>
+                      <span className="ml-2 text-caption text-gray-500">
+                        {g.channels.length > 0
+                          ? g.channels
+                              .map((c) => {
+                                const reason = failureReasonFor(g.contactId, c.channel);
+                                return reason
+                                  ? `${c.channel}: ${c.state} (${reason})`
+                                  : `${c.channel}: ${c.state}`;
+                              })
+                              .join(' · ')
+                          : 'no delivery record'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <p className="mt-2 text-caption text-gray-500">Every guest was reached.</p>
+            )
+          ) : null}
+        </section>
       ) : null}
 
       {visibleLinks.length > 0 ? (
@@ -265,6 +374,14 @@ export function EpisodeDetailContent({
         </dl>
       </div>
 
+      {operator ? (
+        <RecoveryPanel
+          jobId={job.jobId}
+          recovery={recovery}
+          onRequested={() => onRefresh?.()}
+        />
+      ) : null}
+
       <div>
         <h3 className="text-sub-heading text-gray-900 mb-3">Timeline</h3>
         {events.length === 0 ? (
@@ -317,9 +434,11 @@ export function EpisodeDetailLoader({
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setError(false);
+  const load = useCallback((silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(false);
+    }
     fetch(`/api/podcast/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error('bad status');
@@ -333,8 +452,10 @@ export function EpisodeDetailLoader({
         setLoading(false);
       })
       .catch(() => {
-        setError(true);
-        setLoading(false);
+        if (!silent) {
+          setError(true);
+          setLoading(false);
+        }
       });
   }, [jobId]);
 
@@ -343,8 +464,10 @@ export function EpisodeDetailLoader({
   }, [load]);
 
   if (loading) return <LoadingState rows={4} kpis={0} />;
-  if (error || !data) return <ErrorState onRetry={load} />;
-  return <EpisodeDetailContent data={data} operator={operator} />;
+  if (error || !data) return <ErrorState onRetry={() => load()} />;
+  return (
+    <EpisodeDetailContent data={data} operator={operator} onRefresh={() => load(true)} />
+  );
 }
 
 /**
