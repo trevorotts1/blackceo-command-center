@@ -26,7 +26,7 @@ import {
   safeIsDir,
   safeStatSync,
 } from '../fs/safe-fs';
-import { seedCompanyGuarded, resolveSeedingCompanyId } from './branding-seed';
+import { seedCompanyGuarded, resolveSeedingCompanyId, isPlaceholderCompany } from './branding-seed';
 import { readDepartmentOptoutIds } from '../workspaces/department-optout';
 import { normalizeDepartmentsPayload } from '../departments-payload';
 import { ensureRuntimeConfigFile } from '../runtime-config';
@@ -10064,6 +10064,74 @@ export const migrations: Migration[] = [
         "PRIMARY KEY (tenant_id, company_id, installation_id)" +
       ")");
       console.log('[Migration 198] interview_completion_evidence table ready');
+    },
+  },
+  {
+    id: '199',
+    name: 'rehome_placeholder_workspaces_archive_placeholder_companies',
+    up: (db) => {
+      // Placeholder-company self-heal (one-time, mirrors 112): the persona-contexts check
+      // ensure_persona_contexts.py reads DISTINCT company_id of live workspaces
+      // and exits 3 when a placeholder id ('default', 'my-company', ...) sits
+      // beside the real company. Add companies.archived_at / archived_reason
+      // (same soft-archive marker as workspaces 095 / tasks 058), then -- ONLY
+      // when exactly ONE real (non-placeholder) company row exists -- re-home
+      // workspaces rows holding a placeholder company_id onto it and ARCHIVE
+      // the placeholder companies rows (kept, never deleted). Zero or several
+      // real company rows = unbranded/ambiguous: never guess, leave untouched.
+      // Idempotent: a second run changes nothing.
+      console.log('[Migration 199] Re-homing placeholder workspaces / archiving placeholder companies...');
+      const compCols = (db.prepare('PRAGMA table_info(companies)').all() as { name: string }[]).map((c) => c.name);
+      if (compCols.length === 0) {
+        console.log('[Migration 199] companies table absent — nothing to do');
+        return;
+      }
+      if (!compCols.includes('archived_at')) db.exec('ALTER TABLE companies ADD COLUMN archived_at TEXT');
+      if (!compCols.includes('archived_reason')) db.exec('ALTER TABLE companies ADD COLUMN archived_reason TEXT');
+
+      const PLACEHOLDER_IDS = ['default', 'my-company', 'command-center', 'company'];
+      const rows = db
+        .prepare('SELECT id, name, slug, archived_at FROM companies ORDER BY rowid ASC')
+        .all() as { id: string; name: string | null; slug: string | null; archived_at: string | null }[];
+      const isPlaceholderRow = (r: { id: string; name: string | null; slug: string | null }): boolean =>
+        PLACEHOLDER_IDS.includes(String(r.id || '').trim().toLowerCase()) || isPlaceholderCompany(r);
+      const realRows = rows.filter((r) => !isPlaceholderRow(r) && !(r.archived_at || '').trim());
+      if (realRows.length !== 1) {
+        console.log(
+          `[Migration 199] ${realRows.length} real company row(s) — ` +
+            (realRows.length === 0
+              ? 'unbranded box, nothing to re-home'
+              : 'ambiguous board, refusing to guess; rows left untouched'),
+        );
+        return;
+      }
+      const target = realRows[0].id;
+      const marks = PLACEHOLDER_IDS.map(() => '?').join(',');
+      let moved = 0;
+      const hasWorkspaces = !!db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'")
+        .get();
+      const wsCols = hasWorkspaces
+        ? (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name)
+        : [];
+      if (wsCols.includes('company_id')) {
+        moved = db
+          .prepare(`UPDATE workspaces SET company_id = ? WHERE lower(company_id) IN (${marks})`)
+          .run(target, ...PLACEHOLDER_IDS).changes;
+      }
+      const now = new Date().toISOString();
+      let archived = 0;
+      for (const row of rows.filter(isPlaceholderRow)) {
+        if ((row.archived_at || '').trim()) continue;
+        archived += db
+          .prepare(
+            "UPDATE companies SET archived_at = ?, archived_reason = ? WHERE id = ? AND (archived_at IS NULL OR archived_at = '')",
+          )
+          .run(now, `placeholder company archived; rows re-homed to ${target}`, row.id).changes;
+      }
+      console.log(
+        `[Migration 199] re-homed ${moved} workspace row(s) to ${target}; archived ${archived} placeholder company row(s) (kept, never deleted)`,
+      );
     },
   },
 ];

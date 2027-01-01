@@ -51,6 +51,8 @@ function pickCompany(companies: CompanyRow[]): CompanyRow | null {
     (c) =>
       c.slug.toLowerCase() !== 'default' &&
       c.slug.toLowerCase() !== 'command-center' &&
+      c.slug.toLowerCase() !== 'my-company' &&
+      c.slug.toLowerCase() !== 'company' &&
       !c.slug.toLowerCase().startsWith('acme-') &&
       c.name !== 'Command Center'
   );

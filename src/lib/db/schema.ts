@@ -19,7 +19,12 @@ CREATE TABLE IF NOT EXISTS companies (
   logo_url TEXT,
   config TEXT DEFAULT '{}',
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
+  updated_at TEXT DEFAULT (datetime('now')),
+  -- Migration 199: soft-archive marker for a placeholder company row. The
+  -- row is KEPT (audit trail, never DELETE); its workspaces are re-homed to the
+  -- real company. Mirrors workspaces.archived_at (migration 095).
+  archived_at TEXT,
+  archived_reason TEXT
 );
 
 -- Index for companies

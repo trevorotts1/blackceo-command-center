@@ -23,6 +23,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, closeDb } from './index';
 import { seedDeptMemory } from './seed-dept-memory';
+import { resolveSeedingCompanyId } from './branding-seed';
 
 const ORCHESTRATOR_SOUL_MD = `# Command Center Orchestrator
 
@@ -133,11 +134,29 @@ async function seed() {
   // therefore failed with SQLITE_CONSTRAINT_FOREIGNKEY before any output.
   // Guarantee the structural 'default' workspace exists (idempotent; carries no
   // client/demo content — it is the schema's own DEFAULT target, not a
-  // department).
+  // department). Attribute it to the box's real company when one exists so the
+  // seeder never leaves a row under the placeholder 'default' company
+  // (the persona-contexts check reads DISTINCT company_id of live workspaces
+  // and fails on a placeholder id beside the real company). A re-run
+  // re-homes a stale placeholder-owned row only; a real company_id is never
+  // overwritten. On an unbranded box (no real company row yet) it stays 'default'.
+  let structuralCompanyId = 'default';
+  try {
+    const active = resolveSeedingCompanyId(db);
+    if (active && db.prepare('SELECT 1 FROM companies WHERE id = ?').get(active)) {
+      structuralCompanyId = active;
+    }
+  } catch {
+    /* pre-company schema — the schema DEFAULT 'default' still applies */
+  }
   db.prepare(
-    `INSERT OR IGNORE INTO workspaces (id, name, slug, description, sort_order, created_at, updated_at)
-     VALUES ('default', 'General', 'default', 'Structural default workspace (schema DEFAULT target)', 50000, ?, ?)`
-  ).run(now, now);
+    `INSERT INTO workspaces (id, name, slug, description, sort_order, company_id, created_at, updated_at)
+     VALUES ('default', 'General', 'default', 'Structural default workspace (schema DEFAULT target)', 50000, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET company_id = excluded.company_id
+       WHERE workspaces.id = 'default'
+         AND (workspaces.company_id IS NULL
+              OR lower(workspaces.company_id) IN ('default', 'my-company', 'command-center', 'company'))`
+  ).run(structuralCompanyId, now, now);
 
   const existingMaster = db
     .prepare("SELECT id FROM agents WHERE is_master = 1 AND name = 'Orchestrator'")
