@@ -714,7 +714,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     return NextResponse.next();
   }
 
-  // Podcast guest mini app (F24) — the private invitation pages and their JSON
+  // Podcast guest mini app (F24): the private invitation pages and their JSON
   // routes, treated the same way as /participant above: the guest has no CF
   // Access login and no MC_API_TOKEN, and every guest page and route verifies
   // its own scoped /guest session cookie (src/lib/guest/session.ts). Guest

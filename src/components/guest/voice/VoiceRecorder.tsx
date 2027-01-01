@@ -16,7 +16,7 @@ export interface VoiceRecorderProps {
   maxRecordSeconds: number;
 }
 
-type Phase = 'idle' | 'recording' | 'review' | 'uploading' | 'saving' | 'saved' | 'upload_failed' | 'engine_failed';
+type Phase = 'idle' | 'recording' | 'review' | 'uploading' | 'saving' | 'finishing' | 'saved' | 'upload_failed' | 'engine_failed';
 
 const PRIMARY_BUTTON =
   'inline-flex items-center justify-center rounded-lg px-5 text-base font-bold text-white ' +
@@ -33,6 +33,7 @@ const SECONDARY_STYLE = { minHeight: 44 } as const;
 
 const POLL_INTERVAL_MS = 3000;
 const SAVING_WAIT_MS = 180000;
+const FINISH_TIMEOUT_MS = 10000;
 
 function formatSeconds(total: number): string {
   const s = Math.max(0, Math.round(total));
@@ -49,11 +50,17 @@ function formatSeconds(total: number): string {
  * Use this recording. The checkbox stays beside the record button. Labels are
  * truthful: Saving while the upload runs, Saved only after the engine reports
  * the sample as stored (GET /api/guest/voice), Retry upload after a failure.
- * A retry never touches the guest's story answers.
+ * Once stored, the F52 finish door (POST /api/guest/answers, action finish) is
+ * called before the receipt link. A failed finish call never loses the
+ * recording. A retry never touches the guest's story answers.
  */
 export default function VoiceRecorder(props: VoiceRecorderProps) {
   const [phase, setPhase] = useState<Phase>(
-    props.initialSampleState === 'ready' ? 'saved' : props.initialSampleState === 'uploaded' ? 'saving' : 'idle',
+    props.initialSampleState === 'ready'
+      ? 'finishing'
+      : props.initialSampleState === 'uploaded'
+        ? 'saving'
+        : 'idle',
   );
   const [micProblem, setMicProblem] = useState<'blocked' | 'missing' | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -82,6 +89,7 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   const clipUrlRef = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mountedRef = useRef(true);
+  const finishRef = useRef<Promise<void> | null>(null);
 
   const releaseMic = useCallback(() => {
     if (tickRef.current) {
@@ -121,6 +129,22 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
       if (clipUrlRef.current) URL.revokeObjectURL(clipUrlRef.current);
     };
   }, [releaseMic]);
+
+  // Ask the F52 finish door to send interview_finished. The promise is shared
+  // so the door is called once; a failed call never discards the recording.
+  const notifyFinished = useCallback(() => {
+    if (!finishRef.current) {
+      finishRef.current = fetch('/api/guest/answers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'finish' }),
+        signal: AbortSignal.timeout(FINISH_TIMEOUT_MS),
+      })
+        .then(() => undefined)
+        .catch(() => undefined);
+    }
+    return finishRef.current;
+  }, []);
 
   const startRecording = useCallback(async () => {
     if (typeof navigator === 'undefined') return;
@@ -299,7 +323,7 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
         if (cancelled) return;
         const state = data?.state;
         if (state === 'ready') {
-          setPhase('saved');
+          setPhase('finishing');
           return;
         }
         if (state === 'failed' || state === 'expired' || state === 'deleted') {
@@ -323,6 +347,19 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
       if (timer) clearTimeout(timer);
     };
   }, [phase, props.quietMessage]);
+
+  // The engine has reported the sample stored: call the finish door before the
+  // receipt link appears. If that call fails, the recording stays saved.
+  useEffect(() => {
+    if (phase !== 'finishing') return;
+    let cancelled = false;
+    void notifyFinished().then(() => {
+      if (!cancelled) setPhase('saved');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, notifyFinished]);
 
   const recording = phase === 'recording';
   const levelPct = recording ? Math.round(level * 100) : 0;
@@ -482,13 +519,15 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
         </div>
       ) : null}
 
-      {phase === 'saved' ? (
+      {phase === 'saved' || phase === 'finishing' ? (
         <div role="status" aria-live="polite" className="flex flex-col gap-3">
           <p className="text-lg font-bold text-green-800">Saved</p>
           <p className="text-base text-gray-800">Your voice sample is stored.</p>
-          <a href={props.receiptPath} className={PRIMARY_BUTTON} style={PRIMARY_STYLE}>
-            Go to your receipt
-          </a>
+          {phase === 'saved' ? (
+            <a href={props.receiptPath} className={PRIMARY_BUTTON} style={PRIMARY_STYLE}>
+              Go to your receipt
+            </a>
+          ) : null}
         </div>
       ) : null}
 
