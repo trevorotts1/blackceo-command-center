@@ -223,12 +223,20 @@ export function isPlaceholderCompany(c: { id?: string | null; name?: string | nu
   // A sentinel id is a placeholder whatever the row was later renamed to.
   // Callers that carry only name/slug pass no id, and this term does not fire.
   if (c.id !== undefined && c.id !== null && isSentinelCompanyId(c.id)) return true;
+  // The legacy seeder's placeholder ids (scripts/seed-workspaces.py PLACEHOLDER_SLUGS).
+  // Their archived rows stay in `companies` (archive, never delete; migration 199),
+  // so the resolvers must keep skipping them.
+  const id = (c.id || '').trim().toLowerCase();
 
   const slug = (c.slug || '').trim().toLowerCase();
   const name = (c.name || '').trim();
   return (
+    id === 'my-company' ||
+    id === 'company' ||
     slug === 'default' ||
     slug === 'command-center' ||
+    slug === 'my-company' ||
+    slug === 'company' ||
     slug.startsWith('acme-') ||
     name === 'Command Center' ||
     name === 'Default'

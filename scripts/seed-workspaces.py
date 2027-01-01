@@ -13,12 +13,18 @@ config/company-config.json, the same sources the deep health check compares
 the DB against). If none resolves the script STOPS; it never seeds a
 placeholder company such as "my-company".
 
+Seeding also never leaves a row under a placeholder company (default,
+my-company, command-center, company) when a real company exists: existing
+rows still holding a placeholder company_id are re-homed to the real company,
+and the placeholder company row is archived (never deleted).
+
 Repair an already-seeded placeholder (dry-run by default):
   python3 seed-workspaces.py --repair-placeholder          # show the plan
   python3 seed-workspaces.py --repair-placeholder --apply  # write it
 """
 import sqlite3, json, os, sys, re
 import argparse
+from datetime import datetime, timezone
 from pathlib import Path
 
 # DATA-08: use the ONE shared DB resolver (shared-utils/resolve_db.py) so this
@@ -164,6 +170,116 @@ def _real_name(name):
     return name if name and name.lower() not in PLACEHOLDER_NAMES else ""
 
 
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _ensure_archive_columns(cur):
+    """companies.archived_at / archived_reason -- same soft-archive marker as
+    workspaces (migration 095) and tasks (migration 058). Archive, never DELETE."""
+    cols = [r[1] for r in cur.execute('PRAGMA table_info("companies")')]
+    if 'archived_at' not in cols:
+        cur.execute('ALTER TABLE companies ADD COLUMN archived_at TEXT')
+    if 'archived_reason' not in cols:
+        cur.execute('ALTER TABLE companies ADD COLUMN archived_reason TEXT')
+
+
+def _rehome_plan(conn, name, slug, old_slug=None):
+    """Plan moving placeholder company rows to the box's real company. NEVER deletes.
+
+    Returns (plan, refusal, target_id) where `plan` is a list of
+    (sql, args, description) applied in order inside ONE transaction.
+      * every non-companies table with a company_id column moves rows whose
+        company_id is a placeholder (default / my-company / command-center /
+        company) to the real company id; NULL / '' unattributed rows and every
+        other company's rows are left untouched;
+      * when the real companies row already exists, placeholder companies rows
+        are ARCHIVED (archived_at stamped) -- never deleted;
+      * when no real row exists and exactly ONE placeholder companies row
+        exists, that row is renamed to the real company;
+      * zero real rows + several placeholder rows is AMBIGUOUS: refused with
+        the names, never guessed;
+      * idempotent: once repaired, a second plan is empty.
+    """
+    slug = (slug or "").strip()
+    slug_l = slug.lower()
+    old_ids = sorted((set(PLACEHOLDER_SLUGS) | ({old_slug.strip().lower()} if old_slug else set())) - {slug_l, ""})
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    has_companies = 'companies' in tables
+    comp_rows = []
+    if has_companies:
+        comp_rows = [(r[0], r[1] or "", r[2] or "") for r in conn.execute(
+            'SELECT id, COALESCE(name, ""), COALESCE(slug, "") FROM companies')]
+    # The real company row: by id first, then by slug -- but a row whose ID is
+    # still a placeholder (a sentinel renamed in place to the real slug) is a
+    # placeholder row to repair, never the real company.
+    real = next((r for r in comp_rows if r[0] == slug), None)
+    if real is None:
+        real = next((r for r in comp_rows
+                     if r[2].strip().lower() == slug_l and (r[0] or "").strip().lower() not in old_ids), None)
+    target_id = real[0] if real else slug
+    present_old = sorted((r for r in comp_rows if (r[0] or "").strip().lower() in old_ids), key=lambda r: r[0])
+
+    plan, rehome = [], []
+    marks = ",".join("?" * len(old_ids))
+    for t in tables:
+        if t == 'companies' or t.startswith('sqlite_'):
+            continue
+        cols = [c[1] for c in conn.execute(f'PRAGMA table_info("{t}")')]
+        if 'company_id' not in cols:
+            continue
+        n = conn.execute(f'SELECT COUNT(*) FROM "{t}" WHERE lower(company_id) IN ({marks})', old_ids).fetchone()[0]
+        if n:
+            rehome.append((f'UPDATE "{t}" SET company_id=? WHERE lower(company_id) IN ({marks})',
+                           (target_id, *old_ids),
+                           f"{t}: {n} row(s) re-homed to {target_id!r}"))
+
+    if has_companies:
+        comp_cols = [c[1] for c in conn.execute('PRAGMA table_info("companies")')]
+        if real is None and len(present_old) > 1:
+            names = ", ".join(repr(r[0]) for r in present_old)
+            return [], (f"ambiguous repair: placeholder company rows {names} exist and no real company "
+                        f"row {slug!r} exists; refusing to guess which to rename"), None
+        if real is None and len(present_old) == 1:
+            oid = present_old[0][0]
+            plan.append(("UPDATE companies SET id=?, slug=?, name=? WHERE id=?",
+                         (slug, slug, name, oid),
+                         f"companies: rename placeholder {oid!r} -> {slug!r} ({name})"))
+        if real is not None and present_old:
+            for oid, _, _ in present_old:
+                already = ('archived_at' in comp_cols and
+                           conn.execute('SELECT archived_at FROM companies WHERE id=?', (oid,)).fetchone()[0])
+                if not already:
+                    plan.append(("UPDATE companies SET archived_at=?, archived_reason=? "
+                                 "WHERE id=? AND (archived_at IS NULL OR archived_at='')",
+                                 (_now(), f"placeholder company archived; rows re-homed to {target_id!r}", oid),
+                                 f"companies: archive placeholder {oid!r} (real row {target_id!r} exists; kept, never deleted)"))
+        if real is None and rehome:
+            plan.append(("INSERT OR IGNORE INTO companies (id, name, slug, industry, config) VALUES (?, ?, ?, '', '{}')",
+                         (target_id, name, target_id),
+                         f"companies: create real row {target_id!r} ({name}) for the re-homed rows"))
+    plan.extend(rehome)
+    return plan, None, target_id
+
+
+def _apply_plan(conn, plan):
+    """Run every plan statement inside ONE transaction; leave the DB untouched on error."""
+    conn.isolation_level = None
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if any(sql.startswith("UPDATE companies SET archived_at") for sql, _, _ in plan):
+            _ensure_archive_columns(conn)
+        for sql, args, _ in plan:
+            conn.execute(sql, args)
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
 def _installed_env(key):
     """key from the environment, else from <install>/.env.local.
 
@@ -274,97 +390,110 @@ def seed(db_path, departments, company_name, company_slug):
     if not company_slug or company_slug in PLACEHOLDER_SLUGS:
         raise ValueError(f"refusing to seed placeholder company slug {company_slug!r}")
     conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-
-    # Ensure tables exist
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS companies (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            slug TEXT UNIQUE NOT NULL,
-            industry TEXT,
-            config TEXT DEFAULT '{}'
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS workspaces (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            slug TEXT UNIQUE NOT NULL,
-            description TEXT,
-            icon TEXT,
-            company_id TEXT DEFAULT 'default'
-        )
-    """)
-
-    # Create company entry
-    cur.execute(
-        "INSERT OR IGNORE INTO companies (id, name, slug, industry, config) VALUES (?, ?, ?, ?, ?)",
-        (company_slug, company_name, company_slug, '', '{}')
-    )
-    print(f"  Company: {company_name} ({company_slug})")
-
-    existing = {row[0] for row in cur.execute("SELECT id FROM workspaces").fetchall()}
-    inserted = 0
-    skipped = 0
-
-    for dept in departments:
-        dept_id = dept['id']
-        if dept_id in existing:
-            skipped += 1
-            continue
+    try:
+        cur = conn.cursor()
+        # Ensure tables exist
         cur.execute("""
-            INSERT INTO workspaces (id, name, slug, description, icon, company_id)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            dept_id,
-            dept['name'],
-            dept_id,
-            f"{dept['name']} department workspace",
-            dept.get('emoji', '📁'),
-            company_slug
-        ))
-        print(f"  INSERTED: {dept_id} ({dept['name']}) {dept.get('emoji', '📁')}")
-        inserted += 1
+            CREATE TABLE IF NOT EXISTS companies (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                slug TEXT UNIQUE NOT NULL,
+                industry TEXT,
+                config TEXT DEFAULT '{}',
+                archived_at TEXT,
+                archived_reason TEXT
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                slug TEXT UNIQUE NOT NULL,
+                description TEXT,
+                icon TEXT,
+                company_id TEXT DEFAULT 'default'
+            )
+        """)
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Create company entry
+            cur.execute(
+                "INSERT OR IGNORE INTO companies (id, name, slug, industry, config) VALUES (?, ?, ?, ?, ?)",
+                (company_slug, company_name, company_slug, '', '{}')
+            )
+            print(f"  Company: {company_name} ({company_slug})")
+            # The seeder never leaves a row under a placeholder company when a
+            # real company exists: re-home leftover `default` / `my-company` rows
+            # (the structural `default` workspace, engine rows) to this company,
+            # archiving placeholder company rows -- never DELETE.
+            plan, refusal, target_id = _rehome_plan(conn, company_name, company_slug)
+            if refusal:
+                raise ValueError(refusal)
+            _ensure_archive_columns(cur)
+            for sql, args, desc in plan:
+                cur.execute(sql, args)
+                print(f"  RE-HOMED: {desc}")
 
-    conn.commit()
-    conn.close()
+            existing = {row[0] for row in cur.execute("SELECT id FROM workspaces").fetchall()}
+            inserted = 0
+            skipped = 0
+
+            for dept in departments:
+                dept_id = dept['id']
+                if dept_id in existing:
+                    skipped += 1
+                    continue
+                cur.execute("""
+                    INSERT INTO workspaces (id, name, slug, description, icon, company_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    dept_id,
+                    dept['name'],
+                    dept_id,
+                    f"{dept['name']} department workspace",
+                    dept.get('emoji', '📁'),
+                    target_id
+                ))
+                print(f"  INSERTED: {dept_id} ({dept['name']}) {dept.get('emoji', '📁')}")
+                inserted += 1
+
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    finally:
+        conn.close()
     print(f"\nSeeding complete. Inserted: {inserted} | Skipped (already existed): {skipped}")
 
 def repair_placeholder(db_path, name, slug, apply=False, old_slug='my-company'):
-    """Rename an already-seeded placeholder company to the box's real slug.
+    """Re-home placeholder company rows to the box's real company. NEVER deletes.
 
-    Moves the companies row and every company_id column holding old_slug.
-    Dry-run unless apply=True; all writes in one transaction. Returns the plan.
+    Moves every company_id column holding a placeholder value (default,
+    my-company, command-center, company, plus old_slug when given) to the real
+    company id. When the real companies row exists the placeholder company row
+    is ARCHIVED (archived_at stamped), never deleted; idle placeholder rows are
+    renamed when no real row exists yet. Dry-run unless apply=True; all writes
+    run in one transaction. Idempotent; ambiguous shapes are refused, never
+    guessed. Returns the plan.
     """
+    slug = (slug or "").strip()
+    if not slug or slug.lower() in PLACEHOLDER_SLUGS:
+        raise ValueError(f"refusing to re-home to placeholder company slug {slug!r}")
     conn = sqlite3.connect(db_path)
     try:
-        plan = []
-        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        has_old = tables.count('companies') and conn.execute(
-            "SELECT 1 FROM companies WHERE id=?", (old_slug,)).fetchone()
-        has_new = tables.count('companies') and conn.execute(
-            "SELECT 1 FROM companies WHERE id=?", (slug,)).fetchone()
-        for t in tables:
-            if t == 'companies' or t.startswith('sqlite_'):
-                continue
-            cols = [c[1] for c in conn.execute(f'PRAGMA table_info("{t}")')]
-            if 'company_id' in cols:
-                n = conn.execute(f'SELECT COUNT(*) FROM "{t}" WHERE company_id=?', (old_slug,)).fetchone()[0]
-                if n:
-                    plan.append((f'UPDATE "{t}" SET company_id=? WHERE company_id=?', (slug, old_slug), f"{t}: {n} row(s)"))
-        if has_old and has_new:
-            plan.append(("DELETE FROM companies WHERE id=?", (old_slug,), f"companies: drop placeholder {old_slug!r} (real row {slug!r} exists)"))
-        elif has_old:
-            plan.append(("UPDATE companies SET id=?, slug=?, name=? WHERE id=?", (slug, slug, name, old_slug), f"companies: {old_slug!r} -> {slug!r} ({name})"))
+        plan, refusal, _ = _rehome_plan(conn, name, slug, old_slug=old_slug)
+        if refusal:
+            raise ValueError(refusal)
         for _, _, desc in plan:
             print(f"  {'APPLY' if apply else 'WOULD'}: {desc}")
         if not plan:
-            print(f"  Nothing to repair: no {old_slug!r} company or company_id rows found.")
+            print("  Nothing to repair: no placeholder company or company_id rows found.")
         if apply and plan:
-            with conn:
-                for sql, args, _ in plan:
-                    conn.execute(sql, args)
+            _apply_plan(conn, plan)
         return [d for _, _, d in plan]
     finally:
         conn.close()
@@ -373,7 +502,9 @@ def repair_placeholder(db_path, name, slug, apply=False, old_slug='my-company'):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--repair-placeholder", action="store_true",
-                    help="rename an already-seeded 'my-company' to the box's real slug (dry-run unless --apply)")
+                    help="re-home placeholder company rows (default, my-company, command-center, company) "
+                         "to the box's real company; archives the placeholder company row, never deletes "
+                         "(dry-run unless --apply)")
     ap.add_argument("--apply", action="store_true", help="with --repair-placeholder: write the changes")
     args = ap.parse_args()
     if args.apply and not args.repair_placeholder:
@@ -390,7 +521,11 @@ if __name__ == "__main__":
             print(NO_IDENTITY_MSG, file=sys.stderr)
             sys.exit(1)
         print(f"DB: {db}\nRepairing placeholder -> {name} ({slug}) [{'APPLY' if args.apply else 'dry-run'}]")
-        repair_placeholder(db, name, slug, apply=args.apply)
+        try:
+            repair_placeholder(db, name, slug, apply=args.apply)
+        except ValueError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
         sys.exit(0)
 
     # Try departments.json first, fall back to scanning folders
