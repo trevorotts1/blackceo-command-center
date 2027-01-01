@@ -97,7 +97,9 @@ function board() {
   workspace('general-task', 'general-task', 'General Task', GENERAL, 'general');
   card(GENERAL, 'general-task', { openclaw_agent_id: 'dept-general-task', role: 'General Specialist' });
   workspace('ceo', 'ceo', 'CEO', 'main', 'leadership-planning');
-  card('main', 'ceo', { openclaw_agent_id: 'main', role: 'CEO', is_master: 1 });
+  // Pin the CEO's created_at so "oldest master is the default" never depends on today's date
+  // (the inactive-card test adds a second-ceo with created_at 2027-01-01).
+  card('main', 'ceo', { openclaw_agent_id: 'main', role: 'CEO', is_master: 1, created_at: '2020-01-01' });
   db.getDb().pragma('foreign_keys = ON');
   sent.length = 0;
 }
