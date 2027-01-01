@@ -11,23 +11,35 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type Database from 'better-sqlite3';
+import { resolvePodcastDbPath } from './db';
 import type {
+  AudioProgress,
   DeliveryChannel,
   DeliveryChannelOutcome,
   DeliveryFailure,
   DeliveryState,
   GuestDeliveryStatus,
+  GuestPermissionSummary,
   OperatorDeliverySummary,
   OperatorDestination,
+  OperatorGuestSummary,
   PodcastCaseRow,
   PodcastDeliveryRow,
+  PodcastGate,
   PodcastJobEventRow,
   PodcastJobReadRow,
   PodcastJobRow,
+  PodcastPermissionUseRow,
+  PodcastProduct,
+  PodcastSpeakerRow,
   PodcastStatus,
+  PodcastStorageStatus,
+  PodcastVoicePermissionRow,
   RecoveryAction,
   RecoveryActionRecord,
   RecoverySnapshot,
+  SpeakerAnswersState,
+  SpeakerSampleState,
 } from './types';
 import { STAGE_META } from './stages';
 
@@ -82,6 +94,7 @@ export function listJobs(
   }
 
   const limit = Math.min(Math.max(filters.limit ?? 25, 1), MAX_LIMIT);
+  const cols = jobColumnSet(db);
   const rows = db
     .prepare(
       `SELECT * FROM podcast_jobs WHERE ${clauses.join(' AND ')} ` +
@@ -94,14 +107,14 @@ export function listJobs(
     rows.length = limit;
     nextCursor = rows[rows.length - 1]?.job_id ?? null;
   }
-  return { rows: rows.map((row) => withListContext(db, row)), nextCursor };
+  return { rows: rows.map((row) => withListContext(db, withProductGate(row, cols))), nextCursor };
 }
 
 export function getJob(db: Database.Database, clientId: string, jobId: string): PodcastJobReadRow | null {
   const row = db
     .prepare('SELECT * FROM podcast_jobs WHERE client_id = ? AND job_id = ?')
     .get(clientId, jobId) as PodcastJobRow | undefined;
-  return row ? withDetailContext(db, row) : null;
+  return row ? withDetailContext(db, withProductGate(row, jobColumnSet(db))) : null;
 }
 
 export function getJobEvents(db: Database.Database, jobId: string): PodcastJobEventRow[] {
@@ -449,11 +462,312 @@ export function getRecoverySnapshot(db: Database.Database, row: PodcastJobRow): 
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* F29: product, gate, guests, audio progress and storage, read only.  */
+/* Missing columns or tables fall back to basic, none and empty lists. */
+/* ------------------------------------------------------------------ */
+
+const PODCAST_PRODUCTS: string[] = ['basic', 'duo', 'roundtable'];
+const PODCAST_GATES: string[] = ['none', 'waiting_voice', 'waiting_review', 'waiting_group'];
+const SAMPLE_STATES: string[] = ['none', 'uploaded', 'ready', 'failed', 'expired', 'deleted'];
+const ANSWERS_STATES: string[] = ['none', 'saved', 'finished'];
+
+interface JobColumnSet {
+  product: boolean;
+  gate: boolean;
+}
+
+/** F29: product and gate arrived with the Duo schema (F22). An older database lacks them. */
+function jobColumnSet(db: Database.Database): JobColumnSet {
+  try {
+    const cols = db.prepare('PRAGMA table_info(podcast_jobs)').all() as Array<{ name?: unknown }>;
+    const names = new Set(cols.map((c) => String(c?.name ?? '')));
+    return { product: names.has('product'), gate: names.has('gate') };
+  } catch {
+    // Cannot introspect: normalise whatever the row carries.
+    return { product: true, gate: true };
+  }
+}
+
+function readProduct(value: unknown): PodcastProduct {
+  return typeof value === 'string' && PODCAST_PRODUCTS.includes(value)
+    ? (value as PodcastProduct)
+    : 'basic';
+}
+
+function readGate(value: unknown): PodcastGate {
+  return typeof value === 'string' && PODCAST_GATES.includes(value)
+    ? (value as PodcastGate)
+    : 'none';
+}
+
+/** Fill product and gate, falling back to basic and none on an older database. */
+function withProductGate(row: PodcastJobRow, cols: JobColumnSet): PodcastJobRow {
+  const raw = row as PodcastJobRow & { product?: unknown; gate?: unknown };
+  return {
+    ...row,
+    product: cols.product ? readProduct(raw.product) : 'basic',
+    gate: cols.gate ? readGate(raw.gate) : 'none',
+  };
+}
+
+function readSampleState(value: unknown): SpeakerSampleState {
+  return typeof value === 'string' && SAMPLE_STATES.includes(value)
+    ? (value as SpeakerSampleState)
+    : 'none';
+}
+
+function readAnswersState(value: unknown): SpeakerAnswersState {
+  return typeof value === 'string' && ANSWERS_STATES.includes(value)
+    ? (value as SpeakerAnswersState)
+    : 'none';
+}
+
+/** Guests on one episode from podcast_speakers. A missing table gives an empty list. */
+export function listJobSpeakers(db: Database.Database, jobId: string): PodcastSpeakerRow[] {
+  try {
+    return db
+      .prepare(
+        "SELECT * FROM podcast_speakers WHERE job_id = ? AND role = 'guest' " +
+          'ORDER BY speaker_index ASC, speaker_id ASC'
+      )
+      .all(jobId) as PodcastSpeakerRow[];
+  } catch {
+    // Older database without the Duo tables has no guest speakers.
+    return [];
+  }
+}
+
+function noPermission(): GuestPermissionSummary {
+  return {
+    status: 'none',
+    used: null,
+    reserved: null,
+    available: null,
+    maxEpisodes: null,
+    permissionState: null,
+    line: 'No voice permission yet',
+  };
+}
+
+function unknownPermission(): GuestPermissionSummary {
+  return {
+    status: 'unknown',
+    used: null,
+    reserved: null,
+    available: null,
+    maxEpisodes: null,
+    permissionState: null,
+    line: 'Permission status unknown',
+  };
+}
+
+/**
+ * F29: one guest's permission line for this show, worded like the engine's
+ * permission show (F22): "3 of 7 used · 1 reserved · 3 available". Counts are
+ * used and reserved rows on the permission; 7 comes from max_episodes.
+ */
+function permissionForGuest(
+  db: Database.Database,
+  job: PodcastJobRow,
+  contactId: string | null
+): GuestPermissionSummary {
+  if (!contactId) return noPermission();
+  try {
+    const permission = db
+      .prepare(
+        'SELECT * FROM podcast_voice_permissions ' +
+          "WHERE contact_id = ? AND client_id = ? AND COALESCE(show_name, '') = COALESCE(?, '') " +
+          'ORDER BY granted_at DESC, permission_id DESC LIMIT 1'
+      )
+      .get(contactId, job.client_id, job.show_name) as PodcastVoicePermissionRow | undefined;
+    if (!permission) return noPermission();
+    const uses = db
+      .prepare('SELECT * FROM podcast_permission_uses WHERE permission_id = ?')
+      .all(permission.permission_id) as PodcastPermissionUseRow[];
+    let used = 0;
+    let reserved = 0;
+    for (const use of uses) {
+      if (use.state === 'used') used += 1;
+      else if (use.state === 'reserved') reserved += 1;
+    }
+    const maxEpisodes =
+      typeof permission.max_episodes === 'number' && permission.max_episodes > 0
+        ? permission.max_episodes
+        : null;
+    if (maxEpisodes === null) return unknownPermission();
+    const available = Math.max(0, maxEpisodes - used - reserved);
+    const state =
+      permission.state === 'revoked' || permission.state === 'used_up' ? permission.state : 'active';
+    const line =
+      state === 'revoked'
+        ? 'Voice permission revoked'
+        : `${used} of ${maxEpisodes} used · ${reserved} reserved · ${available} available`;
+    return {
+      status: 'known',
+      used,
+      reserved,
+      available,
+      maxEpisodes,
+      permissionState: state,
+      line,
+    };
+  } catch {
+    // Missing Duo tables or unreadable permission rows leave the line unknown, never zero.
+    return unknownPermission();
+  }
+}
+
+/** F29: per-guest readiness and, for operators, each guest's permission line. */
+export function getJobGuests(db: Database.Database, row: PodcastJobRow): OperatorGuestSummary[] {
+  return listJobSpeakers(db, row.job_id)
+    .filter((speaker) => speaker && typeof speaker.speaker_id === 'string')
+    .map((speaker) => {
+      const contactId = stringOrNull(speaker.contact_id);
+      return {
+        speakerIndex: typeof speaker.speaker_index === 'number' ? speaker.speaker_index : 0,
+        displayName: stringOrNull(speaker.display_name),
+        included: Number(speaker.included) === 1,
+        answersState: readAnswersState(speaker.answers_state),
+        sampleState: readSampleState(speaker.sample_state),
+        contactId,
+        permission: permissionForGuest(db, row, contactId),
+      };
+    });
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/**
+ * Read audio-progress.json from the job's folder (F27: state, turns_done,
+ * turns_total, last_progress). Missing or unreadable returns null so the
+ * page shows no progress line instead of zero.
+ */
+export function readJobAudioProgress(jobId: string): AudioProgress | null {
+  if (!JOB_ID_PATTERN.test(jobId)) return null;
+  const filePath = path.join(resolvePodcastStateDir(), 'jobs', jobId, 'audio-progress.json');
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const data = raw as Record<string, unknown>;
+    const state: AudioProgress['state'] =
+      data.state === 'queued' || data.state === 'generating' ? data.state : 'unknown';
+    return {
+      state,
+      turnsDone: numberOrNull(data.turns_done),
+      turnsTotal: numberOrNull(data.turns_total),
+      lastProgress: stringOrNull(data.last_progress),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function unknownStorage(reason: string): PodcastStorageStatus {
+  return {
+    status: 'unknown',
+    cloudSpaceUsed: null,
+    localTempSpace: null,
+    oldestUploadWaiting: null,
+    nextDeletion: null,
+    overdueCleanup: null,
+    reason,
+  };
+}
+
+function bytesCopy(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function storageValue(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string') return raw.trim().length > 0 ? raw.trim() : null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? String(raw) : null;
+  if (typeof raw === 'boolean') return raw ? 'yes' : 'no';
+  if (Array.isArray(raw)) return String(raw.length);
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    for (const key of ['text', 'value', 'bytes', 'count', 'at']) {
+      if (key in obj) {
+        const inner = storageValue(obj[key]);
+        if (inner !== null) return inner;
+      }
+    }
+  }
+  return null;
+}
+
+function firstStorageKey(data: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) return data[key];
+  }
+  return undefined;
+}
+
+function storageSpaceValue(raw: unknown): string | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return bytesCopy(raw);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const bytes = (raw as Record<string, unknown>).bytes;
+    if (typeof bytes === 'number' && Number.isFinite(bytes)) return bytesCopy(bytes);
+  }
+  return storageValue(raw);
+}
+
+/*
+ * F53's status command writes storage-status.json beside the job database.
+ * Its key names are not pinned in the spec, so accept the plain spellings
+ * of the five fields it lists: cloud space used, local temp space, oldest
+ * upload waiting, next deletion and any overdue clean-up.
+ */
+const STORAGE_CLOUD_KEYS = ['cloud_space_used', 'cloud_bytes_used', 'cloud_used_bytes', 'cloud_used', 'cloud_bytes', 'cloud_storage_used'];
+const STORAGE_TEMP_KEYS = ['local_temp_space', 'local_temp_bytes', 'local_temp_used', 'local_temp_used_bytes', 'temp_space_used', 'temp_bytes'];
+const STORAGE_OLDEST_KEYS = ['oldest_upload_waiting', 'oldest_upload_waiting_at', 'oldest_waiting_upload', 'oldest_waiting_upload_at', 'oldest_upload'];
+const STORAGE_NEXT_DELETE_KEYS = ['next_deletion', 'next_deletion_at', 'next_cleanup', 'next_cleanup_at'];
+const STORAGE_OVERDUE_KEYS = ['overdue_cleanup', 'overdue_clean_up', 'overdue_cleanups', 'overdue_cleanup_count', 'overdue_clean_up_count'];
+
+/**
+ * Read storage-status.json beside the job database (F53). Missing or
+ * unreadable file returns status unknown, never a zero.
+ */
+export function readStorageStatus(): PodcastStorageStatus {
+  const filePath = path.join(path.dirname(resolvePodcastDbPath()), 'storage-status.json');
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return unknownStorage('Storage status file unreadable');
+    }
+    const data = raw as Record<string, unknown>;
+    return {
+      status: 'known',
+      cloudSpaceUsed: storageSpaceValue(firstStorageKey(data, STORAGE_CLOUD_KEYS)),
+      localTempSpace: storageSpaceValue(firstStorageKey(data, STORAGE_TEMP_KEYS)),
+      oldestUploadWaiting: storageValue(firstStorageKey(data, STORAGE_OLDEST_KEYS)),
+      nextDeletion: storageValue(firstStorageKey(data, STORAGE_NEXT_DELETE_KEYS)),
+      overdueCleanup: storageValue(firstStorageKey(data, STORAGE_OVERDUE_KEYS)),
+      reason: null,
+    };
+  } catch {
+    return unknownStorage('Storage status file missing or unreadable');
+  }
+}
+
 function withListContext(db: Database.Database, row: PodcastJobRow): PodcastJobReadRow {
   return {
     ...row,
     delivery: getJobDeliverySummary(db, row.job_id),
     destination: readJobDestination(row.job_id),
+    guests: getJobGuests(db, row),
+    audioProgress: readJobAudioProgress(row.job_id),
   };
 }
 
@@ -461,5 +775,6 @@ function withDetailContext(db: Database.Database, row: PodcastJobRow): PodcastJo
   return {
     ...withListContext(db, row),
     recovery: getRecoverySnapshot(db, row),
+    storage: readStorageStatus(),
   };
 }

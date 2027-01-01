@@ -8,7 +8,7 @@
  * flows through per client.
  */
 
-import type { PodcastStatus, QueueState } from './types';
+import type { PodcastGate, PodcastProduct, PodcastStatus, QueueState } from './types';
 
 /** Pipeline order, received through complete: the 9 progress segments. */
 export const PIPELINE_ORDER: PodcastStatus[] = [
@@ -161,6 +161,36 @@ export const STYLE_LABELS: Record<string, string> = {
   vulnerable: 'Vulnerable',
   provocative: 'Provocative',
   passionate: 'Passionate',
+};
+
+/** F29: small product label shown on the episode row and detail. */
+export const PRODUCT_LABELS: Record<PodcastProduct, string> = {
+  basic: 'Basic',
+  duo: 'Duo',
+  roundtable: 'Roundtable',
+};
+
+/**
+ * F29: plain labels for the job gate values (F22). A job with gate `none`
+ * shows nothing extra. StagePill renders the label when the gate is not none.
+ */
+export const GATE_LABELS: Record<PodcastGate, string | null> = {
+  none: null,
+  waiting_voice: 'Waiting for a guest voice',
+  waiting_review: 'In internal review',
+  waiting_group: 'Waiting for guests',
+};
+
+/** The plain gate label, or null when the gate is none or unknown. */
+export function gateLabel(gate: PodcastGate | string | null | undefined): string | null {
+  if (!gate || gate === 'none') return null;
+  return GATE_LABELS[gate as PodcastGate] ?? null;
+}
+
+/** F29: labels for the audio-progress.json state values (F27). */
+export const AUDIO_PROGRESS_LABELS: Record<string, string> = {
+  queued: 'Queued',
+  generating: 'Generating',
 };
 
 /** Fixed client-facing hold copy (design Section 8.3, verbatim). */

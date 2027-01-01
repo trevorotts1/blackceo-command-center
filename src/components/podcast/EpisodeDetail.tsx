@@ -6,6 +6,10 @@
  * together, or the held copy when destination.json does not say ok), the
  * "Your episode" links panel, the delivered drill-down, facts grid, event
  * timeline, hold and failed banners, and the operator recovery panel (F50).
+ * F29 adds the product label, the gate label through StagePill, one sample
+ * line per guest, the voice work from audio-progress.json and, in the
+ * operator drawer only, each guest's permission line and the storage line
+ * from storage-status.json.
  * Rendered inside the desktop drawer or the mobile full page. Client view
  * shows friendly stage transitions only; operator view adds notes, cost
  * deltas, failure internals and the recovery panel. Fixed client copy strings
@@ -31,10 +35,21 @@ import type {
   OperatorDeliverySummary,
   OperatorDestination,
   OperatorEvent,
+  OperatorGuestSummary,
   PodcastStatus,
+  PodcastStorageStatus,
   RecoverySnapshot,
 } from '@/lib/podcast/types';
-import { deliveryCopy, guestReadinessCopy, type AnyJob } from './EpisodeRow';
+import {
+  audioLastProgressCopy,
+  audioStateCopy,
+  audioTurnsCopy,
+  deliveryCopy,
+  guestReadinessCopy,
+  guestSampleCopy,
+  productCopy,
+  type AnyJob,
+} from './EpisodeRow';
 import {
   FAILED_BANNER_COPY,
   MODE_LABELS,
@@ -106,6 +121,18 @@ function stageLabelOf(status: string | null): string {
   return meta ? meta.clientLabel : status;
 }
 
+/** F29: operator storage line from storage-status.json. Missing is unknown, never zero. */
+export function storageLine(storage: PodcastStorageStatus | null | undefined): string {
+  if (!storage || storage.status !== 'known') return 'Storage status unknown';
+  return [
+    `cloud space used: ${storage.cloudSpaceUsed ?? 'unknown'}`,
+    `local temp space: ${storage.localTempSpace ?? 'unknown'}`,
+    `oldest upload waiting: ${storage.oldestUploadWaiting ?? 'unknown'}`,
+    `next deletion: ${storage.nextDeletion ?? 'unknown'}`,
+    `overdue clean-up: ${storage.overdueCleanup ?? 'unknown'}`,
+  ].join(' · ');
+}
+
 export function EpisodeDetailContent({
   data,
   operator,
@@ -130,6 +157,9 @@ export function EpisodeDetailContent({
   const delivery = job.delivery ?? null;
   const operatorDelivery = operator ? (delivery as OperatorDeliverySummary | null) : null;
   const recovery = job.recovery ?? null;
+  const guests = Array.isArray(job.guests) ? job.guests : [];
+  const audioProgress = job.audioProgress ?? null;
+  const storage = operator ? (job.storage ?? null) : null;
   const unreachedGuests = (operatorDelivery?.guests ?? []).filter((g) => !g.reached);
   const failureReasonFor = (contactId: string, channel: string): string | null =>
     operatorDelivery?.failed?.find((f) => f.contactId === contactId && f.channel === channel)?.reason ?? null;
@@ -166,7 +196,10 @@ export function EpisodeDetailContent({
             {job.episodeTitle ?? 'Untitled, in progress'}
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <StagePill status={job.status} queueState={job.queueState} showRaw={operator} />
+            <StagePill status={job.status} queueState={job.queueState} gate={job.gate} showRaw={operator} />
+            <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-badge text-gray-600">
+              {productCopy(job.product)}
+            </span>
             <span className="text-caption text-gray-500">{name}</span>
           </div>
           {inFlight ? (
@@ -287,6 +320,63 @@ export function EpisodeDetailContent({
               <p className="mt-2 text-caption text-gray-500">Every guest was reached.</p>
             )
           ) : null}
+        </section>
+      ) : null}
+
+      {guests.length > 0 ? (
+        <section aria-label="Guests" className="rounded-2xl border border-gray-200 bg-white px-4 py-4">
+          <h3 className="text-sub-heading text-gray-900">Guests</h3>
+          <ul className="mt-2 space-y-2">
+            {guests.map((g) => {
+              const permission = operator ? (g as OperatorGuestSummary).permission ?? null : null;
+              const contactId = operator ? (g as OperatorGuestSummary).contactId ?? null : null;
+              return (
+                <li key={g.speakerIndex} className="text-body text-gray-900">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>{g.displayName ?? `Guest ${g.speakerIndex}`}</span>
+                    <span
+                      className={
+                        g.sampleState === 'ready'
+                          ? 'rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700'
+                          : 'rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-500'
+                      }
+                    >
+                      {guestSampleCopy(g)}
+                    </span>
+                  </div>
+                  {permission ? (
+                    <div className="text-caption text-gray-500">
+                      {permission.line}
+                      {contactId ? (
+                        <span className="ml-2 font-mono text-xs text-gray-400">{contactId}</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+
+      {audioProgress ? (
+        <section aria-label="Voice work" className="rounded-2xl border border-gray-200 bg-white px-4 py-4">
+          <h3 className="text-sub-heading text-gray-900">Voice work</h3>
+          <p className="mt-1 text-body text-gray-900">{audioStateCopy(audioProgress)}</p>
+          <p className="text-caption text-gray-500">{audioTurnsCopy(audioProgress)}</p>
+          <p className="text-caption text-gray-500">
+            Last progress: {audioLastProgressCopy(audioProgress)}
+          </p>
+          <p className="text-caption text-gray-400">
+            A long render that keeps moving is not an error.
+          </p>
+        </section>
+      ) : null}
+
+      {operator ? (
+        <section aria-label="Sample storage" className="rounded-2xl border border-gray-200 bg-white px-4 py-4">
+          <h3 className="text-sub-heading text-gray-900">Sample storage</h3>
+          <p className="mt-1 text-caption text-gray-600">{storageLine(storage)}</p>
         </section>
       ) : null}
 

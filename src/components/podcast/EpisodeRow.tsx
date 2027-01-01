@@ -1,7 +1,8 @@
 'use client';
 
 /**
- * Episode row (design Section 7.3) with the F50 episode card fields.
+ * Episode row (design Section 7.3) with the F50 episode card fields and the
+ * F29 product, guest sample and audio progress labels.
  *
  * Published and Delivered are shown apart: once the episode is live the
  * card says "Published: Live on Podbean", and a separate delivered line says
@@ -9,19 +10,25 @@
  * of 4 guests reached · 1 email bounced". A missing delivery table shows
  * "unknown", never zero. The card also names the title, the verified client
  * or show name, the format, guest readiness, time in this stage, the next
- * action and the owner. Technical details stay in the operator drawer.
+ * action and the owner. F29 adds a small product label (Basic, Duo or
+ * Roundtable), the gate label through StagePill, one sample line per guest
+ * and the Queued or Generating audio line. Technical details stay in the
+ * operator drawer.
  */
 
 import { ChevronRight } from 'lucide-react';
 import StagePill from './StagePill';
 import ProgressMeter from './ProgressMeter';
 import type {
+  AudioProgress,
   ClientDeliverySummary,
   ClientDestination,
   ClientJob,
+  GuestSummary,
   OperatorJob,
+  PodcastProduct,
 } from '@/lib/podcast/types';
-import { MODE_LABELS, STYLE_LABELS } from '@/lib/podcast/stages';
+import { AUDIO_PROGRESS_LABELS, MODE_LABELS, PRODUCT_LABELS, STYLE_LABELS } from '@/lib/podcast/stages';
 import {
   absoluteTime,
   avatarGradientIndex,
@@ -32,7 +39,41 @@ import {
 } from '@/lib/podcast/format';
 
 export type AnyJob = ClientJob & Partial<Pick<OperatorJob,
-  'costAccruedUsd' | 'attemptCount' | 'writingModel' | 'failedStep'>>;
+  'costAccruedUsd' | 'attemptCount' | 'writingModel' | 'failedStep' | 'storage'>>;
+
+/** F29: small product label: Basic, Duo or Roundtable. */
+export function productCopy(product: PodcastProduct | string | null | undefined): string {
+  return PRODUCT_LABELS[product as PodcastProduct] ?? PRODUCT_LABELS.basic;
+}
+
+/** F29: one guest's sample line. "Sample ready" once sample_state is ready. */
+export function guestSampleCopy(guest: Pick<GuestSummary, 'sampleState'>): string {
+  return guest.sampleState === 'ready' ? 'Sample ready' : 'Sample not ready';
+}
+
+/** F29: state from audio-progress.json: Queued, Generating or In progress. */
+export function audioStateCopy(progress: AudioProgress | null | undefined): string {
+  if (!progress) return 'unknown';
+  return AUDIO_PROGRESS_LABELS[progress.state] ?? 'In progress';
+}
+
+/** F29: turns done from audio-progress.json. Unknown is never zero. */
+export function audioTurnsCopy(progress: AudioProgress | null | undefined): string {
+  if (!progress || progress.turnsDone === null || progress.turnsDone === undefined) {
+    return 'turns unknown';
+  }
+  if (progress.turnsTotal === null || progress.turnsTotal === undefined) {
+    return `${progress.turnsDone} turns done`;
+  }
+  return `${progress.turnsDone} of ${progress.turnsTotal} turns done`;
+}
+
+/** F29: time of the last audio progress. A long render that keeps moving is not an error. */
+export function audioLastProgressCopy(progress: AudioProgress | null | undefined): string {
+  if (!progress || !progress.lastProgress) return 'unknown';
+  const rel = relativeTime(progress.lastProgress);
+  return rel || progress.lastProgress;
+}
 
 /** Plain format label for the card. */
 export function formatLabel(job: Pick<ClientJob, 'mode'>): string {
@@ -146,6 +187,8 @@ export default function EpisodeRow({
   const readiness = guestReadinessCopy(job.delivery);
   const nextStep = nextStepFor(job);
   const stageTime = stageTimeCopy(job.updatedAt);
+  const guests = Array.isArray(job.guests) ? job.guests : [];
+  const audioProgress = job.audioProgress ?? null;
 
   return (
     <button
@@ -186,6 +229,9 @@ export default function EpisodeRow({
             )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption">
+            <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
+              {productCopy(job.product)}
+            </span>
             {published ? (
               <span className="font-medium text-emerald-700">Published: Live on Podbean</span>
             ) : null}
@@ -197,10 +243,25 @@ export default function EpisodeRow({
             </span>
             <span className="text-gray-500">Guest readiness: {readiness}</span>
           </div>
+          {guests.length > 0 ? (
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-gray-500">
+              {guests.map((g) => (
+                <span key={g.speakerIndex}>
+                  {g.displayName ?? `Guest ${g.speakerIndex}`}: {guestSampleCopy(g)}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {audioProgress ? (
+            <div className="mt-0.5 text-caption text-gray-500">
+              Audio: {audioStateCopy(audioProgress)} · {audioTurnsCopy(audioProgress)} · last progress{' '}
+              {audioLastProgressCopy(audioProgress)}
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-col gap-1.5 md:min-w-[160px]">
-          <StagePill status={job.status} queueState={job.queueState} />
+          <StagePill status={job.status} queueState={job.queueState} gate={job.gate} />
           {inFlight ? <ProgressMeter status={job.status} /> : null}
         </div>
 
