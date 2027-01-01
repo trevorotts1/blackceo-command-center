@@ -18,19 +18,22 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 export function GET(req: NextRequest): NextResponse {
   const viewer = viewerFromRequest(req);
   if (viewer.kind === 'none') {
-    return NextResponse.json({ error: 'Access unavailable' }, { status: 401, headers: NO_STORE });
+    return NextResponse.json(
+      { error: 'Access unavailable', dataAvailable: false },
+      { status: 401, headers: NO_STORE }
+    );
   }
   const db = getPodcastReadDb();
   if (!db) {
     return NextResponse.json(
-      { jobs: [], nextCursor: null, lastUpdatedAt: null },
+      { jobs: [], nextCursor: null, lastUpdatedAt: null, dataAvailable: false },
       { headers: NO_STORE }
     );
   }
   const clientId = resolvePodcastClientId(db);
   if (!clientId) {
     return NextResponse.json(
-      { jobs: [], nextCursor: null, lastUpdatedAt: null },
+      { jobs: [], nextCursor: null, lastUpdatedAt: null, dataAvailable: false },
       { headers: NO_STORE }
     );
   }
@@ -51,6 +54,7 @@ export function GET(req: NextRequest): NextResponse {
       jobs: rows.map(serialize),
       nextCursor,
       lastUpdatedAt: getLastUpdatedAt(db, clientId),
+      dataAvailable: true,
     },
     { headers: NO_STORE }
   );

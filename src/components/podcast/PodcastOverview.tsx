@@ -2,11 +2,17 @@
 
 /**
  * Pipeline overview (design Section 7): page header with a mount-gated
- * "Updated" caption, the KPI row, filters, and the episode pipeline as a
- * stage-grouped list (default) with a display-only board toggle on desktop.
- * Polling per Section 7.4: every 15 seconds while the tab is visible, no
- * websockets, no sounds, no client toasts (move in silence). Desktop row
- * clicks open the right-side drawer; mobile navigates to the episode page.
+ * "Updated" caption, the F07 data status bar and survey intake banner, the
+ * KPI row, filters, and the episode pipeline as a stage-grouped list
+ * (default) with a display-only board toggle on desktop.
+ *
+ * F07 honest outage states: the last good summary and job list stay on
+ * screen through a failed load or a dataAvailable false response, including
+ * the silent background refresh. That view lives in component state only and
+ * is cleared whenever the viewer session changes. Polling per Section 7.4:
+ * every 15 seconds while the tab is visible, no websockets, no sounds, no
+ * client toasts (move in silence). Desktop row clicks open the right-side
+ * drawer; mobile navigates to the episode page.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -16,7 +22,9 @@ import KpiRow from './KpiRow';
 import EpisodeRow, { type AnyJob } from './EpisodeRow';
 import StagePill from './StagePill';
 import { EpisodeDrawer } from './EpisodeDetail';
-import { EmptyState, ErrorState, LoadingState } from './states';
+import { EmptyState, LoadingState } from './states';
+import { DataStatusBar } from './DataStatusBar';
+import { IntakeStatusBanner, type IntakeStatus } from './IntakeStatusBanner';
 import type { PodcastStatus, PodcastSummary } from '@/lib/podcast/types';
 import {
   MODE_LABELS,
@@ -46,6 +54,12 @@ interface JobsResponse {
   jobs: AnyJob[];
   nextCursor: string | null;
   lastUpdatedAt: string | null;
+  dataAvailable?: boolean;
+}
+
+interface SummaryResponse extends PodcastSummary {
+  dataAvailable?: boolean;
+  intakeStatus?: IntakeStatus | null;
 }
 
 const ACTIVE_ORDER: PodcastStatus[] = PIPELINE_ORDER.filter((s) => s !== 'complete');
@@ -56,7 +70,10 @@ export default function PodcastOverview({ operator }: { operator: boolean }) {
   const [jobs, setJobs] = useState<AnyJob[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const [intakeStatus, setIntakeStatus] = useState<IntakeStatus | null | undefined>(undefined);
+  const [dashboardRefreshedAt, setDashboardRefreshedAt] = useState<string | null>(null);
+  const [lastGoodAt, setLastGoodAt] = useState<string | null>(null);
+  const [outage, setOutage] = useState(false);
   const [board, setBoard] = useState(false);
   const [modeFilter, setModeFilter] = useState<string>('all');
   const [styleFilter, setStyleFilter] = useState<string>('all');
@@ -65,36 +82,82 @@ export default function PodcastOverview({ operator }: { operator: boolean }) {
   const [publishedShown, setPublishedShown] = useState(PAGE_SIZE);
   const [mounted, setMounted] = useState(false);
   const loadingMore = useRef(false);
+  const epochRef = useRef(0);
 
   useEffect(() => setMounted(true), []);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setError(false);
+  // The last good view lives in component state only, never in browser
+  // storage. A viewer session change (operator flag swap or a 401 below)
+  // clears it so one viewer's records can never show for another.
+  const clearView = useCallback(() => {
+    epochRef.current += 1;
+    setSummary(null);
+    setJobs(null);
+    setNextCursor(null);
+    setLastUpdated(null);
+    setIntakeStatus(undefined);
+    setDashboardRefreshedAt(null);
+    setLastGoodAt(null);
+    setOutage(false);
+    setPublishedShown(PAGE_SIZE);
+    setDrawerJobId(null);
+  }, []);
+
+  const load = useCallback(async () => {
+    const epoch = epochRef.current;
     try {
       const [summaryRes, jobsRes] = await Promise.all([
         fetch('/api/podcast/summary', { cache: 'no-store' }),
         fetch(`/api/podcast/jobs?limit=100`, { cache: 'no-store' }),
       ]);
+      if (epoch !== epochRef.current) return;
+      if (summaryRes.status === 401 || jobsRes.status === 401) {
+        // Session ended or changed: drop the last good view and let the
+        // server render the token gate again.
+        clearView();
+        router.refresh();
+        return;
+      }
       if (!summaryRes.ok || !jobsRes.ok) throw new Error('bad status');
-      const summaryJson = (await summaryRes.json()) as PodcastSummary;
+      const summaryJson = (await summaryRes.json()) as SummaryResponse;
       const jobsJson = (await jobsRes.json()) as JobsResponse;
+      if (epoch !== epochRef.current) return;
+      if (!Array.isArray(jobsJson.jobs)) throw new Error('bad jobs');
+      const refreshedAt = new Date().toISOString();
+      setDashboardRefreshedAt(refreshedAt);
+      setIntakeStatus(summaryJson.intakeStatus ?? null);
+      const dataAvailable =
+        summaryJson.dataAvailable !== false && jobsJson.dataAvailable !== false;
+      if (!dataAvailable) {
+        // The server could not read its data: keep the last good view on
+        // screen and say so. Never replace it with zeros or an empty list.
+        setOutage(true);
+        return;
+      }
       setSummary(summaryJson);
       setJobs(jobsJson.jobs);
       setNextCursor(jobsJson.nextCursor);
       setLastUpdated(jobsJson.lastUpdatedAt);
+      setLastGoodAt(refreshedAt);
+      setOutage(false);
     } catch {
-      if (!silent) setError(true);
+      if (epoch !== epochRef.current) return;
+      // Any load failure, including the silent background refresh, keeps
+      // the last good view on screen and marks the outage honestly.
+      setOutage(true);
     }
-  }, []);
+  }, [clearView, router]);
 
+  // First load and any viewer session change start from a clean view.
   useEffect(() => {
-    load();
-  }, [load]);
+    clearView();
+    void load();
+  }, [operator, clearView, load]);
 
   // Poll every 15 seconds while the tab is visible (Section 7.4).
   useEffect(() => {
     const tick = () => {
-      if (!document.hidden) void load(true);
+      if (!document.hidden) void load();
     };
     const id = setInterval(tick, POLL_MS);
     return () => clearInterval(id);
@@ -111,24 +174,39 @@ export default function PodcastOverview({ operator }: { operator: boolean }) {
       return;
     }
     loadingMore.current = true;
+    const epoch = epochRef.current;
     try {
       const res = await fetch(
         `/api/podcast/jobs?limit=100&cursor=${encodeURIComponent(nextCursor)}`,
         { cache: 'no-store' }
       );
-      if (res.ok) {
-        const json = (await res.json()) as JobsResponse;
-        setJobs((prev) => {
-          const seen = new Set((prev ?? []).map((j) => j.jobId));
-          return [...(prev ?? []), ...json.jobs.filter((j) => !seen.has(j.jobId))];
-        });
-        setNextCursor(json.nextCursor);
-        setPublishedShown((n) => n + PAGE_SIZE);
+      if (epoch !== epochRef.current) return;
+      if (res.status === 401) {
+        clearView();
+        router.refresh();
+        return;
       }
+      if (!res.ok) {
+        setOutage(true);
+        return;
+      }
+      const json = (await res.json()) as JobsResponse;
+      if (!Array.isArray(json.jobs) || json.dataAvailable === false) {
+        setOutage(true);
+        return;
+      }
+      setJobs((prev) => {
+        const seen = new Set((prev ?? []).map((j) => j.jobId));
+        return [...(prev ?? []), ...json.jobs.filter((j) => !seen.has(j.jobId))];
+      });
+      setNextCursor(json.nextCursor);
+      setPublishedShown((n) => n + PAGE_SIZE);
+    } catch {
+      if (epoch === epochRef.current) setOutage(true);
     } finally {
       loadingMore.current = false;
     }
-  }, [jobs, nextCursor, publishedShown]);
+  }, [clearView, jobs, nextCursor, publishedShown, router]);
 
   const openJob = useCallback(
     (jobId: string) => {
@@ -141,20 +219,29 @@ export default function PodcastOverview({ operator }: { operator: boolean }) {
     [router]
   );
 
-  if (error) {
-    return (
-      <div className="space-y-6">
-        <PageHeader lastUpdated={lastUpdated} mounted={mounted} />
-        <ErrorState onRetry={() => void load()} />
-      </div>
-    );
-  }
+  const statusBar = (
+    <DataStatusBar
+      outage={outage}
+      lastGoodAt={lastGoodAt}
+      dashboardRefreshedAt={dashboardRefreshedAt}
+      sourcesCheckedAt={intakeStatus?.lastSuccess ?? null}
+      lastEpisodeActivityAt={lastUpdated}
+      onRetry={() => void load()}
+    />
+  );
+  const banner =
+    intakeStatus !== undefined ? <IntakeStatusBanner intakeStatus={intakeStatus} /> : null;
 
   if (!summary || jobs === null) {
+    // First load in flight shows the loading state; an outage with no last
+    // good view shows only the honest status bar, never zeros or an empty
+    // list.
     return (
       <div className="space-y-6">
         <PageHeader lastUpdated={lastUpdated} mounted={mounted} />
-        <LoadingState />
+        {statusBar}
+        {banner}
+        {outage ? null : <LoadingState />}
       </div>
     );
   }
@@ -188,6 +275,8 @@ export default function PodcastOverview({ operator }: { operator: boolean }) {
   return (
     <div className="space-y-6">
       <PageHeader lastUpdated={lastUpdated} mounted={mounted} />
+      {statusBar}
+      {banner}
       <KpiRow summary={summary} operator={operator} />
 
       {!hasAnything ? (

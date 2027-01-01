@@ -3,6 +3,7 @@ import { getPodcastReadDb, resolvePodcastClientId } from '@/lib/podcast/db';
 import { viewerFromRequest } from '@/lib/podcast/auth';
 import { summaryCounts } from '@/lib/podcast/queries';
 import { toSummary } from '@/lib/podcast/serializers';
+import { readIntakeStatus } from '@/lib/podcast/intake-alarm';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -17,19 +18,34 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 export function GET(req: NextRequest): NextResponse {
   const viewer = viewerFromRequest(req);
   if (viewer.kind === 'none') {
-    return NextResponse.json({ error: 'Access unavailable' }, { status: 401, headers: NO_STORE });
+    // Unauthorized callers get no intake data.
+    return NextResponse.json(
+      { error: 'Access unavailable', dataAvailable: false, intakeStatus: null },
+      { status: 401, headers: NO_STORE }
+    );
   }
   const db = getPodcastReadDb();
   const clientId = db ? resolvePodcastClientId(db) : null;
   if (!db || !clientId) {
     return NextResponse.json(
-      toSummary(
-        { inProduction: 0, published: 0, publishedThisMonth: 0, held: 0, failed: 0, spendThisMonth: 0 },
-        viewer.kind === 'operator'
-      ),
+      {
+        ...toSummary(
+          { inProduction: 0, published: 0, publishedThisMonth: 0, held: 0, failed: 0, spendThisMonth: 0 },
+          viewer.kind === 'operator'
+        ),
+        dataAvailable: false,
+        intakeStatus: readIntakeStatus(),
+      },
       { headers: NO_STORE }
     );
   }
   const counts = summaryCounts(db, clientId);
-  return NextResponse.json(toSummary(counts, viewer.kind === 'operator'), { headers: NO_STORE });
+  return NextResponse.json(
+    {
+      ...toSummary(counts, viewer.kind === 'operator'),
+      dataAvailable: true,
+      intakeStatus: readIntakeStatus(),
+    },
+    { headers: NO_STORE }
+  );
 }
