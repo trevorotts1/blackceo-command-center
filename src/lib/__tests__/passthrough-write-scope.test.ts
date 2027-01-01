@@ -588,16 +588,23 @@ describe('passthrough-write-scope — anti-rot lock (U052)', () => {
   // passthrough (src/middleware.ts:954-975) and the handler's own tenant
   // recheck, so it must NOT join BEARER_REQUIRED_WRITE_ROUTES and bearer
   // totals stand (55 patterns / 59 templates / 58 bearer-ONLY).
-  it('API routes exporting a mutating method: 182 (literal assertion)', () => {
-    expect(allMutatingRoutes.length).toBe(182);
+  // re-derived 2027-01-01 for the 2027 podcast update batch (F07, F24, F29,
+  // F34, F35, F49, F50, F52, F55, F56, F57): 11 new mutating, non-webhook
+  // routes, all interface-called browser routes: guest answers,
+  // answers/transcribe, delete-voice, session, voice; podcast cases, recover,
+  // roundtable; question clips, clip captions, sets. Census: 193 mutating,
+  // 7 webhook-protected (unchanged), 186 non-webhook. Bearer totals stand
+  // (57 patterns / 61 templates / 60 bearer-ONLY).
+  it('API routes exporting a mutating method: 193 (literal assertion)', () => {
+    expect(allMutatingRoutes.length).toBe(193);
   });
 
   it('protected by isWebhookSecretRoute: 7 (5 static + 2 dynamic — middleware src/middleware.ts:137-167)', () => {
     expect(webhookProtectedCount).toBe(7);
   });
 
-  it('non-webhook write routes: 175 (182 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
-    expect(nonWebhookCount).toBe(175);
+  it('non-webhook write routes: 186 (193 mutating − 7 webhook-protected; tenant authentication remains required)', () => {
+    expect(nonWebhookCount).toBe(186);
   });
 
   it('interface call templates found by multi-line scanner', () => {
