@@ -376,10 +376,12 @@ export async function loadGuestProgress(inv: GuestInvitationRef, rawToken: strin
   const live = status === 'complete';
   // "Your part is finished." once the answers and a usable recording are saved.
   // Answers count from the first saved answer through interview_finished; the
-  // recording counts from upload (uploaded) through the sound check (ready). A
-  // failed sound check keeps the guest's part open so they can record again.
+  // recording counts only when sample_state is ready, which the engine sets
+  // after the sound check and the stored upload read-back. An uploaded clip
+  // that fails the sound check keeps the guest's part open so they can record
+  // again.
   const answersSaved = speaker?.answers_state === 'saved' || speaker?.answers_state === 'finished';
-  const recordingSaved = speaker?.sample_state === 'uploaded' || speaker?.sample_state === 'ready';
+  const recordingSaved = speaker?.sample_state === 'ready';
   const finished = Boolean(answersSaved && recordingSaved);
 
   let share: GuestShareFields = EMPTY_SHARE;
