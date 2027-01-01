@@ -14,19 +14,25 @@
  */
 
 import type {
+  AudioProgress,
   ClientDeliverySummary,
   ClientDestination,
   ClientEvent,
   ClientJob,
   ClientQueueRow,
+  GuestPermissionSummary,
+  GuestSummary,
   OperatorDeliverySummary,
   OperatorDestination,
   OperatorEvent,
+  OperatorGuestSummary,
   OperatorJob,
   OperatorQueueRow,
+  PodcastGate,
   PodcastJobEventRow,
   PodcastJobReadContext,
   PodcastJobRow,
+  PodcastProduct,
   PodcastSummary,
 } from './types';
 
@@ -140,6 +146,89 @@ export function toOperatorDestination(
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* F29: product, gate, guests and audio progress.                      */
+/* ------------------------------------------------------------------ */
+
+function toClientProduct(value: unknown): PodcastProduct {
+  return value === 'duo' || value === 'roundtable' ? value : 'basic';
+}
+
+function toClientGate(value: unknown): PodcastGate {
+  return value === 'waiting_voice' || value === 'waiting_review' || value === 'waiting_group'
+    ? value
+    : 'none';
+}
+
+function toClientAudioProgress(progress: AudioProgress | null | undefined): AudioProgress | null {
+  if (!progress) return null;
+  const state =
+    progress.state === 'queued' || progress.state === 'generating' ? progress.state : 'unknown';
+  return {
+    state,
+    turnsDone: typeof progress.turnsDone === 'number' ? progress.turnsDone : null,
+    turnsTotal: typeof progress.turnsTotal === 'number' ? progress.turnsTotal : null,
+    lastProgress: typeof progress.lastProgress === 'string' ? progress.lastProgress : null,
+  };
+}
+
+const SAMPLE_STATE_VALUES: string[] = ['none', 'uploaded', 'ready', 'failed', 'expired', 'deleted'];
+const ANSWERS_STATE_VALUES: string[] = ['none', 'saved', 'finished'];
+
+/**
+ * F29: client-safe guest whitelist. Never carries the contact id or the
+ * permission line; those exist only in the operator serializer.
+ */
+export function toClientGuests(
+  guests: Array<OperatorGuestSummary | GuestSummary> | null | undefined
+): GuestSummary[] {
+  if (!Array.isArray(guests)) return [];
+  const out: GuestSummary[] = [];
+  for (const g of guests) {
+    if (!g || typeof g !== 'object' || typeof g.speakerIndex !== 'number') continue;
+    out.push({
+      speakerIndex: g.speakerIndex,
+      displayName: typeof g.displayName === 'string' ? g.displayName : null,
+      included: Boolean(g.included),
+      answersState: ANSWERS_STATE_VALUES.includes(g.answersState) ? g.answersState : 'none',
+      sampleState: SAMPLE_STATE_VALUES.includes(g.sampleState) ? g.sampleState : 'none',
+    });
+  }
+  return out;
+}
+
+const UNKNOWN_GUEST_PERMISSION: GuestPermissionSummary = {
+  status: 'unknown',
+  used: null,
+  reserved: null,
+  available: null,
+  maxEpisodes: null,
+  permissionState: null,
+  line: 'Permission status unknown',
+};
+
+/** F29: operator guests with the contact id and each guest's permission line. */
+export function toOperatorGuests(
+  guests: Array<OperatorGuestSummary | GuestSummary> | null | undefined
+): OperatorGuestSummary[] {
+  if (!Array.isArray(guests)) return [];
+  const out: OperatorGuestSummary[] = [];
+  for (const g of guests) {
+    if (!g || typeof g !== 'object' || typeof g.speakerIndex !== 'number') continue;
+    const op = g as OperatorGuestSummary;
+    out.push({
+      speakerIndex: g.speakerIndex,
+      displayName: typeof g.displayName === 'string' ? g.displayName : null,
+      included: Boolean(g.included),
+      answersState: ANSWERS_STATE_VALUES.includes(g.answersState) ? g.answersState : 'none',
+      sampleState: SAMPLE_STATE_VALUES.includes(g.sampleState) ? g.sampleState : 'none',
+      contactId: typeof op.contactId === 'string' ? op.contactId : null,
+      permission: op.permission ?? UNKNOWN_GUEST_PERMISSION,
+    });
+  }
+  return out;
+}
+
 /** Whole days since an ISO timestamp (UTC), floored at 0. */
 export function daysSince(iso: string | null): number | null {
   if (!iso) return null;
@@ -182,6 +271,10 @@ export function toClientJob(row: JobWithContext): ClientJob {
     completedAt: row.completed_at,
     agedOutAt: row.aged_out_at,
     piiScrubbed: row.pii_scrubbed_at !== null,
+    product: toClientProduct(row.product),
+    gate: toClientGate(row.gate),
+    guests: toClientGuests(row.guests),
+    audioProgress: toClientAudioProgress(row.audioProgress),
     delivery: toClientDeliverySummary(row.delivery),
     destination: toClientDestination(row.destination, row.cover_image_url),
   };
@@ -191,6 +284,8 @@ export function toClientJob(row: JobWithContext): ClientJob {
 export function toOperatorJob(row: JobWithContext): OperatorJob {
   return {
     ...toClientJob(row),
+    guests: toOperatorGuests(row.guests),
+    storage: row.storage ?? null,
     delivery: toOperatorDeliverySummary(row.delivery),
     destination: toOperatorDestination(row.destination),
     recovery: row.recovery ?? null,
@@ -304,4 +399,5 @@ export const OPERATOR_ONLY_JOB_KEYS = [
   'queueDeadline',
   'resumeStage',
   'recovery',
+  'storage',
 ] as const;

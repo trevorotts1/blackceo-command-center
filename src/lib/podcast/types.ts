@@ -36,6 +36,12 @@ export type PodcastStatus =
 
 export type QueueState = 'none' | 'held' | 'resumed' | 'aged_out';
 
+/** Product values fixed by the wave 4 Duo schema (F22). */
+export type PodcastProduct = 'basic' | 'duo' | 'roundtable';
+
+/** Gate values fixed by the wave 4 Duo schema (F22). */
+export type PodcastGate = 'none' | 'waiting_voice' | 'waiting_review' | 'waiting_group';
+
 /** Raw podcast_jobs row exactly as stored by podcast_state.py. Server only. */
 export interface PodcastJobRow {
   job_id: string;
@@ -61,6 +67,9 @@ export interface PodcastJobRow {
   queued_service: string | null;
   queue_deadline: string | null;
   aged_out_at: string | null;
+  /** F29: added with the Duo schema (F22). Optional because an older database lacks these columns. */
+  product?: PodcastProduct;
+  gate?: PodcastGate;
   cost_accrued_usd: number;
   writing_model: string | null;
   research_tool: string | null;
@@ -245,6 +254,101 @@ export interface PodcastCaseRow {
   resolved_at: string | null;
 }
 
+/* ------------------------------------------------------------------ */
+/* F29: product, gate, guests, audio progress and storage (read only). */
+/* ------------------------------------------------------------------ */
+
+export type SpeakerRole = 'host' | 'guest';
+export type SpeakerAnswersState = 'none' | 'saved' | 'finished';
+export type SpeakerSampleState = 'none' | 'uploaded' | 'ready' | 'failed' | 'expired' | 'deleted';
+
+/** Raw podcast_speakers row from the engine (F22). Server only. */
+export interface PodcastSpeakerRow {
+  speaker_id: string;
+  job_id: string;
+  contact_id: string | null;
+  speaker_index: number;
+  role: SpeakerRole;
+  display_name: string | null;
+  pronunciation_hint: string | null;
+  sample_id: string | null;
+  answers_state: SpeakerAnswersState;
+  sample_state: SpeakerSampleState;
+  included: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Raw podcast_voice_permissions row from the engine (F22). Server only. */
+export interface PodcastVoicePermissionRow {
+  permission_id: string;
+  client_id: string;
+  show_name: string | null;
+  contact_id: string;
+  wording_version: string | null;
+  granted_at: string | null;
+  scope: string | null;
+  max_episodes: number;
+  state: 'active' | 'revoked' | 'used_up';
+  revoked_at: string | null;
+}
+
+/** Raw podcast_permission_uses row from the engine (F22). Server only. */
+export interface PodcastPermissionUseRow {
+  use_id: string;
+  permission_id: string;
+  job_id: string | null;
+  state: 'reserved' | 'used';
+  at: string | null;
+}
+
+/** Client-safe guest on an episode: no contact id, no permission record. */
+export interface GuestSummary {
+  speakerIndex: number;
+  displayName: string | null;
+  included: boolean;
+  answersState: SpeakerAnswersState;
+  sampleState: SpeakerSampleState;
+}
+
+/** Operator permission line for one guest, worded like permission show (F22). */
+export interface GuestPermissionSummary {
+  status: 'known' | 'none' | 'unknown';
+  used: number | null;
+  reserved: number | null;
+  available: number | null;
+  maxEpisodes: number | null;
+  permissionState: 'active' | 'revoked' | 'used_up' | null;
+  line: string;
+}
+
+/** Operator guest view: adds the contact id and the permission line. */
+export interface OperatorGuestSummary extends GuestSummary {
+  contactId: string | null;
+  permission: GuestPermissionSummary;
+}
+
+export type AudioProgressState = 'queued' | 'generating';
+
+/** audio-progress.json in the job's folder, written by multi_voice_tts.py (F27). */
+export interface AudioProgress {
+  state: AudioProgressState | 'unknown';
+  turnsDone: number | null;
+  turnsTotal: number | null;
+  lastProgress: string | null;
+}
+
+/** storage-status.json beside the job database, written by guest_sample_store.py status (F53). */
+export interface PodcastStorageStatus {
+  status: 'known' | 'unknown';
+  cloudSpaceUsed: string | null;
+  localTempSpace: string | null;
+  oldestUploadWaiting: string | null;
+  nextDeletion: string | null;
+  overdueCleanup: string | null;
+  reason: string | null;
+}
+
 /**
  * Server-only side data that queries.ts attaches to a job row before the
  * serializers shape it. Never serialized directly: the client serializer
@@ -254,6 +358,9 @@ export interface PodcastJobReadContext {
   delivery: OperatorDeliverySummary;
   destination: OperatorDestination;
   recovery: RecoverySnapshot | null;
+  guests: OperatorGuestSummary[];
+  audioProgress: AudioProgress | null;
+  storage: PodcastStorageStatus | null;
 }
 
 /** A job row as returned by queries.ts: raw row plus read-only side data. */
@@ -303,6 +410,14 @@ export interface ClientJob {
   completedAt: string | null;
   agedOutAt: string | null;
   piiScrubbed: boolean;
+  /** Which product the episode is (F29). Older databases fall back to basic. */
+  product: PodcastProduct;
+  /** Why the episode is waiting, or none (F29). */
+  gate: PodcastGate;
+  /** Guests on the episode (F29). Client-safe: no contact ids, no permission records. */
+  guests: GuestSummary[];
+  /** Voice work from audio-progress.json in the job's folder (F29). Null when absent. */
+  audioProgress: AudioProgress | null;
   /** Published and delivered are shown apart (F50). Unknown is never zero. */
   delivery: ClientDeliverySummary;
   /** Where the episode is going before it publishes (F41 destination.json). */
@@ -327,6 +442,10 @@ export interface OperatorJob extends ClientJob {
   delivery: OperatorDeliverySummary;
   destination: OperatorDestination;
   recovery: RecoverySnapshot | null;
+  /** F29: operator guest view with each guest's permission line. */
+  guests: OperatorGuestSummary[];
+  /** F29: storage line from storage-status.json (operator drawer only). */
+  storage: PodcastStorageStatus | null;
 }
 
 /** Client-clean event: stage transitions only, no notes, no cost. */
