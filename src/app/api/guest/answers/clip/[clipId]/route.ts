@@ -49,7 +49,7 @@ export async function GET(
   const found = readQuestionClipBytes(clipId);
   if (!found.ok) return json({ ok: false, error: 'clip_not_found' }, 404);
 
-  return new NextResponse(found.bytes, {
+  return new NextResponse(new Uint8Array(found.bytes), {
     status: 200,
     headers: {
       'Content-Type': found.mime || 'audio/webm',
