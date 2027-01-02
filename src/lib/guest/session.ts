@@ -20,6 +20,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import { getPodcastReadDb, resolvePodcastDbPath } from '@/lib/podcast/db';
 import { parseGuestTime, type GuestInvitation } from './token';
+import { voiceRuleNumber } from './voice';
 
 /** Page-tree cookie: sent only to /guest and what is under it. */
 export const GUEST_SESSION_COOKIE = 'pg_session';
@@ -29,8 +30,8 @@ export const GUEST_API_SESSION_COOKIE = 'pg_api_session';
 export const GUEST_PAGE_PATH = '/guest';
 export const GUEST_API_PATH = '/api/guest';
 
-/** SPEC section 3 timing table: Guest session, 2 hours. */
-export const GUEST_SESSION_TTL_SECONDS = 2 * 60 * 60;
+/** SPEC section 3 timing table: Guest session, 2 hours; read from voice-rules.json when present. */
+export const GUEST_SESSION_TTL_SECONDS = Math.round(voiceRuleNumber('guest_session_hours', 2) * 60 * 60);
 
 /** SPEC section 3 timing table: a fresh invitation is servable from connect for 15 minutes. */
 export const CONNECT_INVITATION_WINDOW_MINUTES = 15;

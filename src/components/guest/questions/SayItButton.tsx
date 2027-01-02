@@ -27,7 +27,7 @@ export const SAY_IT_MESSAGES = {
   tooLong: 'That was a little long. Keep it under 2 minutes, or type your answer.',
 } as const;
 
-/** SPEC section 3: a spoken answer is 2 minutes at most (voice-rules.json). */
+/** SPEC section 3 fallback: a spoken answer is 2 minutes at most. The transcribe route's GET returns the engine's voice-rules.json value. */
 export const MAX_RECORDING_MS = 2 * 60 * 1000;
 
 type MicState = 'idle' | 'recording' | 'working';
@@ -48,6 +48,7 @@ function messageForError(code: unknown): string {
 
 export default function SayItButton({ onText, onStatus, disabled = false }: SayItButtonProps) {
   const [state, setState] = useState<MicState>('idle');
+  const [maxRecordingMs, setMaxRecordingMs] = useState(MAX_RECORDING_MS);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -63,6 +64,19 @@ export default function SayItButton({ onText, onStatus, disabled = false }: SayI
 
   useEffect(() => {
     mountedRef.current = true;
+    // The spoken answer length comes from the engine's voice-rules.json; keep
+    // MAX_RECORDING_MS when the box has no rule or the call fails.
+    fetch('/api/guest/answers/transcribe', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; maxSeconds?: unknown } | null) => {
+        const seconds = data?.ok === true && typeof data.maxSeconds === 'number' ? data.maxSeconds : 0;
+        if (mountedRef.current && Number.isFinite(seconds) && seconds > 0) {
+          setMaxRecordingMs(seconds * 1000);
+        }
+      })
+      .catch(() => {
+        /* keep MAX_RECORDING_MS */
+      });
     return () => {
       mountedRef.current = false;
       const rec = recorderRef.current;
@@ -155,10 +169,10 @@ export default function SayItButton({ onText, onStatus, disabled = false }: SayI
     recorder.start();
     timerRef.current = setTimeout(() => {
       if (recorder.state !== 'inactive') recorder.stop();
-    }, MAX_RECORDING_MS);
+    }, maxRecordingMs);
     setState('recording');
     status(SAY_IT_MESSAGES.recording);
-  }, [releaseMic, status, upload]);
+  }, [releaseMic, status, upload, maxRecordingMs]);
 
   const handleClick = () => {
     if (state === 'working') return;
