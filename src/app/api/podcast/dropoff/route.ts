@@ -10,6 +10,7 @@ export const revalidate = 0;
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const TABLE_JOURNEY = 'podcast_journey';
 const TABLE_JOBS = 'podcast_jobs';
+const TABLE_SPEAKERS = 'podcast_speakers';
 
 /** Fixed product values from the 2027 podcast update spec, wave 4. */
 const PRODUCT_LABELS: Record<string, string> = {
@@ -134,6 +135,77 @@ function guestsReady(ev: Record<string, unknown>): number {
   return 0;
 }
 
+interface GuestAnswerRows {
+  /** job_id -> guest speaker contact ids ('' when the row has no contact_id). */
+  guests: Map<string, Set<string>>;
+  /** job_id -> guest speaker contact ids whose answers_state is saved or finished. */
+  saved: Map<string, Set<string>>;
+}
+
+/** Guest speaker rows from podcast_speakers (read only, written by F30/F52). */
+function readGuestAnswerRows(db: Database.Database): GuestAnswerRows {
+  const guests = new Map<string, Set<string>>();
+  const saved = new Map<string, Set<string>>();
+  if (
+    !tableExists(db, TABLE_SPEAKERS) ||
+    !columnExists(db, TABLE_SPEAKERS, 'answers_state') ||
+    !columnExists(db, TABLE_SPEAKERS, 'role')
+  ) {
+    return { guests, saved };
+  }
+  try {
+    const rows = db
+      .prepare("SELECT job_id, contact_id, answers_state FROM podcast_speakers WHERE role = 'guest'")
+      .all() as Array<{ job_id: string | null; contact_id: string | null; answers_state: string | null }>;
+    for (const r of rows) {
+      const jobId = text(r.job_id);
+      if (!jobId) continue;
+      const contactId = text(r.contact_id);
+      let jobGuests = guests.get(jobId);
+      if (!jobGuests) {
+        jobGuests = new Set<string>();
+        guests.set(jobId, jobGuests);
+      }
+      jobGuests.add(contactId);
+      const state = text(r.answers_state).toLowerCase();
+      if (state === 'saved' || state === 'finished') {
+        let jobSaved = saved.get(jobId);
+        if (!jobSaved) {
+          jobSaved = new Set<string>();
+          saved.set(jobId, jobSaved);
+        }
+        jobSaved.add(contactId);
+      }
+    }
+  } catch {
+    // A missing or unreadable speakers table reads as no guest rows yet.
+  }
+  return { guests, saved };
+}
+
+/**
+ * Saved answers for one journey from podcast_speakers. When the journey names
+ * a guest speaker on its job, only that guest's own row decides; otherwise any
+ * guest on the job does. A boolean per journey, so one guest is never counted
+ * twice (several handoff rows, or several guests on one job).
+ */
+function journeyGuestAnswersSaved(parsed: ParsedRow[], guestAnswers: GuestAnswerRows): boolean {
+  for (const p of parsed) {
+    const jobId = text(p.row.job_id);
+    if (!jobId) continue;
+    const jobGuests = guestAnswers.guests.get(jobId);
+    const jobSaved = guestAnswers.saved.get(jobId);
+    if (!jobGuests || !jobSaved) continue;
+    const contactId = text(p.row.contact_id);
+    if (contactId && jobGuests.has(contactId)) {
+      if (jobSaved.has(contactId)) return true;
+      continue;
+    }
+    if (jobSaved.size > 0) return true;
+  }
+  return false;
+}
+
 function journeyTime(parsed: ParsedRow[]): { waitingSeconds: number; productionSeconds: number } {
   let waitingSeconds = 0;
   let productionSeconds = 0;
@@ -195,7 +267,11 @@ function journeyTime(parsed: ParsedRow[]): { waitingSeconds: number; productionS
   return { waitingSeconds, productionSeconds };
 }
 
-function summarizeJourney(rows: JourneyRow[], jobProducts: Map<string, string>): JourneySummary {
+function summarizeJourney(
+  rows: JourneyRow[],
+  jobProducts: Map<string, string>,
+  guestAnswers: GuestAnswerRows
+): JourneySummary {
   const parsed: ParsedRow[] = rows.map((row) => ({
     row,
     ev: parseEvidence(row.evidence),
@@ -236,13 +312,14 @@ function summarizeJourney(rows: JourneyRow[], jobProducts: Map<string, string>):
   if (!leadSource) leadSource = 'unknown';
 
   const finishedSurvey = proof('survey_submitted') || proof('intake_receipt');
-  const savedAnswers = evidenceList.some(
-    (ev) =>
-      ev.answers_saved === true ||
-      ev.proof === 'answers_saved' ||
-      ev.answers_state === 'saved' ||
-      ev.answers_state === 'finished'
-  );
+  const savedAnswers =
+    evidenceList.some(
+      (ev) =>
+        ev.answers_saved === true ||
+        ev.proof === 'answers_saved' ||
+        ev.answers_state === 'saved' ||
+        ev.answers_state === 'finished'
+    ) || journeyGuestAnswersSaved(parsed, guestAnswers);
   const micPermissionRefused = evidenceList.some(
     (ev) =>
       ev.mic_permission === 'refused' ||
@@ -368,7 +445,9 @@ function readJobProducts(db: Database.Database, clientId: string): Map<string, s
  *   starts               every recorded journey (a journey starts at the survey)
  *   finishedSurveys      evidence proof survey_submitted or intake_receipt
  *   savedAnswers         evidence answers_saved true, proof answers_saved or
- *                        answers_state saved or finished
+ *                        answers_state saved or finished, or a podcast_speakers
+ *                        guest row whose answers_state is saved or finished
+ *                        (counted once per journey)
  *   micPermissionRefusals evidence mic_permission refused, mic_problem blocked,
  *                        proof mic_permission_refused or mic refused
  *   goodRecordings       handoff 6 guests ready above zero, proof voice_uploaded,
@@ -418,6 +497,7 @@ export function GET(req: NextRequest): NextResponse {
   }
 
   const jobProducts = readJobProducts(db, clientId);
+  const guestAnswers = readGuestAnswerRows(db);
 
   const byJourney = new Map<string, JourneyRow[]>();
   for (const row of rows) {
@@ -435,7 +515,7 @@ export function GET(req: NextRequest): NextResponse {
   let journeysInProduction = 0;
 
   for (const journeyRows of byJourney.values()) {
-    const summary = summarizeJourney(journeyRows, jobProducts);
+    const summary = summarizeJourney(journeyRows, jobProducts, guestAnswers);
 
     const pTally = productTallies.get(summary.product) ?? emptyTally();
     addToTally(pTally, summary);

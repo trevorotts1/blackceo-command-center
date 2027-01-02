@@ -9,11 +9,9 @@
  * SERVER ONLY. Client components import shapes from ./types only.
  */
 
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
 import type Database from 'better-sqlite3';
-import { getPodcastReadDb, resolvePodcastDbPath } from '@/lib/podcast/db';
+import { getPodcastReadDb } from '@/lib/podcast/db';
+import { voiceRuleNumber } from '@/lib/guest/voice';
 import { parseEngineTime } from '@/lib/podcast/format';
 import { buildGuestSteps } from './steps';
 import type { GuestDeletion, GuestHelp, GuestProgress, GuestShareFields } from './types';
@@ -97,24 +95,18 @@ function readGuestSpeaker(db: Database.Database | null, jobId: string, contactId
   );
 }
 
-function readGuestSample(
-  db: Database.Database | null,
-  contactId: string,
-  speakerSampleId: string | null
-): GuestSampleRow | null {
-  if (speakerSampleId) {
-    const byId = queryRow<GuestSampleRow>(
-      db,
-      'SELECT sample_id, state, expires_at, delete_due_at, deleted_at FROM podcast_voice_samples WHERE sample_id = ?',
-      [speakerSampleId]
-    );
-    if (byId) return byId;
-  }
+/**
+ * The sample linked to this job's own guest speaker row, if any. Never looked
+ * up by contact alone: a returning guest has an earlier episode's sample and
+ * it must not show on this receipt page before this job links its own.
+ */
+function readGuestSample(db: Database.Database | null, speaker: GuestSpeakerRow | null): GuestSampleRow | null {
+  const sampleId = speaker?.sample_id ?? null;
+  if (!sampleId) return null;
   return queryRow<GuestSampleRow>(
     db,
-    'SELECT sample_id, state, expires_at, delete_due_at, deleted_at FROM podcast_voice_samples ' +
-      'WHERE contact_id = ? ORDER BY uploaded_at DESC LIMIT 1',
-    [contactId]
+    'SELECT sample_id, state, expires_at, delete_due_at, deleted_at FROM podcast_voice_samples WHERE sample_id = ?',
+    [sampleId]
   );
 }
 
@@ -170,52 +162,8 @@ export function resolveGuestHelp(): GuestHelp | null {
 // not carry the engine's single-source voice-rules.json.
 const REMOVAL_WINDOW_FALLBACK_HOURS = 24;
 
-const REMOVAL_HINT = /(remov|delet|withdraw|request)/i;
-const HOURS_HINT = /(hour|hrs?|window|(^|[._])h([._]|$))/i;
-
-function voiceRulesCandidates(): string[] {
-  const out: string[] = [];
-  const explicit = (process.env.PODCAST_VOICE_RULES_PATH || '').trim();
-  if (explicit) out.push(explicit);
-  out.push(
-    path.join(os.homedir(), '.openclaw', 'skills', '58-podcast-production-engine', 'config', 'voice-rules.json')
-  );
-  out.push(path.join(path.dirname(resolvePodcastDbPath()), 'voice-rules.json'));
-  return out;
-}
-
-function findRemovalHours(value: unknown, hint: string): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return REMOVAL_HINT.test(hint) && HOURS_HINT.test(hint) ? value : null;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findRemovalHours(item, hint);
-      if (found !== null) return found;
-    }
-    return null;
-  }
-  if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      const found = findRemovalHours(child, hint ? hint + '.' + key : key);
-      if (found !== null) return found;
-    }
-  }
-  return null;
-}
-
 function removalWindowHours(): number {
-  for (const file of voiceRulesCandidates()) {
-    try {
-      if (!fs.existsSync(file)) continue;
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-      const hours = findRemovalHours(parsed, '');
-      if (hours !== null) return hours;
-    } catch {
-      // Unreadable config: try the next candidate.
-    }
-  }
-  return REMOVAL_WINDOW_FALLBACK_HOURS;
+  return voiceRuleNumber('removal_request_delete_within_hours', REMOVAL_WINDOW_FALLBACK_HOURS);
 }
 
 function computeDueAt(requestedAtMs: number, existingDeadline: string | null, windowHours: number): string {
@@ -243,9 +191,15 @@ const SHARE_TTL_MS = 60 * 1000;
 const fieldIdCache = new Map<string, { at: number; ids: Partial<Record<ShareKey, string>> }>();
 const shareCache = new Map<string, { at: number; values: Partial<Record<ShareKey, string>> }>();
 
+/**
+ * The engine writes the share fields under contact. prefixed keys
+ * (share_kit.py: contact.podcast_share_square); drop the prefix before
+ * normalizing so the engine's field keys match, not only the display names.
+ */
 function normalizeFieldName(name: string): string {
   return name
     .trim()
+    .replace(/^contact\./i, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
@@ -371,7 +325,7 @@ export async function loadGuestProgress(inv: GuestInvitationRef, rawToken: strin
   const db = getDbOrNull();
   const job = readJob(db, inv.jobId);
   const speaker = readGuestSpeaker(db, inv.jobId, inv.contactId);
-  const sample = readGuestSample(db, inv.contactId, speaker?.sample_id ?? null);
+  const sample = readGuestSample(db, speaker);
   const status = job?.status ?? null;
   const live = status === 'complete';
   // "Your part is finished." once the answers and a usable recording are saved.
@@ -414,7 +368,7 @@ export function readGuestLinkOutcome(inv: GuestInvitationRef | null): GuestLinkO
   const db = getDbOrNull();
   const job = readJob(db, inv.jobId);
   const speaker = readGuestSpeaker(db, inv.jobId, inv.contactId);
-  const sample = readGuestSample(db, inv.contactId, speaker?.sample_id ?? null);
+  const sample = readGuestSample(db, speaker);
   return {
     showName: job?.show_name ?? inv.showName ?? null,
     deletion: deletionFromSample(sample),
@@ -435,7 +389,7 @@ export interface VoiceDeleteContext {
 export function readVoiceDeleteContext(inv: GuestInvitationRef): VoiceDeleteContext {
   const db = getDbOrNull();
   const speaker = readGuestSpeaker(db, inv.jobId, inv.contactId);
-  const sample = readGuestSample(db, inv.contactId, speaker?.sample_id ?? null);
+  const sample = readGuestSample(db, speaker);
   const now = Date.now();
   const requestedAt = new Date(now).toISOString();
   const sampleId = sample?.sample_id ?? null;

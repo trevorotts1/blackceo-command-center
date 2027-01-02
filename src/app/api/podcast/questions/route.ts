@@ -12,9 +12,10 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' };
  * GET /api/podcast/questions
  *
  * Host question library state for the /podcast/questions screen: the latest
- * saved version, the version list, the chosen Duo question set and all four
- * Duo sets with each question's clip and captions. A clip without captions
- * comes back with usable false and no URL. Signed-in hosts only.
+ * saved version, the version list, the chosen Duo question set, the four Duo
+ * sets and the fixed Roundtable set, each question with its clip and
+ * captions. A clip without captions comes back with usable false and no URL.
+ * Signed-in hosts only.
  */
 export function GET(req: NextRequest): NextResponse {
   const viewer = viewerFromRequest(req);

@@ -2,8 +2,9 @@
  * Podcast guest mini app (F24): the voice sample rules shown on the voice page
  * and enforced by POST /api/guest/voice.
  *
- * Every number here is copied from SPEC section 3 (timing and limit rules),
- * which is the single source for the project:
+ * Every timing and size number is read from the engine's voice-rules.json
+ * (podcast_engine.voice_rules) through the one lookup below; the SPEC section
+ * 3 numbers stay as the fallback when a box carries no rules file:
  *   - voice sample: goal 20 to 30 seconds, at least 10 seconds of usable
  *     speech, 8 MB at most;
  *   - local temp space for uploads: 200 MB at most;
@@ -13,17 +14,71 @@
  */
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { getPodcastReadDb, resolvePodcastDbPath } from '@/lib/podcast/db';
 
-export const GUEST_VOICE_GOAL_MIN_SECONDS = 20;
-export const GUEST_VOICE_GOAL_MAX_SECONDS = 30;
-export const GUEST_VOICE_MIN_USABLE_SECONDS = 10;
-export const GUEST_VOICE_MAX_BYTES = 8 * 1024 * 1024;
-export const GUEST_VOICE_TMP_MAX_BYTES = 200 * 1024 * 1024;
+/* ------------------------------------------------------------------ */
+/* Numbers from the engine's voice-rules.json (SPEC section 3)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Where the box keeps the engine's single-source voice-rules.json:
+ * PODCAST_VOICE_RULES_PATH when set, the installed Skill 58 config folder,
+ * then a copy beside the job database. The receipt page uses this same lookup.
+ */
+export function voiceRulesCandidates(): string[] {
+  const out: string[] = [];
+  const explicit = (process.env.PODCAST_VOICE_RULES_PATH || '').trim();
+  if (explicit) out.push(explicit);
+  out.push(
+    path.join(os.homedir(), '.openclaw', 'skills', '58-podcast-production-engine', 'config', 'voice-rules.json')
+  );
+  out.push(path.join(path.dirname(resolvePodcastDbPath()), 'voice-rules.json'));
+  return out;
+}
+
+/** The engine's podcast_engine.voice_rules object, or null when no rules file is readable. */
+export function readEngineVoiceRules(): Record<string, unknown> | null {
+  for (const file of voiceRulesCandidates()) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+        podcast_engine?: { voice_rules?: unknown };
+      };
+      const rules = parsed?.podcast_engine?.voice_rules;
+      if (rules && typeof rules === 'object' && !Array.isArray(rules)) {
+        return rules as Record<string, unknown>;
+      }
+    } catch {
+      // Unreadable config: try the next candidate.
+    }
+  }
+  return null;
+}
+
+/**
+ * One positive number from the engine's voice-rules.json. A dotted key walks
+ * into a nested rule (voice_sample_goal_seconds.min); the SPEC section 3 value
+ * is the fallback when the file or the key is absent.
+ */
+export function voiceRuleNumber(keyPath: string, fallback: number): number {
+  let value: unknown = readEngineVoiceRules();
+  for (const part of keyPath.split('.')) {
+    if (!value || typeof value !== 'object') return fallback;
+    value = (value as Record<string, unknown>)[part];
+  }
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export const GUEST_VOICE_GOAL_MIN_SECONDS = voiceRuleNumber('voice_sample_goal_seconds.min', 20);
+export const GUEST_VOICE_GOAL_MAX_SECONDS = voiceRuleNumber('voice_sample_goal_seconds.max', 30);
+export const GUEST_VOICE_MIN_USABLE_SECONDS = voiceRuleNumber('voice_sample_min_usable_seconds', 10);
+export const GUEST_VOICE_MAX_BYTES = voiceRuleNumber('voice_sample_max_bytes', 8 * 1024 * 1024);
+export const GUEST_VOICE_TMP_MAX_BYTES = voiceRuleNumber('local_upload_temp_max_bytes', 200 * 1024 * 1024);
 export const GUEST_VOICE_UPLOADS_PER_HOUR = 5;
 /** Stop the recorder well before the 8 MB cap (RecordAnswerButton stops at 3 min). */
-export const GUEST_VOICE_MAX_RECORD_SECONDS = 120;
+export const GUEST_VOICE_MAX_RECORD_SECONDS = voiceRuleNumber('spoken_answer_max_seconds', 120);
 
 /** Names the voice permission wording rendered on the voice page (meta.json wording_version). */
 export const GUEST_VOICE_WORDING_VERSION = 'v1';

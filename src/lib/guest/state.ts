@@ -24,7 +24,11 @@ export type GuestPageAccess =
   | { kind: 'exchange'; token: string }
   | { kind: 'invalid' };
 
-/** Default question count when the answers file carries none (Duo and Roundtable both ask three). */
+/**
+ * Last-resort question count when neither the answers file nor the caller's
+ * real question set gives one. Callers that know the guest's question set
+ * (loadGuestQuestionContext) pass its length instead.
+ */
 export const GUEST_DEFAULT_QUESTION_TOTAL = 3;
 
 function safeSegmentId(value: string): boolean {
@@ -59,6 +63,37 @@ export async function resolveGuestPageAccess(segment: string): Promise<GuestPage
   return { kind: 'invalid' };
 }
 
+/**
+ * The guest's own live interview invitation for this job and contact, or null.
+ * A progress-purpose link holds a session for its own row; the interview for
+ * the same guest and episode is the one that opens the question and voice
+ * screens. Read only.
+ */
+export function findInterviewInvitationForGuest(
+  jobId: string | null,
+  contactId: string | null,
+): GuestInvitation | null {
+  if (!jobId || !contactId) return null;
+  const db = getPodcastReadDb();
+  if (!db) return null;
+  try {
+    const rows = db
+      .prepare(
+        'SELECT invitation_id FROM podcast_invitations ' +
+          "WHERE job_id = ? AND contact_id = ? AND purpose = 'interview' " +
+          'ORDER BY created_at DESC',
+      )
+      .all(jobId, contactId) as Array<{ invitation_id: string }>;
+    for (const row of rows) {
+      const invitation = getGuestInvitationById(row.invitation_id);
+      if (invitation && invitation.purpose === 'interview') return invitation;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export interface GuestAnswersProgress {
   answered: number;
   total: number;
@@ -89,20 +124,30 @@ function countSavedAnswers(parsed: unknown): { answered: number | null; total: n
 /**
  * How many questions are saved for this invitation. Reads the answers file
  * F52 writes at guest-answers/<invitation_id>.json beside the job database
- * (read only; a missing file means none saved yet).
+ * (read only; a missing file means none saved yet). Until the file carries a
+ * count, the total is the guest's real question-set size, passed by the caller
+ * from loadGuestQuestionContext; GUEST_DEFAULT_QUESTION_TOTAL is only the last
+ * resort when the caller has none.
  */
-export function readGuestAnswersProgress(invitationId: string): GuestAnswersProgress {
-  if (!safeSegmentId(invitationId)) return { answered: 0, total: GUEST_DEFAULT_QUESTION_TOTAL };
+export function readGuestAnswersProgress(
+  invitationId: string,
+  questionTotal: number = GUEST_DEFAULT_QUESTION_TOTAL,
+): GuestAnswersProgress {
+  const fallbackTotal =
+    Number.isFinite(questionTotal) && questionTotal > 0
+      ? Math.floor(questionTotal)
+      : GUEST_DEFAULT_QUESTION_TOTAL;
+  if (!safeSegmentId(invitationId)) return { answered: 0, total: fallbackTotal };
   try {
     const file = path.join(path.dirname(resolvePodcastDbPath()), 'guest-answers', `${invitationId}.json`);
-    if (!fs.existsSync(file)) return { answered: 0, total: GUEST_DEFAULT_QUESTION_TOTAL };
+    if (!fs.existsSync(file)) return { answered: 0, total: fallbackTotal };
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
     const { answered, total } = countSavedAnswers(parsed);
-    const resolvedTotal = total ?? GUEST_DEFAULT_QUESTION_TOTAL;
+    const resolvedTotal = total ?? fallbackTotal;
     const resolvedAnswered = Math.max(0, Math.min(answered ?? 0, resolvedTotal));
     return { answered: resolvedAnswered, total: resolvedTotal };
   } catch {
-    return { answered: 0, total: GUEST_DEFAULT_QUESTION_TOTAL };
+    return { answered: 0, total: fallbackTotal };
   }
 }
 

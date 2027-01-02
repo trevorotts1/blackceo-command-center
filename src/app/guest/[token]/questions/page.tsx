@@ -47,6 +47,23 @@ function LinkNotActive() {
   );
 }
 
+function FinishNotStored({ questionsHref }: { questionsHref: string }) {
+  return (
+    <div className="w-full py-6">
+      <h1 className="text-xl font-semibold text-gray-900">We could not finish your interview just now</h1>
+      <p className="mt-2 text-base text-gray-700">
+        Your answers and your recording are saved. Please try again.
+      </p>
+      <a
+        href={questionsHref}
+        className="mt-4 inline-flex min-h-[44px] items-center rounded-lg bg-gray-900 px-5 text-base font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 focus-visible:ring-offset-2"
+      >
+        Try again
+      </a>
+    </div>
+  );
+}
+
 export default async function GuestQuestionsPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
 
@@ -99,7 +116,9 @@ export default async function GuestQuestionsPage({ params }: { params: Promise<{
             invitation_id: invitation.invitation_id,
           });
         } catch {
-          /* sendEvent writes the event file first; a failed post stays for the sweep */
+          // The finished notice was not stored. The saved answers and recording
+          // stay on disk; the guest retries on this page and is not asked again.
+          return <FinishNotStored questionsHref={`/guest/${linkToken}/questions`} />;
         }
       }
       redirect(`/guest/${linkToken}/progress`);

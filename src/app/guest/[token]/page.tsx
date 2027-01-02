@@ -7,6 +7,8 @@ import {
 import { parseGuestTime } from '@/lib/guest/token';
 import { readGuestSampleState } from '@/lib/guest/voice';
 import { loadGuestShow } from '@/lib/guest/show';
+import { sendEvent } from '@/lib/guest/events';
+import { loadGuestQuestionContext } from '@/components/guest/questions/question-context';
 import GuestLocalTime from '../connect/GuestLocalTime';
 
 export const dynamic = 'force-dynamic';
@@ -54,11 +56,29 @@ export default async function GuestInvitationHome(props: { params: Promise<{ tok
     redirect(`/guest/${encodeURIComponent(token)}/progress`);
   }
 
-  const progress = readGuestAnswersProgress(invitation.invitation_id);
+  // The total comes from the guest's real question set (Duo and Roundtable
+  // both build their set here) so the count is right before the first save.
+  const questionContext = loadGuestQuestionContext(invitation);
+  const progress = readGuestAnswersProgress(invitation.invitation_id, questionContext.questions.length);
   const show = await loadGuestShow(invitation.job_id, invitation.show_name);
   const sampleState = readGuestSampleState(invitation.job_id, invitation.contact_id);
   const questionsDone = progress.answered >= progress.total;
   const voiceReady = sampleState === 'ready';
+
+  if (questionsDone && voiceReady && invitation.state !== 'finished') {
+    // The same finish door the question screens call: reaching the receipt
+    // with answers and a stored recording sends interview_finished (the engine
+    // handles an event once).
+    try {
+      await sendEvent('interview_finished', {
+        job_id: invitation.job_id,
+        contact_id: invitation.contact_id,
+        invitation_id: invitation.invitation_id,
+      });
+    } catch {
+      /* sendEvent saves the event file first; a failed post stays for the sweep */
+    }
+  }
 
   let nextHref = `/guest/${encodeURIComponent(token)}/questions`;
   let whatIsLeft = `Question ${progress.answered + 1} of ${progress.total}`;

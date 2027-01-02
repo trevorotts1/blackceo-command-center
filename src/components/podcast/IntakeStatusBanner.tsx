@@ -52,10 +52,20 @@ function bannerCopy(
   const successRel = relativeTime(intakeStatus.lastSuccess ?? null);
 
   const missing = intakeStatus.missingCount;
-  if (intakeStatus.status === 'needs_attention' && validCount(missing) && missing > 0) {
+  if (intakeStatus.status === 'needs_attention') {
     const checkedIso = intakeStatus.lastSuccess ?? intakeStatus.lastAttempt ?? null;
     const checkedRel = relativeTime(checkedIso);
-    const text = `${countCopy(missing)}. ${checkedRel ? `Checked ${checkedRel}.` : 'Check time unknown.'}`;
+    // A finished check with no missing surveys still needs a person for the
+    // submissions it flagged: say the check ran and what it reported, never
+    // that the check failed.
+    const reported = (intakeStatus.reason ?? '').trim();
+    const summary =
+      validCount(missing) && missing > 0
+        ? countCopy(missing)
+        : reported
+          ? `Surveys need review: ${reported}`
+          : 'Surveys need review';
+    const text = `${summary}. ${checkedRel ? `Checked ${checkedRel}.` : 'Check time unknown.'}`;
     return { tone: 'warning', text, absolute: absoluteTime(checkedIso) || null };
   }
 
@@ -67,7 +77,7 @@ function bannerCopy(
     };
   }
 
-  // Unknown or unrecognised status, and needs_attention without a positive count.
+  // Unknown or unrecognised status: the check could not be confirmed.
   const confirmed = intakeStatus.lastConfirmedMissingCount;
   const confirmedCopy = validCount(confirmed) ? ` Last confirmed: ${countCopy(confirmed)}.` : '';
   return {

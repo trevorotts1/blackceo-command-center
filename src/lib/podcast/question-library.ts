@@ -2,7 +2,8 @@
  * Podcast host question library (F56). Server only.
  *
  * The host records a question clip once and reuses it for every episode. The
- * library holds the Duo question sets, one per story style, with the host's
+ * library holds the Duo question sets, one per story style, plus the fixed
+ * Roundtable set (card F34's three question ids and texts), with the host's
  * clip and captions attached to each question.
  *
  * Versioning. Every save writes a new, numbered, immutable snapshot of the
@@ -35,6 +36,11 @@ export const QUESTION_CAPTION_MAX_CHARS = 2000;
 export const DUO_SET_KEYS = ['counter_intuitive', 'vulnerable', 'provocative', 'passionate'] as const;
 export type DuoSetKey = (typeof DUO_SET_KEYS)[number];
 
+/** Card F34: the fixed Roundtable set has its own key and is never a Duo choice. */
+export const ROUNDTABLE_SET_KEY = 'roundtable' as const;
+export const QUESTION_SET_KEYS = [...DUO_SET_KEYS, ROUNDTABLE_SET_KEY] as const;
+export type QuestionSetKey = (typeof QUESTION_SET_KEYS)[number];
+
 export const DUO_SET_LABELS: Record<DuoSetKey, string> = {
   counter_intuitive: 'Counter-intuitive',
   vulnerable: 'Vulnerable',
@@ -42,7 +48,12 @@ export const DUO_SET_LABELS: Record<DuoSetKey, string> = {
   passionate: 'Passionate',
 };
 
-interface DuoQuestionSeed {
+const SET_LABELS: Record<QuestionSetKey, string> = {
+  ...DUO_SET_LABELS,
+  [ROUNDTABLE_SET_KEY]: 'Roundtable',
+};
+
+interface QuestionSeed {
   id: string;
   text: string;
 }
@@ -52,12 +63,12 @@ interface DuoQuestionSeed {
  * guest question screens: the survey-backed question the guest already saw
  * plus the questions the survey never asked, always ending with the follow-up.
  */
-const DUO_FOLLOW_UP: DuoQuestionSeed = {
+const DUO_FOLLOW_UP: QuestionSeed = {
   id: 'turning_point',
   text: 'Can you take me back to the moment that changed things?',
 };
 
-const DUO_QUESTION_SEEDS: Record<DuoSetKey, DuoQuestionSeed[]> = {
+const DUO_QUESTION_SEEDS: Record<DuoSetKey, QuestionSeed[]> = {
   counter_intuitive: [
     {
       id: 'what_is_true',
@@ -89,6 +100,21 @@ const DUO_QUESTION_SEEDS: Record<DuoSetKey, DuoQuestionSeed[]> = {
   ],
 };
 
+/**
+ * Card F34 step 3: the three fixed Roundtable questions, verbatim the ids and
+ * texts the guest screens use (src/components/guest/questions/roundtable-questions.ts).
+ */
+const ROUNDTABLE_QUESTION_SEEDS: QuestionSeed[] = [
+  { id: 'what_you_believe', text: 'What do you believe about this?' },
+  { id: 'what_made_you_believe_it', text: 'What happened in your life that made you believe it?' },
+  { id: 'what_people_do_next', text: 'What do you want people to do next?' },
+];
+
+const QUESTION_SEEDS: Record<QuestionSetKey, QuestionSeed[]> = {
+  ...DUO_QUESTION_SEEDS,
+  [ROUNDTABLE_SET_KEY]: ROUNDTABLE_QUESTION_SEEDS,
+};
+
 /* ------------------------------------------------------------------ */
 /* Stored snapshot shapes (never sent raw to the browser)              */
 /* ------------------------------------------------------------------ */
@@ -113,7 +139,7 @@ export interface QuestionSnapshot {
 }
 
 export interface QuestionSetSnapshot {
-  key: DuoSetKey;
+  key: QuestionSetKey;
   label: string;
   questions: QuestionSnapshot[];
 }
@@ -122,7 +148,7 @@ export interface QuestionLibrarySnapshot {
   version: number;
   created_at: string;
   selected_set: DuoSetKey;
-  sets: Record<DuoSetKey, QuestionSetSnapshot>;
+  sets: Record<QuestionSetKey, QuestionSetSnapshot>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -147,7 +173,7 @@ export interface LibraryQuestionView {
 }
 
 export interface LibrarySetView {
-  key: DuoSetKey;
+  key: QuestionSetKey;
   label: string;
   questions: LibraryQuestionView[];
 }
@@ -181,7 +207,7 @@ export interface QuestionSetQuestion {
 export interface QuestionSet {
   version: number;
   createdAt: string;
-  set: DuoSetKey;
+  set: QuestionSetKey;
   label: string;
   questions: QuestionSetQuestion[];
 }
@@ -237,6 +263,10 @@ export function isDuoSetKey(value: unknown): value is DuoSetKey {
   return typeof value === 'string' && (DUO_SET_KEYS as readonly string[]).includes(value);
 }
 
+export function isQuestionSetKey(value: unknown): value is QuestionSetKey {
+  return typeof value === 'string' && (QUESTION_SET_KEYS as readonly string[]).includes(value);
+}
+
 const CLIP_ID_PATTERN = /^c_[a-z0-9]{6,64}$/;
 const CLIP_FILE_PATTERN = /^c_[a-z0-9]{6,64}\.[a-z0-9]{2,5}$/;
 const INVITATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -255,13 +285,13 @@ export function parseQuestionSetVersion(value: unknown): number | null {
   return null;
 }
 
-function defaultSets(): Record<DuoSetKey, QuestionSetSnapshot> {
-  const sets = {} as Record<DuoSetKey, QuestionSetSnapshot>;
-  for (const key of DUO_SET_KEYS) {
+function defaultSets(): Record<QuestionSetKey, QuestionSetSnapshot> {
+  const sets = {} as Record<QuestionSetKey, QuestionSetSnapshot>;
+  for (const key of QUESTION_SET_KEYS) {
     sets[key] = {
       key,
-      label: DUO_SET_LABELS[key],
-      questions: DUO_QUESTION_SEEDS[key].map((q) => ({ id: q.id, text: q.text, clip: null })),
+      label: SET_LABELS[key],
+      questions: QUESTION_SEEDS[key].map((q) => ({ id: q.id, text: q.text, clip: null })),
     };
   }
   return sets;
@@ -278,12 +308,12 @@ function defaultSnapshot(): QuestionLibrarySnapshot {
 
 function normalizeSnapshot(parsed: QuestionLibrarySnapshot): QuestionLibrarySnapshot {
   const defaults = defaultSets();
-  const sets = {} as Record<DuoSetKey, QuestionSetSnapshot>;
-  for (const key of DUO_SET_KEYS) {
+  const sets = {} as Record<QuestionSetKey, QuestionSetSnapshot>;
+  for (const key of QUESTION_SET_KEYS) {
     const found = parsed.sets ? parsed.sets[key] : undefined;
     sets[key] =
       found && Array.isArray(found.questions)
-        ? { key, label: found.label || DUO_SET_LABELS[key], questions: found.questions }
+        ? { key, label: found.label || SET_LABELS[key], questions: found.questions }
         : defaults[key];
   }
   return {
@@ -389,11 +419,11 @@ function toClipView(clip: QuestionClipSnapshot | null): LibraryClipView | null {
   };
 }
 
-function toLibrarySetView(snapshot: QuestionLibrarySnapshot, key: DuoSetKey): LibrarySetView {
+function toLibrarySetView(snapshot: QuestionLibrarySnapshot, key: QuestionSetKey): LibrarySetView {
   const set = snapshot.sets[key];
   return {
     key,
-    label: set ? set.label : DUO_SET_LABELS[key],
+    label: set ? set.label : SET_LABELS[key],
     questions: (set ? set.questions : []).map((q) => ({
       id: q.id,
       text: q.text,
@@ -402,13 +432,13 @@ function toLibrarySetView(snapshot: QuestionLibrarySnapshot, key: DuoSetKey): Li
   };
 }
 
-function toQuestionSet(snapshot: QuestionLibrarySnapshot, key: DuoSetKey): QuestionSet {
+function toQuestionSet(snapshot: QuestionLibrarySnapshot, key: QuestionSetKey): QuestionSet {
   const set = snapshot.sets[key];
   return {
     version: snapshot.version,
     createdAt: snapshot.created_at,
     set: key,
-    label: set ? set.label : DUO_SET_LABELS[key],
+    label: set ? set.label : SET_LABELS[key],
     questions: (set ? set.questions : []).map((q) => {
       const clip = q.clip;
       if (!clipIsUsable(clip)) {
@@ -441,7 +471,7 @@ export function getQuestionLibraryState(): StateResult {
         currentVersion: latest ? latest.version : null,
         versions,
         selectedSet: snapshot.selected_set,
-        sets: DUO_SET_KEYS.map((key) => toLibrarySetView(snapshot, key)),
+        sets: QUESTION_SET_KEYS.map((key) => toLibrarySetView(snapshot, key)),
       },
     };
   } catch {
@@ -481,43 +511,57 @@ export function getQuestionSetByVersion(version: unknown, setKey?: unknown): Que
     return null;
   }
   if (!snapshot) return null;
-  const key: DuoSetKey = isDuoSetKey(setKey) ? setKey : snapshot.selected_set;
+  const key: QuestionSetKey = isQuestionSetKey(setKey) ? setKey : snapshot.selected_set;
   return toQuestionSet(snapshot, key);
 }
 
-/** Read the question_set_version saved on one invitation row. Read only. */
-export function getInvitationQuestionSetVersion(invitationId: string): string | null {
+/** Read question_set_version and product saved on one invitation row. Read only. */
+function readInvitationLibraryRow(invitationId: string): { version: string | null; product: string | null } | null {
   if (!INVITATION_ID_PATTERN.test(invitationId)) return null;
   const db = getPodcastReadDb();
   if (!db) return null;
   try {
     const row = db
-      .prepare('SELECT question_set_version FROM podcast_invitations WHERE invitation_id = ?')
-      .get(invitationId) as { question_set_version: string | null } | undefined;
-    const value = row?.question_set_version;
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+      .prepare('SELECT question_set_version, product FROM podcast_invitations WHERE invitation_id = ?')
+      .get(invitationId) as { question_set_version: string | null; product: string | null } | undefined;
+    if (!row) return null;
+    const version =
+      typeof row.question_set_version === 'string' && row.question_set_version.trim().length > 0
+        ? row.question_set_version.trim()
+        : null;
+    const product =
+      typeof row.product === 'string' && row.product.trim().length > 0 ? row.product.trim().toLowerCase() : null;
+    return { version, product };
   } catch {
     return null;
   }
+}
+
+/** Read the question_set_version saved on one invitation row. Read only. */
+export function getInvitationQuestionSetVersion(invitationId: string): string | null {
+  return readInvitationLibraryRow(invitationId)?.version ?? null;
 }
 
 /**
  * The question set for a guest: the version saved on the invitation when it
  * was made, never the current version. An invitation with no saved version
  * returns a null questionSet so the guest screens keep their built-in
- * defaults.
+ * defaults. A Roundtable invitation always gets the fixed Roundtable set; a
+ * Duo invitation gets its story style's set (or the host's chosen Duo set).
  */
 export function getQuestionSetForInvitation(invitationId: string, setKey?: unknown): InvitationQuestionSet {
-  const saved = getInvitationQuestionSetVersion(invitationId);
+  const row = readInvitationLibraryRow(invitationId);
+  const saved = row?.version ?? null;
   if (!saved) return { invitationId, version: null, questionSet: null };
   const version = parseQuestionSetVersion(saved);
   if (version === null) return { invitationId, version: null, questionSet: null };
-  return { invitationId, version, questionSet: getQuestionSetByVersion(version, setKey) };
+  const key = row?.product === 'roundtable' ? ROUNDTABLE_SET_KEY : setKey;
+  return { invitationId, version, questionSet: getQuestionSetByVersion(version, key) };
 }
 
 /** Find a clip by id across the sets of one snapshot. */
 function findClipInSnapshot(snapshot: QuestionLibrarySnapshot, clipId: string): QuestionClipSnapshot | null {
-  for (const key of DUO_SET_KEYS) {
+  for (const key of QUESTION_SET_KEYS) {
     const set = snapshot.sets[key];
     if (!set) continue;
     for (const q of set.questions) {
@@ -615,7 +659,7 @@ export interface SaveQuestionClipInput {
  */
 export function saveQuestionClip(input: SaveQuestionClipInput): SaveClipResult {
   const setKey = input.setKey;
-  if (!isDuoSetKey(setKey)) return { ok: false, error: 'unknown_question_set' };
+  if (!isQuestionSetKey(setKey)) return { ok: false, error: 'unknown_question_set' };
   const questionId = typeof input.questionId === 'string' ? input.questionId.trim() : '';
   if (!questionId) return { ok: false, error: 'unknown_question' };
 
@@ -678,7 +722,7 @@ export function saveClipCaptions(input: { clipId: unknown; captions: unknown }):
   try {
     const base = cloneSnapshot(loadLatestForEdit());
     let found = false;
-    for (const key of DUO_SET_KEYS) {
+    for (const key of QUESTION_SET_KEYS) {
       const set = base.sets[key];
       if (!set) continue;
       for (const q of set.questions) {

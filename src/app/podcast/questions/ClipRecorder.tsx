@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Loader2, Mic, Square, Upload } from 'lucide-react';
-import type { DuoSetKey } from '@/lib/podcast/question-library';
+import type { QuestionSetKey } from '@/lib/podcast/question-library';
 
 export const CLIP_MIC_MESSAGES = {
   permission:
@@ -26,10 +26,15 @@ export const CLIP_MIC_MESSAGES = {
 /** Stop on our own well under the 50 MB clip cap. */
 const MAX_RECORDING_MS = 5 * 60 * 1000;
 
-type Stage = 'idle' | 'recording' | 'recorded' | 'uploading';
+export type Stage = 'idle' | 'recording' | 'recorded' | 'uploading';
+
+/** The recorded take, captions and Save button stay visible while it uploads. */
+export function clipReviewVisible(stage: Stage): boolean {
+  return stage === 'recorded' || stage === 'uploading';
+}
 
 interface ClipRecorderProps {
-  setKey: DuoSetKey;
+  setKey: QuestionSetKey;
   questionId: string;
   questionText: string;
   replacing: boolean;
@@ -256,7 +261,7 @@ export default function ClipRecorder({
         </div>
       ) : null}
 
-      {stage === 'recorded' ? (
+      {clipReviewVisible(stage) ? (
         <div className="mt-3 space-y-3">
           {previewUrl ? <audio controls src={previewUrl} className="w-full" /> : null}
           <div>

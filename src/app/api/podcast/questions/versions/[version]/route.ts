@@ -9,7 +9,7 @@ export const revalidate = 0;
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
 
 /**
- * GET /api/podcast/questions/versions/[version]?set=<duo set key>
+ * GET /api/podcast/questions/versions/[version]?set=<question set key>
  *
  * The question set exactly as it was saved at one version number: question
  * text, and for each question only a usable clip (one with captions) as a

@@ -67,7 +67,9 @@ export default function ConnectScreen({ contactId }: { contactId: string }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contact_id: contactId, action: 'resend' }),
       });
-      setPhase(res.ok ? 'resent' : 'resend-failed');
+      const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+      // The route answers ok only after the request event file is saved.
+      setPhase(res.ok && data?.ok === true ? 'resent' : 'resend-failed');
     } catch {
       setPhase('resend-failed');
     }
@@ -95,7 +97,7 @@ export default function ConnectScreen({ contactId }: { contactId: string }) {
           </p>
           {phase === 'resent' ? (
             <p className="text-base font-semibold text-green-800">
-              Sent. Your private link is on its way.
+              Your request is on its way. Please check your texts and email again in a few minutes.
             </p>
           ) : null}
           {phase === 'resend-failed' ? (

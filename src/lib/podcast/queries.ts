@@ -94,7 +94,6 @@ export function listJobs(
   }
 
   const limit = Math.min(Math.max(filters.limit ?? 25, 1), MAX_LIMIT);
-  const cols = jobColumnSet(db);
   const rows = db
     .prepare(
       `SELECT * FROM podcast_jobs WHERE ${clauses.join(' AND ')} ` +
@@ -107,7 +106,18 @@ export function listJobs(
     rows.length = limit;
     nextCursor = rows[rows.length - 1]?.job_id ?? null;
   }
-  return { rows: rows.map((row) => withListContext(db, withProductGate(row, cols))), nextCursor };
+  return { rows: decorateJobRows(db, rows), nextCursor };
+}
+
+/**
+ * F49/F50 shared list decoration: product, gate and list context (delivery,
+ * destination, guests, audio progress) for raw podcast_jobs rows. The normal
+ * episode list and the server search both map through this one helper, so a
+ * searched or filtered episode shows the same facts as the normal list.
+ */
+export function decorateJobRows(db: Database.Database, rows: PodcastJobRow[]): PodcastJobReadRow[] {
+  const cols = jobColumnSet(db);
+  return rows.map((row) => withListContext(db, withProductGate(row, cols)));
 }
 
 export function getJob(db: Database.Database, clientId: string, jobId: string): PodcastJobReadRow | null {
@@ -238,13 +248,24 @@ export function listJobDeliveries(
 
 /**
  * Summarize delivery rows for one job. A guest counts as reached once at
- * least one allowed channel shows delivered (F44 rule). Counts on an empty
+ * least one allowed channel shows delivered (F44 rule). guestContacts seeds
+ * every included guest, so a guest with no delivery row yet still counts in
+ * guestsTotal (the engine's delivery_tracker.py guest set). Counts on an empty
  * but readable table are a real zero; a missing table is handled by the caller.
  */
-export function summarizeDeliveries(rows: PodcastDeliveryRow[]): OperatorDeliverySummary {
+export function summarizeDeliveries(
+  rows: PodcastDeliveryRow[],
+  guestContacts: string[] = []
+): OperatorDeliverySummary {
   const byGuest = new Map<string, DeliveryChannelOutcome[]>();
   const failed: DeliveryFailure[] = [];
   const failedByChannel: Partial<Record<DeliveryChannel, number>> = {};
+
+  for (const contactId of guestContacts) {
+    if (typeof contactId === 'string' && contactId.length > 0 && !byGuest.has(contactId)) {
+      byGuest.set(contactId, []);
+    }
+  }
 
   for (const row of rows) {
     if (!row || typeof row.contact_id !== 'string' || row.contact_id.length === 0) continue;
@@ -295,6 +316,41 @@ export function summarizeDeliveries(rows: PodcastDeliveryRow[]): OperatorDeliver
   };
 }
 
+/**
+ * Included guest contacts for one job, matching delivery_tracker.py
+ * _guest_contacts_for_job: the included guest speakers, else the job's own
+ * contact_id when no included guest speaker exists.
+ */
+function includedGuestContacts(db: Database.Database, jobId: string): string[] {
+  const guests: string[] = [];
+  try {
+    const speakers = db
+      .prepare(
+        "SELECT DISTINCT contact_id FROM podcast_speakers WHERE job_id = ? " +
+          "AND lower(role) = 'guest' AND COALESCE(CAST(included AS INTEGER), 1) <> 0 " +
+          'ORDER BY contact_id ASC'
+      )
+      .all(jobId) as Array<{ contact_id: string | null }>;
+    for (const speaker of speakers) {
+      if (typeof speaker.contact_id === 'string' && speaker.contact_id.length > 0) {
+        guests.push(speaker.contact_id);
+      }
+    }
+  } catch {
+    // Older database without podcast_speakers: fall through to the job contact.
+  }
+  if (guests.length > 0) return guests;
+  try {
+    const job = db
+      .prepare('SELECT contact_id FROM podcast_jobs WHERE job_id = ?')
+      .get(jobId) as { contact_id?: string | null } | undefined;
+    if (typeof job?.contact_id === 'string' && job.contact_id.length > 0) guests.push(job.contact_id);
+  } catch {
+    // Unreadable job row contributes no seed guest.
+  }
+  return guests;
+}
+
 /** Per-job delivery summary; unknown (null counts) when the table is absent. */
 export function getJobDeliverySummary(
   db: Database.Database,
@@ -304,7 +360,7 @@ export function getJobDeliverySummary(
   if (rows === null) {
     return unknownDeliverySummary('podcast_deliveries table is missing or unreadable');
   }
-  return summarizeDeliveries(rows);
+  return summarizeDeliveries(rows, includedGuestContacts(db, jobId));
 }
 
 /** The job folder's state directory, per F41 publish_destination.py. */
@@ -424,7 +480,9 @@ function latestCase(db: Database.Database, jobId: string): PodcastCaseRow | null
     const row = db
       .prepare(
         'SELECT * FROM podcast_cases WHERE job_id = ? ' +
-          'ORDER BY opened_at DESC, case_id DESC LIMIT 1'
+          // An open or acknowledged case outranks a newer resolved one.
+          "ORDER BY CASE WHEN state = 'resolved' THEN 1 ELSE 0 END ASC, " +
+          'opened_at DESC, case_id DESC LIMIT 1'
       )
       .get(jobId) as PodcastCaseRow | undefined;
     return row ?? null;

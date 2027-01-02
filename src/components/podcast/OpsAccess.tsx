@@ -14,6 +14,24 @@ import { ErrorState, LoadingState } from './states';
 import type { TokenListItem } from '@/lib/podcast/types';
 import { absoluteTime, relativeTime } from '@/lib/podcast/format';
 
+/**
+ * Send the revoke request. Returns null on success, or the failure message
+ * to show when the request did not go through.
+ */
+export async function requestTokenRevoke(tokenId: string, reason: string): Promise<string | null> {
+  try {
+    const res = await fetch(`/api/podcast/ops/tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) return 'The revoke request failed. The token was not revoked.';
+    return null;
+  } catch {
+    return 'The revoke request failed. Could not reach the server, so the token was not revoked.';
+  }
+}
+
 export default function OpsAccess() {
   const [tokens, setTokens] = useState<TokenListItem[] | null>(null);
   const [error, setError] = useState(false);
@@ -22,6 +40,7 @@ export default function OpsAccess() {
   const [minted, setMinted] = useState<{ tokenId: string; rawTokenShownOnce: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(false);
@@ -66,15 +85,14 @@ export default function OpsAccess() {
   };
 
   const revoke = async (tokenId: string) => {
-    const reason = window.prompt('Reason for revoking this token?') ?? '';
+    const reason = window.prompt('Reason for revoking this token?');
+    if (reason === null) return; // cancelled: revoke nothing
     setRevoking(tokenId);
+    setRevokeError(null);
     try {
-      await fetch(`/api/podcast/ops/tokens/${encodeURIComponent(tokenId)}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
-      });
-      load();
+      const failure = await requestTokenRevoke(tokenId, reason);
+      if (failure) setRevokeError(failure);
+      else load();
     } finally {
       setRevoking(null);
     }
@@ -95,6 +113,21 @@ export default function OpsAccess() {
 
   return (
     <div className="space-y-6">
+      {error ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-caption text-red-700"
+        >
+          <span>The last request failed. The token list below may be out of date.</span>
+          <button
+            type="button"
+            onClick={load}
+            className="font-medium underline underline-offset-2"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
       <form
         onSubmit={mint}
         className="rounded-2xl border border-gray-200 bg-white p-4 sm:p-5 shadow-card"
@@ -149,6 +182,14 @@ export default function OpsAccess() {
 
       <section>
         <h2 className="text-sub-heading text-gray-900 mb-3">Existing tokens</h2>
+        {revokeError ? (
+          <p
+            role="alert"
+            className="mb-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-caption text-red-700"
+          >
+            {revokeError}
+          </p>
+        ) : null}
         {tokens.length === 0 ? (
           <p className="text-caption text-gray-500">
             No tokens yet. Tokens can also be minted by the engine&apos;s state writer during
