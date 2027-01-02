@@ -17,7 +17,17 @@ export interface VoiceRecorderProps {
   maxRecordSeconds: number;
 }
 
-type Phase = 'idle' | 'recording' | 'review' | 'uploading' | 'saving' | 'finishing' | 'saved' | 'upload_failed' | 'engine_failed';
+export type Phase =
+  | 'idle'
+  | 'recording'
+  | 'review'
+  | 'uploading'
+  | 'saving'
+  | 'finishing'
+  | 'saved'
+  | 'finish_failed'
+  | 'upload_failed'
+  | 'engine_failed';
 
 const PRIMARY_BUTTON =
   'inline-flex items-center justify-center rounded-lg px-5 text-base font-bold text-white ' +
@@ -33,8 +43,39 @@ const PRIMARY_STYLE = { minHeight: 44, backgroundColor: 'var(--guest-primary, #4
 const SECONDARY_STYLE = { minHeight: 44 } as const;
 
 const POLL_INTERVAL_MS = 3000;
+const SLOW_POLL_INTERVAL_MS = 20000;
 const SAVING_WAIT_MS = 180000;
 const FINISH_TIMEOUT_MS = 10000;
+
+/** True once the wait for the engine has passed: the page offers Retry upload. */
+export function savingWaitOver(waitedMs: number): boolean {
+  return waitedMs >= SAVING_WAIT_MS;
+}
+
+/** Past the wait the page keeps checking for a slow save at a gentle pace. */
+export function savingPollDelayMs(waitedMs: number): number {
+  return savingWaitOver(waitedMs) ? SLOW_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
+}
+
+/** Retry upload stays on the saving screen once the wait is over. */
+export function shouldOfferRetryUpload(phase: Phase, savingLong: boolean): boolean {
+  return phase === 'saving' && savingLong;
+}
+
+/** The finish door answered: only its own confirmation counts as finished. */
+export function finishConfirmed(
+  resOk: boolean,
+  body: { ok?: unknown; finished?: unknown } | null,
+): boolean {
+  return resOk && body?.ok === true && body?.finished === true;
+}
+
+export type RetryUploadAction = 'upload' | 'record';
+
+/** With the take still in memory Retry sends it again; otherwise the guest records again. */
+export function retryUploadAction(hasClip: boolean): RetryUploadAction {
+  return hasClip ? 'upload' : 'record';
+}
 
 function formatSeconds(total: number): string {
   const s = Math.max(0, Math.round(total));
@@ -50,10 +91,13 @@ function formatSeconds(total: number): string {
  * shows a live mic meter and the time so far, then Listen back, Try again and
  * Use this recording. The checkbox stays beside the record button. Labels are
  * truthful: Saving while the upload runs, Saved only after the engine reports
- * the sample as stored (GET /api/guest/voice), Retry upload after a failure.
+ * the sample as stored (GET /api/guest/voice), Retry upload after a failure. A
+ * slow save is checked past three minutes at a gentle pace; once the wait is
+ * over the page says what is happening and keeps the take for Retry upload.
  * Once stored, the F52 finish door (POST /api/guest/answers, action finish) is
- * called before the receipt link. A failed finish call never loses the
- * recording. A retry never touches the guest's story answers.
+ * called before the receipt link, and finished is shown only when the server
+ * confirms it. A failed finish call never loses the recording. A retry never
+ * touches the guest's story answers.
  */
 export default function VoiceRecorder(props: VoiceRecorderProps) {
   const [phase, setPhase] = useState<Phase>(
@@ -90,7 +134,7 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   const clipUrlRef = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mountedRef = useRef(true);
-  const finishRef = useRef<Promise<void> | null>(null);
+  const finishRef = useRef<Promise<boolean> | null>(null);
 
   const releaseMic = useCallback(() => {
     if (tickRef.current) {
@@ -132,8 +176,9 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   }, [releaseMic]);
 
   // Ask the F52 finish door to send interview_finished. The promise is shared
-  // so the door is called once; a failed call never discards the recording.
-  const notifyFinished = useCallback(() => {
+  // so a confirmed finish is asked for once; a refused or unanswered call is
+  // kept as not finished and Retry asks the server again.
+  const notifyFinished = useCallback((): Promise<boolean> => {
     if (!finishRef.current) {
       finishRef.current = fetch('/api/guest/answers', {
         method: 'POST',
@@ -141,8 +186,18 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
         body: JSON.stringify({ action: 'finish' }),
         signal: AbortSignal.timeout(FINISH_TIMEOUT_MS),
       })
-        .then(() => undefined)
-        .catch(() => undefined);
+        .then(async (res) => {
+          const body = (await res.json().catch(() => null)) as {
+            ok?: unknown;
+            finished?: unknown;
+          } | null;
+          return finishConfirmed(res.ok, body);
+        })
+        .catch(() => false)
+        .then((confirmed) => {
+          if (!confirmed) finishRef.current = null;
+          return confirmed;
+        });
     }
     return finishRef.current;
   }, []);
@@ -314,12 +369,23 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
     [consent],
   );
 
+  // Retry upload: send the same take again when it is still here, or go back
+  // to the recorder when the guest returned to this page and the take is gone.
+  const retrySaving = useCallback(() => {
+    if (retryUploadAction(clipBlob !== null) === 'record' || !clipBlob) {
+      tryAgain();
+      return;
+    }
+    void upload(clipBlob);
+  }, [clipBlob, tryAgain, upload]);
+
   // After a successful upload: Saved only once the engine reports the sample
   // as stored; failed -> the quiet-clip message and Try again.
   useEffect(() => {
     if (phase !== 'saving') return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let slow = false;
     const startedAt = Date.now();
 
     async function poll() {
@@ -339,13 +405,15 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
           return;
         }
       } catch {
-        /* keep asking until the wait ends */
+        /* a dropped check never ends the wait; the next gentle check tries again */
       }
-      if (Date.now() - startedAt >= SAVING_WAIT_MS) {
+      if (cancelled) return;
+      const waited = Date.now() - startedAt;
+      if (!slow && savingWaitOver(waited)) {
+        slow = true;
         setSavingLong(true);
-        return;
       }
-      timer = setTimeout(poll, POLL_INTERVAL_MS);
+      timer = setTimeout(poll, savingPollDelayMs(waited));
     }
 
     void poll();
@@ -356,12 +424,13 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   }, [phase, props.quietMessage]);
 
   // The engine has reported the sample stored: call the finish door before the
-  // receipt link appears. If that call fails, the recording stays saved.
+  // receipt link appears, and show finished only when the server confirms it.
+  // If that call fails, the recording stays saved and Retry asks again.
   useEffect(() => {
     if (phase !== 'finishing') return;
     let cancelled = false;
-    void notifyFinished().then(() => {
-      if (!cancelled) setPhase('saved');
+    void notifyFinished().then((confirmed) => {
+      if (!cancelled) setPhase(confirmed ? 'saved' : 'finish_failed');
     });
     return () => {
       cancelled = true;
@@ -516,25 +585,61 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
 
       {phase === 'uploading' || phase === 'saving' ? (
         <div role="status" aria-live="polite" className="flex flex-col gap-2">
-          <p className="text-lg font-bold text-gray-900">Saving</p>
-          {phase === 'saving' && savingLong ? (
-            <p className="text-base text-gray-700">
-              We are still saving your recording. You can wait here or come back to this page in a
-              few minutes.
-            </p>
+          <p className="text-lg font-bold text-gray-900">
+            {shouldOfferRetryUpload(phase, savingLong) ? 'Still saving' : 'Saving'}
+          </p>
+          {shouldOfferRetryUpload(phase, savingLong) ? (
+            <div className="flex flex-col gap-3">
+              <p className="text-base text-gray-700">
+                We are still saving your recording to the show&apos;s private folder. This can take
+                a few minutes, and this page keeps checking. If the private folder is busy or full,
+                nothing is lost: your recording stays here. Tap Retry upload to try again.
+              </p>
+              <button
+                type="button"
+                onClick={retrySaving}
+                disabled={Boolean(clipBlob) && !consent}
+                className={PRIMARY_BUTTON}
+                style={PRIMARY_STYLE}
+              >
+                Retry upload
+              </button>
+            </div>
           ) : null}
         </div>
       ) : null}
 
-      {phase === 'saved' || phase === 'finishing' ? (
+      {phase === 'finishing' ? (
+        <div role="status" aria-live="polite" className="flex flex-col gap-2">
+          <p className="text-lg font-bold text-gray-900">Finishing</p>
+          <p className="text-base text-gray-800">Your voice sample is stored. Finishing your interview...</p>
+        </div>
+      ) : null}
+
+      {phase === 'saved' ? (
         <div role="status" aria-live="polite" className="flex flex-col gap-3">
           <p className="text-lg font-bold text-green-800">Saved</p>
           <p className="text-base text-gray-800">Your voice sample is stored.</p>
-          {phase === 'saved' ? (
-            <a href={props.receiptPath} className={PRIMARY_BUTTON} style={PRIMARY_STYLE}>
-              Go to your receipt
-            </a>
-          ) : null}
+          <a href={props.receiptPath} className={PRIMARY_BUTTON} style={PRIMARY_STYLE}>
+            Go to your receipt
+          </a>
+        </div>
+      ) : null}
+
+      {phase === 'finish_failed' ? (
+        <div role="alert" className="flex flex-col gap-3">
+          <p className="text-base text-red-700">
+            We could not finish your interview just now. Your recording is saved and will not be
+            lost.
+          </p>
+          <button
+            type="button"
+            onClick={() => setPhase('finishing')}
+            className={PRIMARY_BUTTON}
+            style={PRIMARY_STYLE}
+          >
+            Retry finish
+          </button>
         </div>
       ) : null}
 

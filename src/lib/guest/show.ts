@@ -38,6 +38,12 @@ function cleanText(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function firstWord(value: unknown): string | null {
+  const text = cleanText(value);
+  if (!text) return null;
+  return text.split(/\s+/)[0] ?? null;
+}
+
 function safePhotoUrl(value: unknown): string | null {
   const url = cleanText(value);
   if (!url) return null;
@@ -50,37 +56,76 @@ function safePhotoUrl(value: unknown): string | null {
   }
 }
 
-/** The invitation's job profile: show name, host name and the guest's first name. Read only. */
-export function readGuestJobProfile(jobId: string | null): GuestJobProfile {
+/**
+ * The guest's own first name on this job: the guest speaker row for the
+ * invitation's contact (Roundtable adds each guest by display name).
+ */
+function readGuestFirstName(
+  db: NonNullable<ReturnType<typeof getPodcastReadDb>>,
+  jobId: string,
+  contactId: string | null,
+): string | null {
+  if (!contactId) return null;
+  try {
+    const row = db
+      .prepare(
+        'SELECT display_name FROM podcast_speakers ' +
+          "WHERE job_id = ? AND contact_id = ? AND role = 'guest' ORDER BY speaker_index ASC LIMIT 1",
+      )
+      .get(jobId, contactId) as { display_name: string | null } | undefined;
+    return firstWord(row?.display_name);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The invitation's job profile: show name, host name and the guest's first
+ * name. The guest's name comes from the guest speaker row for the invitation's
+ * contact. On a Roundtable job the submitter is the host, so neither the
+ * submitter name nor the survey payload is ever used as the guest's name
+ * there. On a non-Roundtable job the submitter is the guest. Read only.
+ */
+export function readGuestJobProfile(
+  jobId: string | null,
+  contactId: string | null = null,
+): GuestJobProfile {
   const empty: GuestJobProfile = { showName: null, hostName: null, firstName: null };
   if (!jobId) return empty;
   const db = getPodcastReadDb();
   if (!db) return empty;
   try {
     const row = db
-      .prepare('SELECT show_name, host_name, submitter_first_name FROM podcast_jobs WHERE job_id = ?')
+      .prepare('SELECT show_name, host_name, submitter_first_name, product FROM podcast_jobs WHERE job_id = ?')
       .get(jobId) as
-      | { show_name: string | null; host_name: string | null; submitter_first_name: string | null }
-      | undefined;
-    if (!row) return empty;
-    let firstName = cleanText(row.submitter_first_name);
-    if (!firstName) {
-      // The survey payload keeps first_name even when the job row's mirror is empty.
-      try {
-        const payload = db
-          .prepare('SELECT payload_json FROM podcast_job_payloads WHERE job_id = ?')
-          .get(jobId) as { payload_json: string } | undefined;
-        if (payload?.payload_json) {
-          const parsed = JSON.parse(payload.payload_json) as { first_name?: unknown };
-          firstName = cleanText(parsed.first_name);
+      | {
+          show_name: string | null;
+          host_name: string | null;
+          submitter_first_name: string | null;
+          product: string | null;
         }
-      } catch {
-        /* payload unreadable: leave first name empty */
+      | undefined;
+    let firstName = readGuestFirstName(db, jobId, contactId);
+    if (!firstName && row && row.product !== 'roundtable') {
+      firstName = cleanText(row.submitter_first_name);
+      if (!firstName) {
+        // The survey payload keeps first_name even when the job row's mirror is empty.
+        try {
+          const payload = db
+            .prepare('SELECT payload_json FROM podcast_job_payloads WHERE job_id = ?')
+            .get(jobId) as { payload_json: string } | undefined;
+          if (payload?.payload_json) {
+            const parsed = JSON.parse(payload.payload_json) as { first_name?: unknown };
+            firstName = cleanText(parsed.first_name);
+          }
+        } catch {
+          /* payload unreadable: leave first name empty */
+        }
       }
     }
     return {
-      showName: cleanText(row.show_name),
-      hostName: cleanText(row.host_name),
+      showName: cleanText(row?.show_name),
+      hostName: cleanText(row?.host_name),
       firstName,
     };
   } catch {

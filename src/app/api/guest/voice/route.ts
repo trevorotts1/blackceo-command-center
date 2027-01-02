@@ -61,16 +61,20 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 /**
  * POST /api/guest/voice  (multipart: audio + consent)
  *
- * Checks the /guest session, the checkbox ("I am 18 or older and I say yes"),
- * the 8 MB size cap and the limit of 5 uploads per invitation per hour. The
- * clip is saved to guest-voice-tmp/<invitation_id>/ beside the job database,
- * file mode 600, with a meta.json holding the time, the wording version and
- * the sha256. The folder tree is refused when it is over 200 MB. Then the
- * event voice_uploaded is sent (file first, then the podcast hook).
+ * Checks the /guest session (an interview invitation only: a progress link
+ * never uploads), the checkbox ("I am 18 or older and I say yes"), the 8 MB
+ * size cap and the limit of 5 uploads per invitation per hour. The clip is
+ * saved to guest-voice-tmp/<invitation_id>/ beside the job database through a
+ * temporary file renamed into place, file mode 600, with a meta.json holding
+ * the time, the wording version and the sha256. An earlier take is replaced
+ * only once the new clip is in place. The folder tree is refused when it is
+ * over 200 MB. Then the event voice_uploaded is sent (file first, then the
+ * podcast hook).
  */
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const invitation = currentInvitation(req);
   if (!invitation) return json({ ok: false, error: 'session_required' }, 401);
+  if (invitation.purpose !== 'interview') return json({ ok: false, error: 'forbidden' }, 403);
 
   const declared = Number(req.headers.get('content-length') || '');
   if (Number.isFinite(declared) && declared > GUEST_VOICE_MAX_BYTES + 1024 * 1024) {
@@ -120,16 +124,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const dir = guestVoiceTmpDir(invitationId);
   const fileName = `voice.${extensionFor(mime)}`;
+  const clipPath = path.join(dir, fileName);
+  const metaPath = path.join(dir, 'meta.json');
+  // Write the new take and its meta to temporary files in the same folder,
+  // then rename both into place. The earlier good clip stays until the new
+  // one has landed, so a mid-write failure never loses the previous take.
+  const stamp = `${process.pid}.${Date.now()}`;
+  const tmpClip = path.join(dir, `.${fileName}.${stamp}.tmp`);
+  const tmpMeta = path.join(dir, `.meta.json.${stamp}.tmp`);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dir, 0o700);
-    // One clip per invitation: a retry replaces the earlier clip in this folder.
-    for (const entry of fs.readdirSync(dir)) {
-      if (entry.startsWith('voice.')) fs.rmSync(path.join(dir, entry), { force: true });
-    }
-    const clipPath = path.join(dir, fileName);
-    fs.writeFileSync(clipPath, bytes, { mode: 0o600 });
-    fs.chmodSync(clipPath, 0o600);
+    fs.writeFileSync(tmpClip, bytes, { mode: 0o600, flag: 'wx' });
+    fs.chmodSync(tmpClip, 0o600);
     const meta = {
       uploaded_at: new Date().toISOString(),
       wording_version: GUEST_VOICE_WORDING_VERSION,
@@ -140,10 +147,25 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       invitation_id: invitationId,
       consented: true,
     };
-    const metaPath = path.join(dir, 'meta.json');
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), { mode: 0o600 });
-    fs.chmodSync(metaPath, 0o600);
+    fs.writeFileSync(tmpMeta, JSON.stringify(meta, null, 2), { mode: 0o600, flag: 'wx' });
+    fs.chmodSync(tmpMeta, 0o600);
+    fs.renameSync(tmpClip, clipPath);
+    fs.renameSync(tmpMeta, metaPath);
+    // One clip per invitation: an earlier take kept under another extension
+    // is removed only after the new clip and its meta are in place.
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.startsWith('voice.') && entry !== fileName) {
+        fs.rmSync(path.join(dir, entry), { force: true });
+      }
+    }
   } catch {
+    for (const tmp of [tmpClip, tmpMeta]) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        /* temp file cleanup is best effort */
+      }
+    }
     return json({ ok: false, error: 'save_failed' }, 500);
   }
 

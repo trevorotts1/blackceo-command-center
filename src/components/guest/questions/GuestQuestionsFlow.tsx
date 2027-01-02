@@ -7,7 +7,9 @@
  * Saving is truthful: Saving while the answer is in flight, Saved only after
  * the server confirms it wrote guest-answers/<invitation_id>.json, Retry when
  * it did not. The guest's words stay in the answer box until Saved, so a
- * dropped connection loses at most the answer being saved.
+ * dropped connection loses at most the answer being saved. Save stays off
+ * while Say it is recording or turning the spoken answer into text, so late
+ * words never land on the next question.
  *
  * Resume: opening the private link again on any device starts at the first
  * question that has no saved answer. After the last saved answer the guest
@@ -18,7 +20,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { usePathname } from 'next/navigation';
 import QuestionPlayButton from './QuestionPlayButton';
-import SayItButton from './SayItButton';
+import SayItButton, { SAY_IT_MESSAGES } from './SayItButton';
 import { firstUnansweredIndex, type GuestQuestion } from './default-questions';
 
 export interface GuestQuestionsFlowProps {
@@ -27,7 +29,21 @@ export interface GuestQuestionsFlowProps {
   savedPronunciationHint: string | null;
 }
 
-type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+/** What Say it is doing: off, listening, or turning the spoken words into text. */
+export type SayPhase = 'idle' | 'recording' | 'working';
+
+export function sayPhaseForStatus(message: string | null): SayPhase {
+  if (message === SAY_IT_MESSAGES.recording) return 'recording';
+  if (message === SAY_IT_MESSAGES.working) return 'working';
+  return 'idle';
+}
+
+/** Save is off while a spoken answer is still being recorded or turned into text. */
+export function canSaveAnswer(status: SaveStatus, sayPhase: SayPhase): boolean {
+  return status !== 'saving' && status !== 'saved' && sayPhase === 'idle';
+}
 
 function saveErrorMessage(code: string | null | undefined): string {
   if (code === 'not_signed_in') {
@@ -64,6 +80,7 @@ export default function GuestQuestionsFlow({
   const [status, setStatus] = useState<SaveStatus>('idle');
   const [message, setMessage] = useState<string | null>(null);
   const [sayMessage, setSayMessage] = useState<string | null>(null);
+  const [sayPhase, setSayPhase] = useState<SayPhase>('idle');
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -89,6 +106,7 @@ export default function GuestQuestionsFlow({
   }, [question, base, voicePath]);
 
   const handleTranscript = useCallback((text: string) => {
+    setSayPhase('idle');
     setDraft((prev) => {
       const trimmed = prev.trim();
       if (!trimmed || trimmed === lastTranscriptRef.current) return text;
@@ -98,6 +116,11 @@ export default function GuestQuestionsFlow({
     setStatus('idle');
     setMessage(null);
     if (textareaRef.current) textareaRef.current.focus();
+  }, []);
+
+  const handleSayStatus = useCallback((next: string | null) => {
+    setSayPhase(sayPhaseForStatus(next));
+    setSayMessage(next);
   }, []);
 
   const focusAnswer = useCallback(() => {
@@ -110,7 +133,7 @@ export default function GuestQuestionsFlow({
   }, []);
 
   const save = useCallback(async () => {
-    if (!question || status === 'saving' || status === 'saved') return;
+    if (!question || !canSaveAnswer(status, sayPhase)) return;
     const answerText = draft.trim();
     if (!answerText) {
       setStatus('idle');
@@ -161,7 +184,7 @@ export default function GuestQuestionsFlow({
       setStatus('error');
       setMessage(saveErrorMessage(null));
     }
-  }, [answers, draft, index, pronunciationHint, question, questions, status, voicePath]);
+  }, [answers, draft, index, pronunciationHint, question, questions, sayPhase, status, voicePath]);
 
   if (!question) {
     return (
@@ -177,6 +200,7 @@ export default function GuestQuestionsFlow({
   }
 
   const busy = status === 'saving' || status === 'saved';
+  const canSave = canSaveAnswer(status, sayPhase);
   const saveLabel = status === 'saving' ? 'Saving...' : status === 'saved' ? 'Saved' : status === 'error' ? 'Retry' : 'Save answer';
   const statusLine = status === 'saving' ? 'Saving your answer...' : status === 'saved' ? 'Saved.' : message;
 
@@ -193,7 +217,7 @@ export default function GuestQuestionsFlow({
 
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start">
         <QuestionPlayButton clipUrl={question.clipUrl} captions={question.captions} disabled={busy} />
-        <SayItButton onText={handleTranscript} onStatus={setSayMessage} disabled={busy} />
+        <SayItButton onText={handleTranscript} onStatus={handleSayStatus} disabled={busy} />
         <button
           type="button"
           onClick={focusAnswer}
@@ -254,7 +278,7 @@ export default function GuestQuestionsFlow({
         <button
           type="button"
           onClick={() => void save()}
-          disabled={status === 'saving' || status === 'saved'}
+          disabled={!canSave}
           className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-indigo-600 px-5 py-2 text-base font-semibold text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50"
         >
           {saveLabel}
