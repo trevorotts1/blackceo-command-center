@@ -118,8 +118,9 @@ function humanCopy(value: string): string {
 function kindWaitsOnGuest(kindRaw: string): boolean {
   const k = kindRaw.trim().toLowerCase();
   if (k.length === 0) return false;
-  // Same split as cases.ts classifyCaseKind: review and approval waits are
-  // on a person; only a wait on the guest belongs in the waiting list.
+  // Same split as cases.ts classifyCaseKind: review, approval and other
+  // person waits (such as waiting_on_person) are kept apart; only a wait on
+  // the guest belongs in the waiting list.
   if (k.includes('review') || k.includes('approval')) return false;
   if (!k.includes('wait')) return false;
   return (
@@ -129,8 +130,7 @@ function kindWaitsOnGuest(kindRaw: string): boolean {
     k.includes('answer') ||
     k.includes('record') ||
     k.includes('input') ||
-    k === 'waiting' ||
-    k === 'waiting_on_person'
+    k === 'waiting'
   );
 }
 

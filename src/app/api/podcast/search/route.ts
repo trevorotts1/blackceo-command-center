@@ -9,6 +9,13 @@ import {
   resolvePodcastDbPath,
 } from '@/lib/podcast/db';
 import { viewerFromRequest } from '@/lib/podcast/auth';
+import {
+  countVisibleCaseRows,
+  listCases,
+  toClientCase,
+  toOperatorCase,
+  visibleCases,
+} from '@/lib/podcast/cases';
 import { toClientJob, toOperatorJob } from '@/lib/podcast/serializers';
 import type { ClientJob, OperatorJob, PodcastJobRow, PodcastStatus } from '@/lib/podcast/types';
 
@@ -37,8 +44,6 @@ const ALL_STATUSES: PodcastStatus[] = [
 
 const TABLE_SPEAKERS = 'podcast_speakers';
 const TABLE_JOURNEY = 'podcast_journey';
-const TABLE_CASES = 'podcast_cases';
-const TABLE_DELIVERIES = 'podcast_deliveries';
 
 interface GuestMatchRow {
   job_id: string;
@@ -117,10 +122,12 @@ function readBoardSyncing(): boolean {
  * costs or internal fields; an operator gets the operator serializer.
  *
  * When the Roundtable tables exist (F22 fixed names), guest names from
- * podcast_speakers are searchable and returned by name. When a Roundtable
- * table does not exist yet, its tile count is null (unknown), never 0.
- * F07 outage rule: a missing DB, missing client id or read failure returns
- * dataAvailable false with empty lists and null counts, never zeros.
+ * podcast_speakers are searchable and returned by name. The Needs attention,
+ * Waiting on guests and Delivery outstanding counts come from the same cases
+ * list the page shows (cases.ts), so each tile count equals the list it opens;
+ * a missing cases table or journey table leaves its counts null (unknown),
+ * never 0. F07 outage rule: a missing DB, missing client id or read failure
+ * returns dataAvailable false with empty lists and null counts, never zeros.
  */
 export function GET(req: NextRequest): NextResponse {
   const viewer = viewerFromRequest(req);
@@ -167,8 +174,6 @@ export function GET(req: NextRequest): NextResponse {
 
     const hasSpeakers = tableExists(db, TABLE_SPEAKERS);
     const hasJourney = tableExists(db, TABLE_JOURNEY);
-    const hasCases = tableExists(db, TABLE_CASES);
-    const hasDeliveries = tableExists(db, TABLE_DELIVERIES);
 
     const clauses: string[] = ['client_id = @clientId'];
     const params: Record<string, unknown> = { clientId };
@@ -248,38 +253,19 @@ export function GET(req: NextRequest): NextResponse {
       )
       .get({ clientId }) as { total: number; live: number; inProduction: number } | undefined;
 
-    let needsAttention: number | null = null;
-    if (hasCases) {
-      const r = db
-        .prepare(
-          "SELECT COUNT(*) AS n FROM podcast_cases WHERE client_id = @clientId AND state != 'resolved'"
-        )
-        .get({ clientId }) as { n: number } | undefined;
-      needsAttention = r?.n ?? 0;
-    }
-
-    let waitingOnGuests: number | null = null;
-    if (hasJourney) {
-      const r = db
-        .prepare(
-          "SELECT COUNT(DISTINCT journey_id) AS n FROM podcast_journey " +
-            "WHERE client_id = @clientId AND state = 'waiting_on_person'"
-        )
-        .get({ clientId }) as { n: number } | undefined;
-      waitingOnGuests = r?.n ?? 0;
-    }
-
-    let deliveryOutstanding: number | null = null;
-    if (hasDeliveries) {
-      const r = db
-        .prepare(
-          'SELECT COUNT(DISTINCT d.job_id) AS n FROM podcast_deliveries d ' +
-            'JOIN podcast_jobs j ON j.job_id = d.job_id ' +
-            "WHERE j.client_id = @clientId AND d.state IN ('sent','failed','unconfirmed')"
-        )
-        .get({ clientId }) as { n: number } | undefined;
-      deliveryOutstanding = r?.n ?? 0;
-    }
+    // The three case-backed tile counts read the same visible cases and
+    // grouping the Needs attention list renders, so every tile count equals
+    // the list it opens. A missing cases table leaves them unknown
+    // (available false), never 0.
+    const casesRead = listCases(db, clientId);
+    const viewerKind = operator ? 'operator' : 'client';
+    const visible = visibleCases(casesRead.cases, viewerKind, clientId);
+    const caseRows = visible.map((c) => (operator ? toOperatorCase(c) : toClientCase(c)));
+    const caseCounts = casesRead.available ? countVisibleCaseRows(caseRows, viewerKind) : null;
+    const needsAttention = caseCounts ? caseCounts.needsAttention : null;
+    // A missing journey table leaves the guest-wait count unknown, never 0.
+    const waitingOnGuests = caseCounts && hasJourney ? caseCounts.waitingOnGuests : null;
+    const deliveryOutstanding = caseCounts ? caseCounts.deliveryOutstanding : null;
 
     let guests: SearchGuestMatch[] = [];
     if (query && hasSpeakers) {
