@@ -9,9 +9,10 @@
  * they can fix names and wrong words before saving. Nothing is saved here and
  * no answer is submitted here.
  *
- * The guest session is checked first. The browser never sees the voice door
+ * The guest session is checked first; turning audio into text then confirms
+ * the invitation is still a live interview. The browser never sees the voice door
  * address or the secret. Every failure returns a short code (`voice_unavailable`,
- * `no_speech`, `too_long`, `voice_not_set_up`, `not_signed_in`); the reason
+ * `no_speech`, `too_long`, `voice_not_set_up`, `not_signed_in`, `forbidden`); the reason
  * goes to the server log, never the screen, and the guest's words are never
  * logged.
  *
@@ -23,6 +24,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { readGuestApiSession } from '@/lib/guest/session';
+import { getGuestInvitationById } from '@/lib/guest/token';
 import { GUEST_VOICE_MAX_BYTES, voiceRuleNumber } from '@/lib/guest/voice';
 import { hydrateEnvVarsFromOpenClaw } from '@/lib/studio/provider-discovery';
 
@@ -37,10 +39,24 @@ const MAX_AUDIO_BYTES = GUEST_VOICE_MAX_BYTES;
 const UPSTREAM_TIMEOUT_MS = 30_000;
 const SECRET_NAME = 'RESCUE_RANGERS_WEBHOOK_SECRET';
 
-type VoiceError = 'voice_unavailable' | 'no_speech' | 'too_long' | 'voice_not_set_up' | 'invalid_request' | 'not_signed_in';
+type VoiceError = 'voice_unavailable' | 'no_speech' | 'too_long' | 'voice_not_set_up' | 'invalid_request' | 'not_signed_in' | 'forbidden';
 
 function fail(error: VoiceError, status: number): NextResponse {
   return NextResponse.json({ ok: false, error }, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+/**
+ * The session grant alone is not enough to turn a spoken answer into text:
+ * the invitation row must still be a live interview, the same check the
+ * answers route makes, so a replaced, expired or progress link is refused.
+ */
+function refuseClosedInterview(req: NextRequest): NextResponse | null {
+  const session = readGuestApiSession(req);
+  if (!session) return fail('not_signed_in', 401);
+  const invitation = getGuestInvitationById(session.invitationId);
+  if (!invitation) return fail('not_signed_in', 401);
+  if (invitation.purpose !== 'interview') return fail('forbidden', 403);
+  return null;
 }
 
 /** process.env first, then the OpenClaw secret stores (same reader as the interview mic). */
@@ -67,8 +83,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const session = readGuestApiSession(req);
-  if (!session) return fail('not_signed_in', 401);
+  const refused = refuseClosedInterview(req);
+  if (refused) return refused;
 
   // Refuse an oversized upload before reading it (multipart adds a little overhead).
   if (Number(req.headers.get('content-length') || 0) > MAX_AUDIO_BYTES + 64 * 1024) {
