@@ -94,7 +94,6 @@ export function listJobs(
   }
 
   const limit = Math.min(Math.max(filters.limit ?? 25, 1), MAX_LIMIT);
-  const cols = jobColumnSet(db);
   const rows = db
     .prepare(
       `SELECT * FROM podcast_jobs WHERE ${clauses.join(' AND ')} ` +
@@ -107,7 +106,18 @@ export function listJobs(
     rows.length = limit;
     nextCursor = rows[rows.length - 1]?.job_id ?? null;
   }
-  return { rows: rows.map((row) => withListContext(db, withProductGate(row, cols))), nextCursor };
+  return { rows: decorateJobRows(db, rows), nextCursor };
+}
+
+/**
+ * F49/F50 shared list decoration: product, gate and list context (delivery,
+ * destination, guests, audio progress) for raw podcast_jobs rows. The normal
+ * episode list and the server search both map through this one helper, so a
+ * searched or filtered episode shows the same facts as the normal list.
+ */
+export function decorateJobRows(db: Database.Database, rows: PodcastJobRow[]): PodcastJobReadRow[] {
+  const cols = jobColumnSet(db);
+  return rows.map((row) => withListContext(db, withProductGate(row, cols)));
 }
 
 export function getJob(db: Database.Database, clientId: string, jobId: string): PodcastJobReadRow | null {

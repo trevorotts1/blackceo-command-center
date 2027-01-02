@@ -16,6 +16,7 @@ import {
   toOperatorCase,
   visibleCases,
 } from '@/lib/podcast/cases';
+import { decorateJobRows } from '@/lib/podcast/queries';
 import { toClientJob, toOperatorJob } from '@/lib/podcast/serializers';
 import type { ClientJob, OperatorJob, PodcastJobRow, PodcastStatus } from '@/lib/podcast/types';
 
@@ -301,7 +302,9 @@ export function GET(req: NextRequest): NextResponse {
     }
 
     const serialize = operator ? toOperatorJob : toClientJob;
-    const jobs: Array<ClientJob | OperatorJob> = rows.map(serialize);
+    // Same shared decoration as the normal episode list: product, show,
+    // delivery, guest and audio facts match what /api/podcast/jobs returns.
+    const jobs: Array<ClientJob | OperatorJob> = decorateJobRows(db, rows).map(serialize);
     const counts: SearchCounts = {
       total: totalsRow?.total ?? 0,
       matching,
