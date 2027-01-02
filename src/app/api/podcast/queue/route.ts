@@ -10,34 +10,48 @@ export const revalidate = 0;
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 /**
- * GET /api/podcast/queue -> { held, agedOut }
+ * GET /api/podcast/queue -> { held, agedOut, dataAvailable }
  * Credit-out queue view (design Section 8.2). Client serialization never
  * names the depleted service or exposes deadlines; operator serialization
- * adds service, deadline, resume stage, and payload presence.
+ * adds service, deadline, resume stage, and payload presence. When the
+ * podcast database is missing or cannot be read, dataAvailable is false so
+ * the view says the data is not available instead of showing an empty queue.
  */
 export function GET(req: NextRequest): NextResponse {
   const viewer = viewerFromRequest(req);
   if (viewer.kind === 'none') {
-    return NextResponse.json({ error: 'Access unavailable' }, { status: 401, headers: NO_STORE });
+    return NextResponse.json(
+      { error: 'Access unavailable', dataAvailable: false },
+      { status: 401, headers: NO_STORE }
+    );
   }
   const db = getPodcastReadDb();
   const clientId = db ? resolvePodcastClientId(db) : null;
   if (!db || !clientId) {
-    return NextResponse.json({ held: [], agedOut: [] }, { headers: NO_STORE });
+    return NextResponse.json({ held: [], agedOut: [], dataAvailable: false }, { headers: NO_STORE });
   }
-  const held = listHeld(db, clientId);
-  const agedOut = listAgedOut(db, clientId);
-  if (viewer.kind === 'operator') {
+  try {
+    const held = listHeld(db, clientId);
+    const agedOut = listAgedOut(db, clientId);
+    if (viewer.kind === 'operator') {
+      return NextResponse.json(
+        {
+          held: held.map((r) => toOperatorQueueRow(r, hasPayload(db, r.job_id))),
+          agedOut: agedOut.map((r) => toOperatorQueueRow(r, hasPayload(db, r.job_id))),
+          dataAvailable: true,
+        },
+        { headers: NO_STORE }
+      );
+    }
     return NextResponse.json(
       {
-        held: held.map((r) => toOperatorQueueRow(r, hasPayload(db, r.job_id))),
-        agedOut: agedOut.map((r) => toOperatorQueueRow(r, hasPayload(db, r.job_id))),
+        held: held.map(toClientQueueRow),
+        agedOut: agedOut.map(toClientQueueRow),
+        dataAvailable: true,
       },
       { headers: NO_STORE }
     );
+  } catch {
+    return NextResponse.json({ held: [], agedOut: [], dataAvailable: false }, { headers: NO_STORE });
   }
-  return NextResponse.json(
-    { held: held.map(toClientQueueRow), agedOut: agedOut.map(toClientQueueRow) },
-    { headers: NO_STORE }
-  );
 }
