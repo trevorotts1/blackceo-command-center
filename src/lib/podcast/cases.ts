@@ -54,6 +54,20 @@ export interface PodcastCaseRow {
   resolved_at: string | null;
 }
 
+/** Raw podcast_journey row for a wait owned by a guest (F43). Server only. */
+export interface PodcastJourneyWaitRow {
+  journey_id: string;
+  client_id: string | null;
+  show_name: string | null;
+  contact_id: string | null;
+  job_id: string | null;
+  handoff: number | null;
+  state: string | null;
+  owner: string | null;
+  happened_at: string | null;
+  updated_at: string | null;
+}
+
 /** One entry of intake-open-cases.json (F06), a survey with no episode. */
 export interface IntakeOpenCaseRow {
   case_id: string;
@@ -236,6 +250,26 @@ export function readIntakeOpenCases(): { available: boolean; rows: IntakeOpenCas
   }
 }
 
+/**
+ * Waits on a guest from podcast_journey: state waiting_on_person owned by a
+ * guest (F43 owner column). Waits owned by the operator or the engine are kept
+ * apart and never listed as waits on guests.
+ */
+export function readJourneyGuestWaits(db: Database.Database | null): PodcastJourneyWaitRow[] {
+  if (!db) return [];
+  if (!tableExists(db, 'podcast_journey')) return [];
+  try {
+    return db
+      .prepare(
+        "SELECT * FROM podcast_journey WHERE state = 'waiting_on_person' AND owner = 'guest' " +
+          'ORDER BY journey_id ASC, handoff ASC'
+      )
+      .all() as PodcastJourneyWaitRow[];
+  } catch {
+    return [];
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Normalization and classification                                    */
 /* ------------------------------------------------------------------ */
@@ -311,6 +345,43 @@ function normalizeIntakeCase(row: IntakeOpenCaseRow, clientId: string | null): N
   };
 }
 
+const JOURNEY_WAIT_KIND = 'waiting_on_guest';
+
+function normalizeJourneyWaitCase(
+  row: PodcastJourneyWaitRow,
+  clientId: string | null
+): NormalizedCase {
+  const jobId = stringOrNull(row.job_id);
+  return {
+    // No podcast_cases row exists for a guest wait: the empty case id keeps
+    // Acknowledge off, so nothing is acknowledged that the engine cannot find.
+    caseId: '',
+    journeyId: stringOrNull(row.journey_id),
+    // A wait on a lead with no job yet carries no client id; like the intake
+    // file beside this database, the box's own client owns it.
+    clientId: stringOrNull(row.client_id) ?? clientId,
+    showName: stringOrNull(row.show_name),
+    contactId: stringOrNull(row.contact_id),
+    jobId,
+    handoff: toHandoff(row.handoff),
+    kind: JOURNEY_WAIT_KIND,
+    state: 'open',
+    owner: 'guest',
+    openedAt: stringOrNull(row.happened_at),
+    acknowledgedBy: null,
+    acknowledgedAt: null,
+    lastCheckedAt: stringOrNull(row.updated_at),
+    lastAction: null,
+    lastActionBy: null,
+    lastActionAt: null,
+    outcome: null,
+    resolvedAt: null,
+    source: 'journey',
+    affectedGuests: 1,
+    affectedJobIds: jobId ? [jobId] : [],
+  };
+}
+
 function timeValue(iso: string | null): number {
   if (!iso) return Number.POSITIVE_INFINITY;
   const parsed = Date.parse(/Z|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : iso.replace(' ', 'T') + 'Z');
@@ -337,7 +408,8 @@ export function classifyCaseKind(kind: string): { category: CaseCategory; waitin
     return { category: 'overdue', waitingOn: 'person' };
   }
   if (k.includes('wait')) {
-    if (k.includes('guest') || k.includes('voice') || k.includes('group') || k.includes('answer') || k.includes('record') || k.includes('input') || k === 'waiting' || k === 'waiting_on_person') {
+    // A wait on a person (such as waiting_on_person) is not a wait on a guest.
+    if (k.includes('guest') || k.includes('voice') || k.includes('group') || k.includes('answer') || k.includes('record') || k.includes('input') || k === 'waiting') {
       return { category: 'waiting_on_guest', waitingOn: 'guest' };
     }
     return { category: 'overdue', waitingOn: 'person' };
@@ -361,9 +433,11 @@ export interface CasesRead {
 }
 
 /**
- * Open cases from both sources, deduplicated by case id (the journey table
- * wins), normalized and sorted. available false only when the cases table
- * cannot be read; a missing intake file simply contributes no intake cases.
+ * Open cases from all sources, normalized and sorted: the journey cases
+ * table, the intake file, and guest-owned waits from podcast_journey (a guest
+ * wait gets no case in the engine, SPEC 651). available false only when the
+ * cases table cannot be read; a missing intake file or journey table simply
+ * contributes nothing.
  */
 export function listCases(db: Database.Database | null, clientId: string | null): CasesRead {
   const table = readPodcastCases(db);
@@ -375,17 +449,29 @@ export function listCases(db: Database.Database | null, clientId: string | null)
   // Stops a journey case already covers: contact waiting at handoff 3 or 4.
   // A later intake row for the same stop would otherwise show twice.
   const journeyStopped = new Set<string>();
+  // Journey stops that already have a case row; their guest wait is left to it.
+  const caseStops = new Set<string>();
+  const intake = readIntakeOpenCases();
+  const intakeIds = new Set(intake.rows.map((row) => row.case_id));
   for (const row of table.rows) {
     if (typeof row.case_id !== 'string' || row.case_id.length === 0) continue;
     const c = normalizeJourneyCase(row);
     if (seen.has(c.caseId)) continue;
+    // A survey with no episode has no job, so the sweep stores its journey
+    // case with client_id NULL. The intake file beside this box's database
+    // holds the same case for this box's client: carry that client id before
+    // the intake copy is deduplicated away, so the box's own viewer still sees
+    // it and another client never matches it.
+    if (c.clientId === null && intakeIds.has(c.caseId)) c.clientId = clientId;
     seen.add(c.caseId);
     cases.push(c);
+    if (c.journeyId !== null && c.handoff !== null) {
+      caseStops.add(`${c.journeyId}\u0000${c.handoff}`);
+    }
     if (c.contactId && (c.handoff === 3 || c.handoff === 4) && !c.jobId) {
       journeyStopped.add(`${c.contactId}\u0000${c.handoff}`);
     }
   }
-  const intake = readIntakeOpenCases();
   for (const row of intake.rows) {
     if (seen.has(row.case_id)) continue;
     if (row.contact_id && (journeyStopped.has(`${row.contact_id}\u00003`) || journeyStopped.has(`${row.contact_id}\u00004`))) {
@@ -393,6 +479,13 @@ export function listCases(db: Database.Database | null, clientId: string | null)
     }
     seen.add(row.case_id);
     cases.push(normalizeIntakeCase(row, clientId));
+  }
+  for (const row of readJourneyGuestWaits(db)) {
+    const journeyId = stringOrNull(row.journey_id);
+    if (!journeyId) continue;
+    const handoff = toHandoff(row.handoff);
+    if (handoff !== null && caseStops.has(`${journeyId}\u0000${handoff}`)) continue;
+    cases.push(normalizeJourneyWaitCase(row, clientId));
   }
   cases.sort(compareCases);
   return { available: true, cases, reason: null };
@@ -508,7 +601,8 @@ export function groupCases(cases: PodcastCase[], viewerKind: CaseViewerKind): Ca
     }
     g.cases.push(c);
     g.count += 1;
-    g.caseIds.push(c.caseId);
+    // A guest wait has no podcast_cases row and no case id to acknowledge.
+    if (c.caseId) g.caseIds.push(c.caseId);
     g.affectedGuests += c.affectedGuests;
     for (const id of c.affectedJobIds) {
       if (!g.affectedJobIds.includes(id)) g.affectedJobIds.push(id);
@@ -520,6 +614,52 @@ export function groupCases(cases: PodcastCase[], viewerKind: CaseViewerKind): Ca
   const out = [...groups.values()];
   out.sort(compareCases);
   return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* KPI tile counts (same rows the Needs attention list renders)        */
+/* ------------------------------------------------------------------ */
+
+export interface CaseTileCounts {
+  needsAttention: number;
+  waitingOnGuests: number;
+  deliveryOutstanding: number;
+}
+
+function isWaitingGroup(group: CaseGroup): boolean {
+  return classifyCaseKind(group.kind).category === 'waiting_on_guest';
+}
+
+/** Same delivery rule NeedsAttention applies to a group and its nested cases. */
+function isDeliveryGroup(group: CaseGroup): boolean {
+  if (group.kind.toLowerCase().includes('deliver')) return true;
+  if (classifyCaseKind(group.kind).category === 'unconfirmed') return true;
+  return group.cases.some((c) => c.handoff === 9);
+}
+
+/**
+ * F49: the three case-backed KPI tile counts, counted over the same visible
+ * cases, grouping and classification the Needs attention list renders, so
+ * each tile count always equals the list it opens: Needs attention is the
+ * failure rows, Delivery outstanding the delivery rows among them, and Waiting
+ * on guests the guest wait rows.
+ */
+export function countVisibleCaseRows(
+  cases: PodcastCase[],
+  viewerKind: CaseViewerKind
+): CaseTileCounts {
+  let needsAttention = 0;
+  let waitingOnGuests = 0;
+  let deliveryOutstanding = 0;
+  for (const group of groupCases(cases, viewerKind)) {
+    if (isWaitingGroup(group)) {
+      waitingOnGuests += 1;
+      continue;
+    }
+    needsAttention += 1;
+    if (isDeliveryGroup(group)) deliveryOutstanding += 1;
+  }
+  return { needsAttention, waitingOnGuests, deliveryOutstanding };
 }
 
 /* ------------------------------------------------------------------ */

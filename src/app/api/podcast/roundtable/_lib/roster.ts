@@ -34,6 +34,8 @@ import type {
 
 const PREVIEW_TIMEOUT_MS = 5000;
 const PREVIEW_MAX_BUFFER = 1024 * 1024;
+// Card F55 step 4: Start now turns on when at least two guests are ready.
+const ROUNDTABLE_MIN_GUESTS_FALLBACK = 2;
 
 export interface RoundtableGroupRow {
   group_id: string;
@@ -389,6 +391,48 @@ function guestStatus(
 /* ------------------------------------------------------------------ */
 
 /**
+ * The engine's roundtable launch minimum, from the installed Skill 58 tree's
+ * config/voice-rules.json (roundtable_min_guests, the same value group_record.py
+ * _required_ready_guests enforces). Falls back to the card's floor of two
+ * guests when the installed config cannot be read.
+ */
+function engineMinGuests(): number {
+  try {
+    const manifest = findPodcastCapabilityManifestPath();
+    if (manifest) {
+      const rulesPath = path.join(path.dirname(path.dirname(manifest)), 'config', 'voice-rules.json');
+      const raw: unknown = JSON.parse(fs.readFileSync(rulesPath, 'utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const data = raw as Record<string, unknown>;
+        const pe = data.podcast_engine;
+        const peBlock = pe && typeof pe === 'object' && !Array.isArray(pe)
+          ? (pe as Record<string, unknown>).voice_rules
+          : null;
+        const block =
+          peBlock && typeof peBlock === 'object' && !Array.isArray(peBlock)
+            ? (peBlock as Record<string, unknown>)
+            : data.voice_rules && typeof data.voice_rules === 'object' && !Array.isArray(data.voice_rules)
+              ? (data.voice_rules as Record<string, unknown>)
+              : null;
+        const value = block?.roundtable_min_guests;
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.floor(value);
+      }
+    }
+  } catch {
+    // Fall through to the card's floor.
+  }
+  return ROUNDTABLE_MIN_GUESTS_FALLBACK;
+}
+
+/**
+ * Ready guests required to start: the group's own min_guests or the engine's
+ * launch minimum, whichever is higher (group_record.py _required_ready_guests).
+ */
+function requiredReadyGuests(rowMinGuests: number): number {
+  return Math.max(rowMinGuests, engineMinGuests());
+}
+
+/**
  * The installed Skill 58 tree, located the same way capability-manifest.ts
  * locates it: the manifest lives at <skill root>/config/capability-manifest.json.
  */
@@ -589,7 +633,7 @@ export async function buildRoundtableView(
 
   const guests = readGuestRows(db, job.job_id);
   const deliveryRows = readDeliveries(db, job.job_id);
-  const minGuests = positiveInt(group.min_guests, 0);
+  const minGuests = requiredReadyGuests(positiveInt(group.min_guests, 0));
   const maxGuests = positiveInt(group.max_guests, 0);
   const guestCount = guests.length;
   const readyCount = guests.filter((g) => g.ready).length;
@@ -702,10 +746,7 @@ export function checkRoundtableAction(
     return { ok: false, error: 'This roundtable is not open.' };
   }
   if (event === 'group_start') {
-    const minGuests = positiveInt(group.min_guests, 0);
-    if (minGuests <= 0) {
-      return { ok: false, error: 'The roundtable guest minimum is missing, so Start now stays off.' };
-    }
+    const minGuests = requiredReadyGuests(positiveInt(group.min_guests, 0));
     const readyCount = readGuestRows(db, jobId).filter((g) => g.ready).length;
     if (readyCount < minGuests) {
       return { ok: false, error: `Start now needs at least ${minGuests} ready guests.` };

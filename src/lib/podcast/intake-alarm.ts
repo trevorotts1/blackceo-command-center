@@ -105,7 +105,9 @@ export function readIntakeStatus(): IntakeStatusView {
   if (fileStatus === null || fileStatus === 'unknown') {
     return unknownStatus(lastConfirmedMissingCount, lastAttempt, lastSuccess, reason);
   }
-  if (fileStatus === 'needs_attention' && (missingCount === null || missingCount === 0)) {
+  // A finished needs_attention check with a zero missing count is a real
+  // result (ambiguous or open submissions need a person), never an outage.
+  if (fileStatus === 'needs_attention' && missingCount === null) {
     return unknownStatus(lastConfirmedMissingCount, lastAttempt, lastSuccess, reason);
   }
 

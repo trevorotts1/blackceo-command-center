@@ -11,8 +11,9 @@
  * The panel posts only the recover_requested event to /api/podcast/recover.
  * It never changes a job row and never messages a guest; messages go through
  * the engine and Convert and Flow. The action button stays off while a
- * request is in flight, while the case already has an action with no result,
- * and after this panel sent one request, so the same step cannot run twice.
+ * request is in flight, while the case already has an action with no result
+ * yet (the engine's pending outcome included), and after this panel sent one
+ * request, so the same step cannot run twice.
  */
 
 import { useState } from 'react';
@@ -54,6 +55,17 @@ export function isRecoveryAction(value: string | null | undefined): value is Rec
   return value === 'resume_upload' || value === 'refresh_link' || value === 'resend_delivery';
 }
 
+/**
+ * True while an action has started but the engine has recorded no result yet.
+ * journey.py writes outcome 'pending' while it runs, so 'pending', null and an
+ * empty result all mean running and keep the button off.
+ */
+export function isRecoveryActionRunning(lastAction: RecoveryActionRecord | null | undefined): boolean {
+  if (!lastAction) return false;
+  const result = (lastAction.result ?? '').trim().toLowerCase();
+  return result.length === 0 || result === 'pending';
+}
+
 function actionLabelOf(action: string | null | undefined): string {
   if (!action) return 'unknown';
   return isRecoveryAction(action) ? RECOVERY_ACTION_LABELS[action] : action;
@@ -83,7 +95,7 @@ export default function RecoveryPanel({ jobId, recovery, onRequested }: Recovery
   const lastAction = recovery?.lastAction ?? null;
   const lastEvent = recovery?.lastSuccessfulEvent ?? null;
   const nextRetryAt = recovery?.nextRetryAt ?? null;
-  const actionRunning = Boolean(lastAction && lastAction.at && !lastAction.result);
+  const actionRunning = isRecoveryActionRunning(lastAction);
   const canAct = Boolean(caseId && action && actionLabel) && !submitting && !sent && !actionRunning;
 
   const submit = async () => {
@@ -179,7 +191,7 @@ export default function RecoveryPanel({ jobId, recovery, onRequested }: Recovery
                   </span>
                 ) : null}
                 {': '}
-                {lastAction.result ? orUnknown(lastAction.result) : actionRunning ? 'running' : 'unknown'}
+                {actionRunning ? 'running' : lastAction.result ? orUnknown(lastAction.result) : 'unknown'}
               </>
             ) : (
               'No recovery action yet.'
