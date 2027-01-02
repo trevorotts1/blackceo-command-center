@@ -21,6 +21,7 @@ type AnyQueueRow = ClientQueueRow & Partial<OperatorQueueRow>;
 interface QueueResponse {
   held: AnyQueueRow[];
   agedOut: AnyQueueRow[];
+  dataAvailable?: boolean;
 }
 
 const HOLD_LIMIT_DAYS = 60;
@@ -114,6 +115,27 @@ export default function QueueView({ operator }: { operator: boolean }) {
 
   if (error) return <ErrorState onRetry={load} />;
   if (!data) return <LoadingState rows={4} kpis={0} />;
+
+  if (data.dataAvailable === false) {
+    return (
+      <div
+        role="status"
+        className="rounded-2xl border border-dashed border-gray-200 bg-gray-50 px-6 py-10 text-center"
+      >
+        <p className="text-body text-gray-700">
+          Queue data is not available. The podcast engine database is missing or could not be read,
+          so this view cannot say whether anything is on hold.
+        </p>
+        <button
+          type="button"
+          onClick={load}
+          className="mt-3 text-sm font-medium text-brand-700 underline underline-offset-2"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
 
   const { held, agedOut } = data;
 
