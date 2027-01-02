@@ -44,6 +44,17 @@ const COUNCIL_NAV_ITEM: MobileNavItem = {
 };
 
 /**
+ * Pages that carry their own self-contained shell and never the staff bottom
+ * nav: the interview/onboarding flows and the guest mini app (/guest/...),
+ * which belongs to the invited guest, not the Command Center staff.
+ */
+export function hidesMobileNav(pathname: string | null): boolean {
+  if (!pathname) return false;
+  if (pathname.startsWith('/interview') || pathname.startsWith('/onboarding')) return true;
+  return pathname === '/guest' || pathname.startsWith('/guest/');
+}
+
+/**
  * Fixed bottom navigation for phones (md:hidden). The old AppShell sidebar
  * was retired by design (Track A1: "Top header + breadcrumbs handle
  * navigation"), but that left small screens with zero navigation affordance
@@ -63,9 +74,9 @@ export default function MobileNav() {
   const funnel = useFunnelEntry();
   const showAdToText = useAdToTextEntry();
 
-  // The interview/onboarding flows are a gated, self-contained shell with
-  // their own chrome — they are not part of the day-to-day dashboard nav.
-  if (pathname.startsWith('/interview') || pathname.startsWith('/onboarding')) {
+  // The interview/onboarding and guest flows are a gated, self-contained shell
+  // with their own chrome — they are not part of the day-to-day dashboard nav.
+  if (hidesMobileNav(pathname)) {
     return null;
   }
 
