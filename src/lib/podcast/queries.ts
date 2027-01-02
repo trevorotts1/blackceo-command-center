@@ -480,7 +480,9 @@ function latestCase(db: Database.Database, jobId: string): PodcastCaseRow | null
     const row = db
       .prepare(
         'SELECT * FROM podcast_cases WHERE job_id = ? ' +
-          'ORDER BY opened_at DESC, case_id DESC LIMIT 1'
+          // An open or acknowledged case outranks a newer resolved one.
+          "ORDER BY CASE WHEN state = 'resolved' THEN 1 ELSE 0 END ASC, " +
+          'opened_at DESC, case_id DESC LIMIT 1'
       )
       .get(jobId) as PodcastCaseRow | undefined;
     return row ?? null;
