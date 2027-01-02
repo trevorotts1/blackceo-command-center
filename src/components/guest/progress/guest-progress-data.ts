@@ -197,9 +197,15 @@ const SHARE_TTL_MS = 60 * 1000;
 const fieldIdCache = new Map<string, { at: number; ids: Partial<Record<ShareKey, string>> }>();
 const shareCache = new Map<string, { at: number; values: Partial<Record<ShareKey, string>> }>();
 
+/**
+ * The engine writes the share fields under contact. prefixed keys
+ * (share_kit.py: contact.podcast_share_square); drop the prefix before
+ * normalizing so the engine's field keys match, not only the display names.
+ */
 function normalizeFieldName(name: string): string {
   return name
     .trim()
+    .replace(/^contact\./i, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
