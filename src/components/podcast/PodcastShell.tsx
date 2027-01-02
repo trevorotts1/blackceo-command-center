@@ -4,9 +4,10 @@
  * Podcast dashboard shell. Mirrors the Command Center AppShell conventions
  * exactly (design Section 4.4): w-56 desktop sidebar collapsible to w-16,
  * mobile top bar plus bottom nav with safe-area padding, identical active
- * and hover states, identical logo area. The one addition is the "Podcast"
- * nav item (Mic icon, after Departments) and, for operator sessions only,
- * the "Podcast Ops" item; operator entries never render for clients.
+ * and hover states, identical logo area. The additions are the "Podcast"
+ * nav item (Mic icon, after Departments), the podcast host pages below it,
+ * and, for operator sessions only, the "Podcast Ops" item and the other ops
+ * entries; operator entries never render for clients.
  */
 
 import { useState, useEffect } from 'react';
@@ -17,8 +18,14 @@ import {
   BarChart3,
   Building2,
   Mic,
+  PauseCircle,
+  ListMusic,
+  Users,
   Settings,
   ShieldCheck,
+  ListChecks,
+  KeyRound,
+  TrendingDown,
   ChevronLeft,
   ChevronRight,
   Menu,
@@ -32,7 +39,8 @@ interface NavItem {
   icon: React.ReactNode;
 }
 
-function navItems(isOperator: boolean): NavItem[] {
+/** Exported so tests can check every host page is reachable under its access rule. */
+export function navItems(isOperator: boolean): NavItem[] {
   const items: NavItem[] = [
     { label: 'Home', href: '/', icon: <Home className="w-5 h-5" /> },
     { label: 'CEO Board', href: '/ceo-board', icon: <BarChart3 className="w-5 h-5" /> },
@@ -46,15 +54,30 @@ function navItems(isOperator: boolean): NavItem[] {
       icon: <ShieldCheck className="w-5 h-5" />,
     });
   }
+  // Host pages in the podcast area, open to every signed-in viewer.
+  items.push(
+    { label: 'Queue', href: '/podcast/queue', icon: <PauseCircle className="w-5 h-5" /> },
+    { label: 'Questions', href: '/podcast/questions', icon: <ListMusic className="w-5 h-5" /> },
+    { label: 'Roundtable', href: '/podcast/roundtable', icon: <Users className="w-5 h-5" /> }
+  );
+  // Operator-only host pages: the /podcast/ops layout and the drop-off page gate them.
+  if (isOperator) {
+    items.push(
+      { label: 'Ops queue', href: '/podcast/ops/queue', icon: <ListChecks className="w-5 h-5" /> },
+      { label: 'Ops access', href: '/podcast/ops/access', icon: <KeyRound className="w-5 h-5" /> },
+      { label: 'Drop-off', href: '/podcast/dropoff', icon: <TrendingDown className="w-5 h-5" /> }
+    );
+  }
   items.push({ label: 'Settings', href: '/settings', icon: <Settings className="w-5 h-5" /> });
   return items;
 }
 
-function isActiveRoute(pathname: string, href: string): boolean {
+export function isActiveRoute(pathname: string, href: string): boolean {
   if (href === '/') return pathname === '/';
   if (href === '/podcast') {
-    return pathname === '/podcast' || (pathname.startsWith('/podcast/') && !pathname.startsWith('/podcast/ops'));
+    return pathname === '/podcast' || pathname.startsWith('/podcast/episodes/');
   }
+  if (href.startsWith('/podcast/')) return pathname === href;
   return pathname.startsWith(href);
 }
 
