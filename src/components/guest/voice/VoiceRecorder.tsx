@@ -17,7 +17,7 @@ export interface VoiceRecorderProps {
   maxRecordSeconds: number;
 }
 
-type Phase = 'idle' | 'recording' | 'review' | 'uploading' | 'saving' | 'finishing' | 'saved' | 'upload_failed' | 'engine_failed';
+export type Phase = 'idle' | 'recording' | 'review' | 'uploading' | 'saving' | 'finishing' | 'saved' | 'upload_failed' | 'engine_failed';
 
 const PRIMARY_BUTTON =
   'inline-flex items-center justify-center rounded-lg px-5 text-base font-bold text-white ' +
@@ -35,6 +35,23 @@ const SECONDARY_STYLE = { minHeight: 44 } as const;
 const POLL_INTERVAL_MS = 3000;
 const SAVING_WAIT_MS = 180000;
 const FINISH_TIMEOUT_MS = 10000;
+
+/** True once the wait for the engine has passed: the page offers Retry upload. */
+export function savingWaitOver(waitedMs: number): boolean {
+  return waitedMs >= SAVING_WAIT_MS;
+}
+
+/** Retry upload stays on the saving screen once the wait is over. */
+export function shouldOfferRetryUpload(phase: Phase, savingLong: boolean): boolean {
+  return phase === 'saving' && savingLong;
+}
+
+export type RetryUploadAction = 'upload' | 'record';
+
+/** With the take still in memory Retry sends it again; otherwise the guest records again. */
+export function retryUploadAction(hasClip: boolean): RetryUploadAction {
+  return hasClip ? 'upload' : 'record';
+}
 
 function formatSeconds(total: number): string {
   const s = Math.max(0, Math.round(total));
@@ -314,6 +331,16 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
     [consent],
   );
 
+  // Retry upload: send the same take again when it is still here, or go back
+  // to the recorder when the guest returned to this page and the take is gone.
+  const retrySaving = useCallback(() => {
+    if (retryUploadAction(clipBlob !== null) === 'record' || !clipBlob) {
+      tryAgain();
+      return;
+    }
+    void upload(clipBlob);
+  }, [clipBlob, tryAgain, upload]);
+
   // After a successful upload: Saved only once the engine reports the sample
   // as stored; failed -> the quiet-clip message and Try again.
   useEffect(() => {
@@ -341,7 +368,7 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
       } catch {
         /* keep asking until the wait ends */
       }
-      if (Date.now() - startedAt >= SAVING_WAIT_MS) {
+      if (savingWaitOver(Date.now() - startedAt)) {
         setSavingLong(true);
         return;
       }
@@ -516,12 +543,25 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
 
       {phase === 'uploading' || phase === 'saving' ? (
         <div role="status" aria-live="polite" className="flex flex-col gap-2">
-          <p className="text-lg font-bold text-gray-900">Saving</p>
-          {phase === 'saving' && savingLong ? (
-            <p className="text-base text-gray-700">
-              We are still saving your recording. You can wait here or come back to this page in a
-              few minutes.
-            </p>
+          <p className="text-lg font-bold text-gray-900">
+            {shouldOfferRetryUpload(phase, savingLong) ? 'Still saving' : 'Saving'}
+          </p>
+          {shouldOfferRetryUpload(phase, savingLong) ? (
+            <div className="flex flex-col gap-3">
+              <p className="text-base text-gray-700">
+                We could not finish saving your recording to the show&apos;s private folder yet.
+                Your recording stays here on this page. Tap Retry upload to try again.
+              </p>
+              <button
+                type="button"
+                onClick={retrySaving}
+                disabled={Boolean(clipBlob) && !consent}
+                className={PRIMARY_BUTTON}
+                style={PRIMARY_STYLE}
+              >
+                Retry upload
+              </button>
+            </div>
           ) : null}
         </div>
       ) : null}
