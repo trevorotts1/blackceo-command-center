@@ -53,7 +53,7 @@ export default async function GuestVoicePage(props: { params: Promise<{ token: s
 
   const invitation = access.invitation;
   const show = await loadGuestShow(invitation.job_id, invitation.show_name);
-  const job = readGuestJobProfile(invitation.job_id);
+  const job = readGuestJobProfile(invitation.job_id, invitation.contact_id);
   const sampleState = readGuestSampleState(invitation.job_id, invitation.contact_id);
   const statement = voicePermissionStatement(job.firstName, show.showName);
   const pagePath = `/guest/${encodeURIComponent(token)}/voice`;
