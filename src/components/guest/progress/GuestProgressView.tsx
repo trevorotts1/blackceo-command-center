@@ -10,6 +10,11 @@
  *
  * The screen refreshes itself from GET /api/guest/progress while the tab is
  * visible; a refresh is best effort and never draws an error on the page.
+ *
+ * Continue my interview goes through /api/guest/progress?continue=interview,
+ * which opens the guest's own live interview invitation for this episode and
+ * re-binds a progress-link session to it, so the receipt never loops back to
+ * itself.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -98,7 +103,7 @@ export default function GuestProgressView({ initial, token }: { initial: GuestPr
               Open your private link again to pick up where you left off.
             </p>
             <a
-              href={'/guest/' + encodeURIComponent(token)}
+              href="/api/guest/progress?continue=interview"
               className="mt-3 inline-flex min-h-[44px] items-center rounded-xl bg-gray-900 px-4 text-base font-semibold text-white hover:bg-black"
             >
               Continue my interview

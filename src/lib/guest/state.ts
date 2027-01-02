@@ -59,6 +59,37 @@ export async function resolveGuestPageAccess(segment: string): Promise<GuestPage
   return { kind: 'invalid' };
 }
 
+/**
+ * The guest's own live interview invitation for this job and contact, or null.
+ * A progress-purpose link holds a session for its own row; the interview for
+ * the same guest and episode is the one that opens the question and voice
+ * screens. Read only.
+ */
+export function findInterviewInvitationForGuest(
+  jobId: string | null,
+  contactId: string | null,
+): GuestInvitation | null {
+  if (!jobId || !contactId) return null;
+  const db = getPodcastReadDb();
+  if (!db) return null;
+  try {
+    const rows = db
+      .prepare(
+        'SELECT invitation_id FROM podcast_invitations ' +
+          "WHERE job_id = ? AND contact_id = ? AND purpose = 'interview' " +
+          'ORDER BY created_at DESC',
+      )
+      .all(jobId, contactId) as Array<{ invitation_id: string }>;
+    for (const row of rows) {
+      const invitation = getGuestInvitationById(row.invitation_id);
+      if (invitation && invitation.purpose === 'interview') return invitation;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export interface GuestAnswersProgress {
   answered: number;
   total: number;
