@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sendEvent } from '@/lib/guest/events';
 import { readGuestApiInvitation, resolveGuestTokenForDelete } from '@/components/guest/progress/guest-access';
-import { readVoiceDeleteContext } from '@/components/guest/progress/guest-progress-data';
+import {
+  readVoiceDeleteContext,
+  type GuestInvitationRef,
+} from '@/components/guest/progress/guest-progress-data';
 import type { DeleteVoiceReceipt } from '@/components/guest/progress/types';
 
 export const dynamic = 'force-dynamic';
@@ -13,11 +16,23 @@ function refusal(status: number, message: string): NextResponse {
   return NextResponse.json({ error: message }, { status, headers: NO_STORE });
 }
 
+/** The page address segment, decoded the way the guest access reader reads it. */
+function decodeLinkSegment(segment: string): string {
+  const trimmed = segment.trim();
+  try {
+    return decodeURIComponent(trimmed).trim();
+  } catch {
+    return trimmed;
+  }
+}
+
 /**
  * POST /api/guest/delete-voice -> { requestedAt, dueAt, alreadyDeleted?, deletedAt? }
  *
- * "Delete my voice" (F35 step 5). Authenticates by the /guest API session or
- * by the private link token in the body. An expired link still works here on
+ * "Delete my voice" (F35 step 5). Authenticates by the private link token in
+ * the body, which wins over a session cookie an earlier guest left in this
+ * browser, or by the /guest API session when the page address carries the
+ * invitation id that session belongs to. An expired link still works here on
  * purpose (F35 step 7): the guest can always ask for their recording to be
  * deleted. A replaced or unknown link is refused.
  *
@@ -34,13 +49,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     body = {};
   }
 
-  let invitation = readGuestApiInvitation(req);
+  const linkToken = typeof body.token === 'string' ? body.token : null;
+  // The link the guest opened wins over any older session in this browser, so
+  // a shared phone never deletes the other guest's recording.
+  let invitation: GuestInvitationRef | null = linkToken
+    ? resolveGuestTokenForDelete(linkToken).invitation
+    : null;
   if (!invitation) {
-    const link = resolveGuestTokenForDelete(typeof body.token === 'string' ? body.token : null);
-    if (!link.invitation) {
-      return refusal(410, 'This link is no longer available.');
+    // On a session page the address segment is the invitation id; the session
+    // counts only when it belongs to that same segment. With no link in the
+    // body, a live session stands on its own.
+    const session = readGuestApiInvitation(req);
+    if (session && (!linkToken || session.invitationId === decodeLinkSegment(linkToken))) {
+      invitation = session;
     }
-    invitation = link.invitation;
+  }
+  if (!invitation) {
+    return refusal(410, 'This link is no longer available.');
   }
 
   const ctx = readVoiceDeleteContext(invitation);

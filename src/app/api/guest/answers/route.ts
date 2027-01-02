@@ -189,8 +189,10 @@ export async function POST(req: NextRequest) {
       ...(hintSaved ? { pronunciation_hint: nextFile.pronunciation_hint } : {}),
     });
   } catch {
-    // The answer is on disk. The engine's sweep picks the event up later.
+    // The answer is on disk, but the engine was not told. The guest retries
+    // the same answer and nothing saved is lost or asked for again.
     console.error('[guest/answers] could not send answers_saved');
+    return fail('event_failed', 503);
   }
 
   const answeredIds = new Set(nextFile.answers.map((a) => a.question_id));
