@@ -15,12 +15,15 @@
  * which opens the guest's own live interview invitation for this episode and
  * re-binds a progress-link session to it, so the receipt never loops back to
  * itself.
+ *
+ * Share items belong to the episode in this guest's link: they are frozen
+ * from the first live render and a poll only merges progress and deletion.
  */
 
 import { useCallback, useEffect, useState } from 'react';
 import DeleteVoicePanel from './DeleteVoicePanel';
 import ShareKit from './ShareKit';
-import type { GuestDeletion, GuestProgress, GuestProgressStep } from './types';
+import type { GuestDeletion, GuestProgress, GuestProgressStep, GuestShareFields } from './types';
 
 const POLL_MS = 20000;
 
@@ -30,6 +33,19 @@ function mergeDeletion(current: GuestDeletion, incoming: GuestDeletion): GuestDe
   if (current.status === 'requested' && incoming.status === 'none') return current;
   if (incoming.status === 'requested' && !incoming.dueAt) return current;
   return incoming;
+}
+
+function shareHasItems(share: GuestShareFields): boolean {
+  return Boolean(share.listenUrl || share.caption || share.squareUrl || share.storyUrl);
+}
+
+/**
+ * Share items stay with the episode in this guest's link: once the first live
+ * render for the link has filled them they are frozen, so a later poll can
+ * never swap in another episode's caption or images. Deletion still merges.
+ */
+export function mergeShare(current: GuestShareFields, incoming: GuestShareFields): GuestShareFields {
+  return shareHasItems(current) ? current : incoming;
 }
 
 function StepIcon({ state }: { state: GuestProgressStep['state'] }) {
@@ -69,7 +85,10 @@ export default function GuestProgressView({ initial, token }: { initial: GuestPr
       const json = (await res.json()) as { progress?: GuestProgress };
       if (!json.progress) return;
       const next = json.progress;
-      setView(next);
+      setView((prev) => ({
+        ...next,
+        share: mergeShare(prev.share, next.share),
+      }));
       setDeletion((current) => mergeDeletion(current, next.deletion));
     } catch {
       // Best-effort refresh only; the guest never sees an error for it.
