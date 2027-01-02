@@ -95,24 +95,18 @@ function readGuestSpeaker(db: Database.Database | null, jobId: string, contactId
   );
 }
 
-function readGuestSample(
-  db: Database.Database | null,
-  contactId: string,
-  speakerSampleId: string | null
-): GuestSampleRow | null {
-  if (speakerSampleId) {
-    const byId = queryRow<GuestSampleRow>(
-      db,
-      'SELECT sample_id, state, expires_at, delete_due_at, deleted_at FROM podcast_voice_samples WHERE sample_id = ?',
-      [speakerSampleId]
-    );
-    if (byId) return byId;
-  }
+/**
+ * The sample linked to this job's own guest speaker row, if any. Never looked
+ * up by contact alone: a returning guest has an earlier episode's sample and
+ * it must not show on this receipt page before this job links its own.
+ */
+function readGuestSample(db: Database.Database | null, speaker: GuestSpeakerRow | null): GuestSampleRow | null {
+  const sampleId = speaker?.sample_id ?? null;
+  if (!sampleId) return null;
   return queryRow<GuestSampleRow>(
     db,
-    'SELECT sample_id, state, expires_at, delete_due_at, deleted_at FROM podcast_voice_samples ' +
-      'WHERE contact_id = ? ORDER BY uploaded_at DESC LIMIT 1',
-    [contactId]
+    'SELECT sample_id, state, expires_at, delete_due_at, deleted_at FROM podcast_voice_samples WHERE sample_id = ?',
+    [sampleId]
   );
 }
 
@@ -331,7 +325,7 @@ export async function loadGuestProgress(inv: GuestInvitationRef, rawToken: strin
   const db = getDbOrNull();
   const job = readJob(db, inv.jobId);
   const speaker = readGuestSpeaker(db, inv.jobId, inv.contactId);
-  const sample = readGuestSample(db, inv.contactId, speaker?.sample_id ?? null);
+  const sample = readGuestSample(db, speaker);
   const status = job?.status ?? null;
   const live = status === 'complete';
   // "Your part is finished." once the answers and a usable recording are saved.
@@ -374,7 +368,7 @@ export function readGuestLinkOutcome(inv: GuestInvitationRef | null): GuestLinkO
   const db = getDbOrNull();
   const job = readJob(db, inv.jobId);
   const speaker = readGuestSpeaker(db, inv.jobId, inv.contactId);
-  const sample = readGuestSample(db, inv.contactId, speaker?.sample_id ?? null);
+  const sample = readGuestSample(db, speaker);
   return {
     showName: job?.show_name ?? inv.showName ?? null,
     deletion: deletionFromSample(sample),
@@ -395,7 +389,7 @@ export interface VoiceDeleteContext {
 export function readVoiceDeleteContext(inv: GuestInvitationRef): VoiceDeleteContext {
   const db = getDbOrNull();
   const speaker = readGuestSpeaker(db, inv.jobId, inv.contactId);
-  const sample = readGuestSample(db, inv.contactId, speaker?.sample_id ?? null);
+  const sample = readGuestSample(db, speaker);
   const now = Date.now();
   const requestedAt = new Date(now).toISOString();
   const sampleId = sample?.sample_id ?? null;
