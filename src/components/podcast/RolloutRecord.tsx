@@ -11,8 +11,10 @@ import { absoluteTime, relativeTime } from '@/lib/podcast/format';
  *
  * Reads rollout-record.json beside the job database (written there by the
  * engine's rollout record script) and shows the client and business name,
- * the survey version, the active (Published) workflows, the show's
- * destination and the last successful update. A missing or unreadable file
+ * the engine, onboarding, Command Center and snapshot versions, the survey
+ * version, the active (Published) workflows, the show's destination and its
+ * per-show channels, the Command Center update outcome, the last successful
+ * update, the record time and any read errors. A missing or unreadable file
  * says so plainly instead of showing blanks or zeros. Field names are read
  * defensively because the writer is a separate feature on the same wave.
  */
@@ -20,6 +22,11 @@ import { absoluteTime, relativeTime } from '@/lib/podcast/format';
 interface RolloutWorkflow {
   name: string;
   state: string;
+}
+
+interface RolloutShowChannel {
+  name: string;
+  channel: string | null;
 }
 
 const ACTIVE_STATES = new Set(['published', 'active', 'live', 'on']);
@@ -129,6 +136,64 @@ function pickLastUpdate(record: Record<string, unknown>): string | null {
   ]);
 }
 
+function pickShowChannels(record: Record<string, unknown>): RolloutShowChannel[] | null {
+  const raw = record.show_channels ?? record.showChannels;
+  if (!Array.isArray(raw)) return null;
+  const out: RolloutShowChannel[] = [];
+  for (const item of raw) {
+    const text = scalarText(item);
+    if (text) {
+      out.push({ name: text, channel: null });
+      continue;
+    }
+    const obj = asObject(item);
+    if (!obj) continue;
+    const name = pickText(obj, ['show_name', 'showName', 'env_key', 'envKey', 'name']);
+    const channel = pickText(obj, ['channel_id', 'channelId', 'podbean_channel_id', 'id']);
+    if (!name && !channel) continue;
+    out.push({ name: name ?? '', channel });
+  }
+  return out;
+}
+
+function pickCcUpdate(record: Record<string, unknown>): string | null {
+  const raw = record.cc_update ?? record.ccUpdate;
+  const direct = scalarText(raw);
+  if (direct) return direct;
+  const obj = asObject(raw);
+  if (!obj) return null;
+  const parts: string[] = [];
+  const state = pickText(obj, ['state', 'status']);
+  if (state) parts.push(state);
+  const code = scalarText(obj.exit_code ?? obj.exitCode);
+  if (code !== null) parts.push(`exit ${code}`);
+  const finishedAt = pickText(obj, ['finished_at', 'finishedAt']);
+  if (finishedAt) {
+    const relative = relativeTime(finishedAt);
+    const absolute = absoluteTime(finishedAt);
+    parts.push(relative && absolute ? `${relative} (${absolute})` : finishedAt);
+  }
+  return parts.length > 0 ? parts.join(', ') : null;
+}
+
+function pickErrors(record: Record<string, unknown>): string[] | null {
+  if (!('errors' in record) || !Array.isArray(record.errors)) return null;
+  const out: string[] = [];
+  for (const item of record.errors) {
+    const text = scalarText(item);
+    if (text) {
+      out.push(text);
+      continue;
+    }
+    const obj = asObject(item);
+    if (obj) {
+      const inner = pickText(obj, ['message', 'error', 'reason', 'name', 'label', 'value', 'title', 'id']);
+      if (inner) out.push(inner);
+    }
+  }
+  return out;
+}
+
 function Field({ label, value }: { label: string; value: string }) {
   return (
     <div>
@@ -171,6 +236,10 @@ export default async function RolloutRecord() {
     );
   }
 
+  return <RolloutRecordContent record={record} />;
+}
+
+export function RolloutRecordContent({ record }: { record: Record<string, unknown> }) {
   const clientLabel = pickText(record, ['client_label', 'clientLabel', 'client_name', 'client']);
   const businessName = pickText(record, [
     'business_name',
@@ -179,11 +248,20 @@ export default async function RolloutRecord() {
     'company_name',
     'company',
   ]);
+  const engineVersion = pickText(record, ['engine_version', 'engineVersion']);
+  const onboardingVersion = pickText(record, ['onboarding_version', 'onboardingVersion']);
+  const ccVersion = pickText(record, ['cc_version', 'ccVersion']);
+  const snapshotVersion = pickText(record, ['snapshot_version', 'snapshotVersion']);
+  const snapshotId = pickText(record, ['snapshot_id', 'snapshotId']);
   const surveyVersion = pickText(record, ['survey_version', 'surveyVersion']);
   const destination = pickDestination(record);
+  const ccUpdate = pickCcUpdate(record);
   const lastUpdate = pickLastUpdate(record);
+  const recordedAt = pickText(record, ['recorded_at', 'recordedAt']);
   const workflows = pickWorkflows(record);
   const activeWorkflows = workflows.filter((w) => ACTIVE_STATES.has(w.state.toLowerCase()));
+  const showChannels = pickShowChannels(record);
+  const errors = pickErrors(record);
 
   return (
     <section
@@ -201,8 +279,14 @@ export default async function RolloutRecord() {
       <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="Client" value={clientLabel ?? 'Not recorded'} />
         <Field label="Business name" value={businessName ?? 'Not recorded'} />
+        <Field label="Engine version" value={engineVersion ?? 'Not recorded'} />
+        <Field label="Onboarding version" value={onboardingVersion ?? 'Not recorded'} />
+        <Field label="Command Center version" value={ccVersion ?? 'Not recorded'} />
+        <Field label="Snapshot version" value={snapshotVersion ?? 'Not recorded'} />
+        <Field label="Snapshot ID" value={snapshotId ?? 'Not recorded'} />
         <Field label="Survey version" value={surveyVersion ?? 'Not recorded'} />
         <Field label="Show destination" value={destination ?? 'Not recorded'} />
+        <Field label="Command Center update" value={ccUpdate ?? 'Not recorded'} />
         <Field
           label="Last successful update"
           value={
@@ -211,7 +295,39 @@ export default async function RolloutRecord() {
               : 'Not recorded'
           }
         />
+        <Field
+          label="Recorded"
+          value={
+            recordedAt
+              ? `${relativeTime(recordedAt)} (${absoluteTime(recordedAt)})`
+              : 'Not recorded'
+          }
+        />
       </dl>
+
+      <div className="mt-4">
+        <div className="text-label text-gray-500">Show channels</div>
+        {showChannels === null ? (
+          <p className="mt-1 text-caption text-gray-500">Not recorded.</p>
+        ) : showChannels.length === 0 ? (
+          <p className="mt-1 text-caption text-gray-500">None recorded.</p>
+        ) : (
+          <ul className="mt-1 flex flex-wrap gap-2">
+            {showChannels.map((channel, index) => (
+              <li
+                key={`${channel.name}:${channel.channel ?? ''}:${index}`}
+                className="inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-badge text-gray-700"
+              >
+                {channel.channel
+                  ? channel.name
+                    ? `${channel.name} (${channel.channel})`
+                    : channel.channel
+                  : `${channel.name} (Not recorded)`}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       <div className="mt-4">
         <div className="text-label text-gray-500">Active workflows</div>
@@ -226,6 +342,21 @@ export default async function RolloutRecord() {
               >
                 {workflow.name}
               </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="mt-4">
+        <div className="text-label text-gray-500">Read errors</div>
+        {errors === null ? (
+          <p className="mt-1 text-caption text-gray-500">Not recorded.</p>
+        ) : errors.length === 0 ? (
+          <p className="mt-1 text-caption text-gray-500">None recorded.</p>
+        ) : (
+          <ul className="mt-1 list-disc pl-5 text-caption text-gray-700">
+            {errors.map((error, index) => (
+              <li key={`${index}:${error}`}>{error}</li>
             ))}
           </ul>
         )}
