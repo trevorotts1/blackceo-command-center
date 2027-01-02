@@ -20,14 +20,19 @@ import type { ChangeEvent } from 'react';
 import Link from 'next/link';
 import { Loader2 } from 'lucide-react';
 import type {
-  DuoSetKey,
   LibraryQuestionView,
   QuestionLibraryState,
   QuestionSet,
+  QuestionSetKey,
   QuestionSetQuestion,
 } from '@/lib/podcast/question-library';
 import QuestionCard from './QuestionCard';
 import PhonePreview from './PhonePreview';
+
+/** The Roundtable set is fixed (never a Duo choice); every other set is a Duo set. */
+function isDuoSet(key: QuestionSetKey): boolean {
+  return key !== 'roundtable';
+}
 
 function toPreviewQuestions(questions: LibraryQuestionView[]): QuestionSetQuestion[] {
   return questions.map((q) => {
@@ -48,7 +53,7 @@ export default function QuestionLibrary() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sessionEnded, setSessionEnded] = useState(false);
 
-  const [viewKey, setViewKey] = useState<DuoSetKey | null>(null);
+  const [viewKey, setViewKey] = useState<QuestionSetKey | null>(null);
   const [previewQuestionId, setPreviewQuestionId] = useState<string | null>(null);
   const [versionView, setVersionView] = useState<number | null>(null);
   const [versionSet, setVersionSet] = useState<QuestionSet | null>(null);
@@ -245,13 +250,14 @@ export default function QuestionLibrary() {
         ) : null}
       </div>
 
-      <section aria-label="Duo question set">
-        <h2 className="text-lg font-semibold text-gray-900">Duo question set</h2>
+      <section aria-label="Question sets">
+        <h2 className="text-lg font-semibold text-gray-900">Question sets</h2>
         <p className="mt-1 max-w-2xl text-sm text-gray-600">
           Pick the Duo question set the show uses. Each story style has its own set; the guest picks
-          the style in the survey.
+          the style in the survey. The Roundtable set is fixed; record a clip for each Roundtable
+          question and Roundtable guests hear it.
         </p>
-        <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Duo question sets">
+        <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Question sets">
           {sets.map((s) => {
             const active = currentSet?.key === s.key;
             const chosen = state.selectedSet === s.key;
@@ -284,7 +290,7 @@ export default function QuestionLibrary() {
           })}
         </div>
 
-        {currentSet && state.selectedSet !== currentSet.key ? (
+        {currentSet && isDuoSet(currentSet.key) && state.selectedSet !== currentSet.key ? (
           <div className="mt-3">
             <button
               type="button"
@@ -297,9 +303,14 @@ export default function QuestionLibrary() {
             </button>
             <p className="mt-1 text-xs text-gray-500">Saving this makes a new version number.</p>
           </div>
-        ) : currentSet ? (
+        ) : currentSet && isDuoSet(currentSet.key) ? (
           <p className="mt-2 text-xs text-gray-500">
             {currentSet.label} is the Duo choice saved on the current version.
+          </p>
+        ) : currentSet ? (
+          <p className="mt-2 text-xs text-gray-500">
+            The Roundtable set is fixed. Record a clip for each question; Roundtable guests hear
+            your clip.
           </p>
         ) : null}
 

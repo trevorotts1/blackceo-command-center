@@ -4,7 +4,10 @@
  * Saves each finished guest answer to `guest-answers/<invitation_id>.json`
  * beside the job database and sends the event `answers_saved`. The command
  * `{ "action": "finish" }` runs after the voice recording is saved: it checks
- * the sample is stored, then sends `interview_finished`.
+ * the sample is stored, then sends `interview_finished`. The command
+ * `{ "action": "mic_refused", "screen": "voice" | "answer" }` sends the event
+ * `mic_refused` when the guest's phone refused the microphone; it changes
+ * nothing else and never blocks the guest.
  *
  * The invitation comes from the 2-hour guest session cookie (src/lib/guest/
  * session.ts), never from the request body, so one guest can never write to
@@ -59,6 +62,27 @@ export async function POST(req: NextRequest) {
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('invalid_request', 400);
   const input = body as Record<string, unknown>;
+
+  // ------------------------------------------------------------ mic refusal
+  // The guest's phone refused the microphone on the voice page or an answer
+  // screen. Same identity fields as answers_saved plus screen; the engine
+  // records it as journey evidence and changes no episode state.
+  if (input.action === 'mic_refused') {
+    const screen = input.screen;
+    if (screen !== 'voice' && screen !== 'answer') return fail('invalid_request', 400);
+    try {
+      await sendEvent('mic_refused', {
+        job_id: invitation.job_id,
+        contact_id: invitation.contact_id,
+        invitation_id: invitation.invitation_id,
+        screen,
+      });
+    } catch {
+      console.error('[guest/answers] could not send mic_refused');
+      return fail('mic_refused_failed', 500);
+    }
+    return ok({});
+  }
 
   const context = loadGuestQuestionContext(invitation);
   const questions = context.questions;

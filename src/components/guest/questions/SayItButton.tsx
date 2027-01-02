@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, Square, Loader2 } from 'lucide-react';
+import { reportMicRefused } from '@/lib/guest/mic-refused';
 
 export const SAY_IT_MESSAGES = {
   idle: 'Say it',
@@ -122,7 +123,10 @@ export default function SayItButton({ onText, onStatus, disabled = false }: SayI
       stream = await media.getUserMedia({ audio: true });
     } catch (err) {
       const name = (err as { name?: string })?.name;
-      status(name === 'NotAllowedError' || name === 'SecurityError' ? SAY_IT_MESSAGES.permission : SAY_IT_MESSAGES.noMic);
+      const refused = name === 'NotAllowedError' || name === 'SecurityError';
+      // The help below stays the same whether or not the report goes through.
+      if (refused) reportMicRefused('answer');
+      status(refused ? SAY_IT_MESSAGES.permission : SAY_IT_MESSAGES.noMic);
       return;
     }
     if (!mountedRef.current) {

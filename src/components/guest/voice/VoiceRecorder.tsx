@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { reportMicRefused } from '@/lib/guest/mic-refused';
 
 export type VoiceSampleState = 'none' | 'uploaded' | 'ready' | 'failed' | 'expired' | 'deleted';
 
@@ -160,7 +161,13 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
       stream = await media.getUserMedia({ audio: true });
     } catch (err) {
       const name = (err as { name?: string })?.name;
-      setMicProblem(name === 'NotAllowedError' || name === 'SecurityError' ? 'blocked' : 'missing');
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        // The help below stays the same whether or not the report goes through.
+        reportMicRefused('voice');
+        setMicProblem('blocked');
+      } else {
+        setMicProblem('missing');
+      }
       return;
     }
     if (!mountedRef.current) {
