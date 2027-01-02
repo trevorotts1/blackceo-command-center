@@ -5,6 +5,7 @@
  *
  * Runner: node --import tsx --test tests/unit/afx011-mobile-nav-guest.test.ts
  */
+import './_isolated-db';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
