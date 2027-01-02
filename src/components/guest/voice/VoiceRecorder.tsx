@@ -43,12 +43,18 @@ const PRIMARY_STYLE = { minHeight: 44, backgroundColor: 'var(--guest-primary, #4
 const SECONDARY_STYLE = { minHeight: 44 } as const;
 
 const POLL_INTERVAL_MS = 3000;
+const SLOW_POLL_INTERVAL_MS = 20000;
 const SAVING_WAIT_MS = 180000;
 const FINISH_TIMEOUT_MS = 10000;
 
 /** True once the wait for the engine has passed: the page offers Retry upload. */
 export function savingWaitOver(waitedMs: number): boolean {
   return waitedMs >= SAVING_WAIT_MS;
+}
+
+/** Past the wait the page keeps checking for a slow save at a gentle pace. */
+export function savingPollDelayMs(waitedMs: number): number {
+  return savingWaitOver(waitedMs) ? SLOW_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
 }
 
 /** Retry upload stays on the saving screen once the wait is over. */
@@ -85,10 +91,13 @@ function formatSeconds(total: number): string {
  * shows a live mic meter and the time so far, then Listen back, Try again and
  * Use this recording. The checkbox stays beside the record button. Labels are
  * truthful: Saving while the upload runs, Saved only after the engine reports
- * the sample as stored (GET /api/guest/voice), Retry upload after a failure.
+ * the sample as stored (GET /api/guest/voice), Retry upload after a failure. A
+ * slow save is checked past three minutes at a gentle pace; once the wait is
+ * over the page says what is happening and keeps the take for Retry upload.
  * Once stored, the F52 finish door (POST /api/guest/answers, action finish) is
- * called before the receipt link. A failed finish call never loses the
- * recording. A retry never touches the guest's story answers.
+ * called before the receipt link, and finished is shown only when the server
+ * confirms it. A failed finish call never loses the recording. A retry never
+ * touches the guest's story answers.
  */
 export default function VoiceRecorder(props: VoiceRecorderProps) {
   const [phase, setPhase] = useState<Phase>(
@@ -376,6 +385,7 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
     if (phase !== 'saving') return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let slow = false;
     const startedAt = Date.now();
 
     async function poll() {
@@ -395,13 +405,15 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
           return;
         }
       } catch {
-        /* keep asking until the wait ends */
+        /* a dropped check never ends the wait; the next gentle check tries again */
       }
-      if (savingWaitOver(Date.now() - startedAt)) {
+      if (cancelled) return;
+      const waited = Date.now() - startedAt;
+      if (!slow && savingWaitOver(waited)) {
+        slow = true;
         setSavingLong(true);
-        return;
       }
-      timer = setTimeout(poll, POLL_INTERVAL_MS);
+      timer = setTimeout(poll, savingPollDelayMs(waited));
     }
 
     void poll();
@@ -579,8 +591,9 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
           {shouldOfferRetryUpload(phase, savingLong) ? (
             <div className="flex flex-col gap-3">
               <p className="text-base text-gray-700">
-                We could not finish saving your recording to the show&apos;s private folder yet.
-                Your recording stays here on this page. Tap Retry upload to try again.
+                We are still saving your recording to the show&apos;s private folder. This can take
+                a few minutes, and this page keeps checking. If the private folder is busy or full,
+                nothing is lost: your recording stays here. Tap Retry upload to try again.
               </p>
               <button
                 type="button"
