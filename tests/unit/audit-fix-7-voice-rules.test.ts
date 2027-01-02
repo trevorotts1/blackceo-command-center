@@ -7,6 +7,7 @@
  */
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -41,7 +42,12 @@ fs.writeFileSync(
   }),
 );
 
+const requireFromTest = createRequire(__filename);
+
 async function fresh<T = Record<string, unknown>>(modulePath: string, tag: string): Promise<T> {
+  // tsx runs this file as CommonJS: the query string does not bust the require
+  // cache, so drop the module first to read the current env on each case.
+  delete requireFromTest.cache[requireFromTest.resolve(path.resolve(path.dirname(__filename), modulePath))];
   return (await import(`${modulePath}?${tag}`)) as T;
 }
 
