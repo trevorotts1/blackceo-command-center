@@ -62,7 +62,7 @@ async function postRecover(body: Record<string, unknown>) {
   const { NextRequest } = await import('next/server');
   const req = new NextRequest('http://localhost/api/podcast/recover', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer cc-AFX-022-operator-token' },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.MC_API_TOKEN}` },
     body: JSON.stringify(body),
   });
   return POST(req);

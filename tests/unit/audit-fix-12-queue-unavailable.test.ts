@@ -27,7 +27,7 @@ const ROUTE_MODULE = '../../src/app/api/podcast/queue/route';
 
 function operatorRequest(): NextRequest {
   return new NextRequest('http://localhost/api/podcast/queue', {
-    headers: { authorization: 'Bearer test-mc-token-audit-fix-12' },
+    headers: { authorization: `Bearer ${process.env.MC_API_TOKEN}` },
   });
 }
 

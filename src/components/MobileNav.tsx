@@ -75,7 +75,7 @@ export default function MobileNav() {
   const showAdToText = useAdToTextEntry();
 
   // The interview/onboarding and guest flows are a gated, self-contained shell
-  // with their own chrome — they are not part of the day-to-day dashboard nav.
+  // with their own chrome - they are not part of the day-to-day dashboard nav.
   if (hidesMobileNav(pathname)) {
     return null;
   }

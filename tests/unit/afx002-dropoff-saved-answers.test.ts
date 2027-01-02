@@ -111,7 +111,7 @@ db.close();
 async function callRoute(withToken: boolean) {
   const mod = await import('../../src/app/api/podcast/dropoff/route');
   const req = new NextRequest('http://localhost/api/podcast/dropoff', {
-    headers: withToken ? { authorization: 'Bearer test-mc-token-afx002' } : {},
+    headers: withToken ? { authorization: `Bearer ${process.env.MC_API_TOKEN}` } : {},
   });
   return mod.GET(req);
 }
