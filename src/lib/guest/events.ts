@@ -9,7 +9,9 @@
  * events folder beside the job database FIRST; the same JSON is then posted to
  * the box's podcast hook (the OpenClaw gateway hooks route
  * podcast-intake-<client-slug>). When the post fails the file stays where it
- * is and the engine's job_events sweep picks it up later.
+ * is and the engine's job_events sweep picks it up later. When the event file
+ * itself cannot be written the call throws, so a caller never shows a request
+ * as received when it was never saved.
  */
 
 import { randomBytes } from 'crypto';
@@ -76,7 +78,9 @@ function resolvePodcastHook(): { url: string; token: string | null } | null {
 /**
  * sendEvent(event, data): write the event file first, then post it to the
  * podcast hook. The file stays on disk whether or not the post succeeds, so a
- * short outage never loses the event and never handles it twice.
+ * short outage never loses the event and never handles it twice. Throws only
+ * when the event file could not be saved: a resolved call means the event is
+ * on disk for the engine sweep.
  */
 export async function sendEvent(event: string, data: GuestEventInput = {}): Promise<GuestEventResult> {
   const eventId = makeEventId();
@@ -106,7 +110,9 @@ export async function sendEvent(event: string, data: GuestEventInput = {}): Prom
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, `${eventId}.json`), body, { mode: 0o600 });
   } catch {
-    return { event_id: eventId, posted: false };
+    // Nothing reached the events folder: the request was not saved, so the
+    // caller must not show the guest a receipt.
+    throw new Error('guest event could not be saved');
   }
 
   const hook = resolvePodcastHook();
