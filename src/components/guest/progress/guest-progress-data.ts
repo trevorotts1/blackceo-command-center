@@ -9,11 +9,9 @@
  * SERVER ONLY. Client components import shapes from ./types only.
  */
 
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
 import type Database from 'better-sqlite3';
-import { getPodcastReadDb, resolvePodcastDbPath } from '@/lib/podcast/db';
+import { getPodcastReadDb } from '@/lib/podcast/db';
+import { voiceRuleNumber } from '@/lib/guest/voice';
 import { parseEngineTime } from '@/lib/podcast/format';
 import { buildGuestSteps } from './steps';
 import type { GuestDeletion, GuestHelp, GuestProgress, GuestShareFields } from './types';
@@ -170,52 +168,8 @@ export function resolveGuestHelp(): GuestHelp | null {
 // not carry the engine's single-source voice-rules.json.
 const REMOVAL_WINDOW_FALLBACK_HOURS = 24;
 
-const REMOVAL_HINT = /(remov|delet|withdraw|request)/i;
-const HOURS_HINT = /(hour|hrs?|window|(^|[._])h([._]|$))/i;
-
-function voiceRulesCandidates(): string[] {
-  const out: string[] = [];
-  const explicit = (process.env.PODCAST_VOICE_RULES_PATH || '').trim();
-  if (explicit) out.push(explicit);
-  out.push(
-    path.join(os.homedir(), '.openclaw', 'skills', '58-podcast-production-engine', 'config', 'voice-rules.json')
-  );
-  out.push(path.join(path.dirname(resolvePodcastDbPath()), 'voice-rules.json'));
-  return out;
-}
-
-function findRemovalHours(value: unknown, hint: string): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return REMOVAL_HINT.test(hint) && HOURS_HINT.test(hint) ? value : null;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findRemovalHours(item, hint);
-      if (found !== null) return found;
-    }
-    return null;
-  }
-  if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      const found = findRemovalHours(child, hint ? hint + '.' + key : key);
-      if (found !== null) return found;
-    }
-  }
-  return null;
-}
-
 function removalWindowHours(): number {
-  for (const file of voiceRulesCandidates()) {
-    try {
-      if (!fs.existsSync(file)) continue;
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-      const hours = findRemovalHours(parsed, '');
-      if (hours !== null) return hours;
-    } catch {
-      // Unreadable config: try the next candidate.
-    }
-  }
-  return REMOVAL_WINDOW_FALLBACK_HOURS;
+  return voiceRuleNumber('removal_request_delete_within_hours', REMOVAL_WINDOW_FALLBACK_HOURS);
 }
 
 function computeDueAt(requestedAtMs: number, existingDeadline: string | null, windowHours: number): string {

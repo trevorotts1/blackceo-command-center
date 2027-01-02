@@ -15,11 +15,15 @@
  * goes to the server log, never the screen, and the guest's words are never
  * logged.
  *
+ * GET returns { ok: true, maxSeconds } from the engine's voice-rules.json so
+ * Say it stops at the rule length instead of a typed copy.
+ *
  * Response: { ok: true, text } or { ok: false, error }.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { readGuestApiSession } from '@/lib/guest/session';
+import { GUEST_VOICE_MAX_BYTES, voiceRuleNumber } from '@/lib/guest/voice';
 import { hydrateEnvVarsFromOpenClaw } from '@/lib/studio/provider-discovery';
 
 export const runtime = 'nodejs';
@@ -28,8 +32,8 @@ export const revalidate = 0;
 
 /** The fleet n8n door (workflow "BlackCEO | Box Voice Transcription"). Not a secret. */
 const DEFAULT_STT_URL = 'https://main.blackceoautomations.com/webhook/box-voice-transcribe';
-/** The shared transcription workflow refuses anything over 8 MiB. */
-const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+/** The shared transcription workflow refuses anything over the guest voice size cap (8 MiB). */
+const MAX_AUDIO_BYTES = GUEST_VOICE_MAX_BYTES;
 const UPSTREAM_TIMEOUT_MS = 30_000;
 const SECRET_NAME = 'RESCUE_RANGERS_WEBHOOK_SECRET';
 
@@ -50,6 +54,16 @@ function voiceSecret(): string | null {
   }
   const raw = (process.env[SECRET_NAME] || '').split(',')[0].trim();
   return raw || null;
+}
+
+/** GET: the longest a spoken answer may run, from the engine's voice-rules.json. */
+export async function GET(req: NextRequest) {
+  const session = readGuestApiSession(req);
+  if (!session) return fail('not_signed_in', 401);
+  return NextResponse.json(
+    { ok: true, maxSeconds: voiceRuleNumber('spoken_answer_max_seconds', 120) },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }
 
 export async function POST(req: NextRequest) {
