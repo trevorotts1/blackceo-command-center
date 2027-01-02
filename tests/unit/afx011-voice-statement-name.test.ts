@@ -36,7 +36,7 @@ const payload = db.prepare('INSERT INTO podcast_job_payloads VALUES (?,?)');
 payload.run('job_roundtable', JSON.stringify({ first_name: 'Hostina' }));
 payload.run('job_payload', JSON.stringify({ first_name: 'Elena' }));
 const speaker = db.prepare('INSERT INTO podcast_speakers VALUES (?,?,?,?,?,?)');
-speaker.run('spk_guest_b', 'job_roundtable', 'contact_guest_b', 'guest', 1, 'Maria Anderson');
+speaker.run('spk_guest_b', 'job_roundtable', 'contact_guest_b', 'guest', 1, 'Guest Example');
 speaker.run('spk_host', 'job_roundtable', 'contact_host', 'host', 0, 'Hostina Host');
 speaker.run('spk_guest_no_job', 'job_not_created', 'contact_guest_d', 'guest', 1, 'Priya Nair');
 db.close();
@@ -48,7 +48,7 @@ test.after(() => {
 test('a Roundtable guest hears their own first name, never the host submitter', async () => {
   const { readGuestJobProfile } = await import('../../src/lib/guest/show');
   const guestB = readGuestJobProfile('job_roundtable', 'contact_guest_b');
-  assert.equal(guestB.firstName, 'Maria');
+  assert.equal(guestB.firstName, 'Guest');
   assert.equal(guestB.showName, 'Table Show');
   assert.equal(guestB.hostName, 'Hostina Host');
 
