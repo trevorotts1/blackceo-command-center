@@ -7,6 +7,7 @@ import {
 import { parseGuestTime } from '@/lib/guest/token';
 import { readGuestSampleState } from '@/lib/guest/voice';
 import { loadGuestShow } from '@/lib/guest/show';
+import { sendEvent } from '@/lib/guest/events';
 import GuestLocalTime from '../connect/GuestLocalTime';
 
 export const dynamic = 'force-dynamic';
@@ -59,6 +60,21 @@ export default async function GuestInvitationHome(props: { params: Promise<{ tok
   const sampleState = readGuestSampleState(invitation.job_id, invitation.contact_id);
   const questionsDone = progress.answered >= progress.total;
   const voiceReady = sampleState === 'ready';
+
+  if (questionsDone && voiceReady && invitation.state !== 'finished') {
+    // The same finish door the question screens call: reaching the receipt
+    // with answers and a stored recording sends interview_finished (the engine
+    // handles an event once).
+    try {
+      await sendEvent('interview_finished', {
+        job_id: invitation.job_id,
+        contact_id: invitation.contact_id,
+        invitation_id: invitation.invitation_id,
+      });
+    } catch {
+      /* sendEvent saves the event file first; a failed post stays for the sweep */
+    }
+  }
 
   let nextHref = `/guest/${encodeURIComponent(token)}/questions`;
   let whatIsLeft = `Question ${progress.answered + 1} of ${progress.total}`;

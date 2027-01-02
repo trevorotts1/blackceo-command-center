@@ -17,7 +17,17 @@ export interface VoiceRecorderProps {
   maxRecordSeconds: number;
 }
 
-export type Phase = 'idle' | 'recording' | 'review' | 'uploading' | 'saving' | 'finishing' | 'saved' | 'upload_failed' | 'engine_failed';
+export type Phase =
+  | 'idle'
+  | 'recording'
+  | 'review'
+  | 'uploading'
+  | 'saving'
+  | 'finishing'
+  | 'saved'
+  | 'finish_failed'
+  | 'upload_failed'
+  | 'engine_failed';
 
 const PRIMARY_BUTTON =
   'inline-flex items-center justify-center rounded-lg px-5 text-base font-bold text-white ' +
@@ -44,6 +54,14 @@ export function savingWaitOver(waitedMs: number): boolean {
 /** Retry upload stays on the saving screen once the wait is over. */
 export function shouldOfferRetryUpload(phase: Phase, savingLong: boolean): boolean {
   return phase === 'saving' && savingLong;
+}
+
+/** The finish door answered: only its own confirmation counts as finished. */
+export function finishConfirmed(
+  resOk: boolean,
+  body: { ok?: unknown; finished?: unknown } | null,
+): boolean {
+  return resOk && body?.ok === true && body?.finished === true;
 }
 
 export type RetryUploadAction = 'upload' | 'record';
@@ -107,7 +125,7 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   const clipUrlRef = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mountedRef = useRef(true);
-  const finishRef = useRef<Promise<void> | null>(null);
+  const finishRef = useRef<Promise<boolean> | null>(null);
 
   const releaseMic = useCallback(() => {
     if (tickRef.current) {
@@ -149,8 +167,9 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   }, [releaseMic]);
 
   // Ask the F52 finish door to send interview_finished. The promise is shared
-  // so the door is called once; a failed call never discards the recording.
-  const notifyFinished = useCallback(() => {
+  // so a confirmed finish is asked for once; a refused or unanswered call is
+  // kept as not finished and Retry asks the server again.
+  const notifyFinished = useCallback((): Promise<boolean> => {
     if (!finishRef.current) {
       finishRef.current = fetch('/api/guest/answers', {
         method: 'POST',
@@ -158,8 +177,18 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
         body: JSON.stringify({ action: 'finish' }),
         signal: AbortSignal.timeout(FINISH_TIMEOUT_MS),
       })
-        .then(() => undefined)
-        .catch(() => undefined);
+        .then(async (res) => {
+          const body = (await res.json().catch(() => null)) as {
+            ok?: unknown;
+            finished?: unknown;
+          } | null;
+          return finishConfirmed(res.ok, body);
+        })
+        .catch(() => false)
+        .then((confirmed) => {
+          if (!confirmed) finishRef.current = null;
+          return confirmed;
+        });
     }
     return finishRef.current;
   }, []);
@@ -383,12 +412,13 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
   }, [phase, props.quietMessage]);
 
   // The engine has reported the sample stored: call the finish door before the
-  // receipt link appears. If that call fails, the recording stays saved.
+  // receipt link appears, and show finished only when the server confirms it.
+  // If that call fails, the recording stays saved and Retry asks again.
   useEffect(() => {
     if (phase !== 'finishing') return;
     let cancelled = false;
-    void notifyFinished().then(() => {
-      if (!cancelled) setPhase('saved');
+    void notifyFinished().then((confirmed) => {
+      if (!cancelled) setPhase(confirmed ? 'saved' : 'finish_failed');
     });
     return () => {
       cancelled = true;
@@ -566,15 +596,37 @@ export default function VoiceRecorder(props: VoiceRecorderProps) {
         </div>
       ) : null}
 
-      {phase === 'saved' || phase === 'finishing' ? (
+      {phase === 'finishing' ? (
+        <div role="status" aria-live="polite" className="flex flex-col gap-2">
+          <p className="text-lg font-bold text-gray-900">Finishing</p>
+          <p className="text-base text-gray-800">Your voice sample is stored. Finishing your interview...</p>
+        </div>
+      ) : null}
+
+      {phase === 'saved' ? (
         <div role="status" aria-live="polite" className="flex flex-col gap-3">
           <p className="text-lg font-bold text-green-800">Saved</p>
           <p className="text-base text-gray-800">Your voice sample is stored.</p>
-          {phase === 'saved' ? (
-            <a href={props.receiptPath} className={PRIMARY_BUTTON} style={PRIMARY_STYLE}>
-              Go to your receipt
-            </a>
-          ) : null}
+          <a href={props.receiptPath} className={PRIMARY_BUTTON} style={PRIMARY_STYLE}>
+            Go to your receipt
+          </a>
+        </div>
+      ) : null}
+
+      {phase === 'finish_failed' ? (
+        <div role="alert" className="flex flex-col gap-3">
+          <p className="text-base text-red-700">
+            We could not finish your interview just now. Your recording is saved and will not be
+            lost.
+          </p>
+          <button
+            type="button"
+            onClick={() => setPhase('finishing')}
+            className={PRIMARY_BUTTON}
+            style={PRIMARY_STYLE}
+          >
+            Retry finish
+          </button>
         </div>
       ) : null}
 
