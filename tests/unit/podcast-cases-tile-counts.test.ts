@@ -36,6 +36,7 @@ function buildDb(): Database.Database {
   for (const suffix of ['', '-wal', '-shm']) {
     try { fs.rmSync(DB_PATH + suffix); } catch { /* absent */ }
   }
+  try { fs.rmSync(path.join(TMP_DIR, 'intake-open-cases.json')); } catch { /* absent */ }
   const db = new Database(DB_PATH);
   db.exec(`
     CREATE TABLE podcast_cases (
@@ -186,6 +187,33 @@ test('search route tile counts come from the same case list the page shows', asy
   assert.equal(body.counts.needsAttention, 2);
   assert.equal(body.counts.waitingOnGuests, 2);
   assert.equal(body.counts.deliveryOutstanding, 1);
+});
+
+test('a survey with no episode stays visible to its own client after the sweep', () => {
+  const db = buildDb();
+  try {
+    // After journey.py sweep the survey-with-no-episode case sits in
+    // podcast_cases with client_id NULL; the same case id is in the intake file.
+    db.prepare(
+      'INSERT INTO podcast_cases (case_id, journey_id, client_id, show_name, contact_id, job_id, handoff, kind, state, owner, opened_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run('intake-abc', 'jrn-intake', null, null, 'contact-9', null, 3, 'missing', 'open', 'operator', '2026-12-08 00:00:00');
+    fs.writeFileSync(
+      path.join(TMP_DIR, 'intake-open-cases.json'),
+      JSON.stringify([
+        { case_id: 'intake-abc', kind: 'missing', contact_id: 'contact-9', first_seen_at: '2026-12-08T00:00:00Z' },
+      ])
+    );
+    const read = listCases(db, 'client-a');
+    assert.equal(read.available, true);
+    const copies = read.cases.filter((c) => c.caseId === 'intake-abc');
+    assert.equal(copies.length, 1, 'the swept journey case and the intake row are one case');
+    assert.equal(copies[0].clientId, 'client-a', 'the box intake file carries its client id');
+    assert.equal(visibleCases(read.cases, 'client', 'client-a').some((c) => c.caseId === 'intake-abc'), true);
+    assert.equal(visibleCases(read.cases, 'client', 'client-b').some((c) => c.caseId === 'intake-abc'), false, 'never shows to another client');
+  } finally {
+    db.close();
+  }
 });
 
 test.after(() => {

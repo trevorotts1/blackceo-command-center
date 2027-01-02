@@ -451,10 +451,18 @@ export function listCases(db: Database.Database | null, clientId: string | null)
   const journeyStopped = new Set<string>();
   // Journey stops that already have a case row; their guest wait is left to it.
   const caseStops = new Set<string>();
+  const intake = readIntakeOpenCases();
+  const intakeIds = new Set(intake.rows.map((row) => row.case_id));
   for (const row of table.rows) {
     if (typeof row.case_id !== 'string' || row.case_id.length === 0) continue;
     const c = normalizeJourneyCase(row);
     if (seen.has(c.caseId)) continue;
+    // A survey with no episode has no job, so the sweep stores its journey
+    // case with client_id NULL. The intake file beside this box's database
+    // holds the same case for this box's client: carry that client id before
+    // the intake copy is deduplicated away, so the box's own viewer still sees
+    // it and another client never matches it.
+    if (c.clientId === null && intakeIds.has(c.caseId)) c.clientId = clientId;
     seen.add(c.caseId);
     cases.push(c);
     if (c.journeyId !== null && c.handoff !== null) {
@@ -464,7 +472,6 @@ export function listCases(db: Database.Database | null, clientId: string | null)
       journeyStopped.add(`${c.contactId}\u0000${c.handoff}`);
     }
   }
-  const intake = readIntakeOpenCases();
   for (const row of intake.rows) {
     if (seen.has(row.case_id)) continue;
     if (row.contact_id && (journeyStopped.has(`${row.contact_id}\u00003`) || journeyStopped.has(`${row.contact_id}\u00004`))) {
