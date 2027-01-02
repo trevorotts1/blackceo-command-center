@@ -8,6 +8,7 @@ import { parseGuestTime } from '@/lib/guest/token';
 import { readGuestSampleState } from '@/lib/guest/voice';
 import { loadGuestShow } from '@/lib/guest/show';
 import { sendEvent } from '@/lib/guest/events';
+import { loadGuestQuestionContext } from '@/components/guest/questions/question-context';
 import GuestLocalTime from '../connect/GuestLocalTime';
 
 export const dynamic = 'force-dynamic';
@@ -55,7 +56,10 @@ export default async function GuestInvitationHome(props: { params: Promise<{ tok
     redirect(`/guest/${encodeURIComponent(token)}/progress`);
   }
 
-  const progress = readGuestAnswersProgress(invitation.invitation_id);
+  // The total comes from the guest's real question set (Duo and Roundtable
+  // both build their set here) so the count is right before the first save.
+  const questionContext = loadGuestQuestionContext(invitation);
+  const progress = readGuestAnswersProgress(invitation.invitation_id, questionContext.questions.length);
   const show = await loadGuestShow(invitation.job_id, invitation.show_name);
   const sampleState = readGuestSampleState(invitation.job_id, invitation.contact_id);
   const questionsDone = progress.answered >= progress.total;
