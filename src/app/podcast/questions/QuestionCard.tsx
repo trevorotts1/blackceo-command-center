@@ -13,11 +13,11 @@
 import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Loader2, Mic } from 'lucide-react';
-import type { DuoSetKey, LibraryQuestionView } from '@/lib/podcast/question-library';
+import type { LibraryQuestionView, QuestionSetKey } from '@/lib/podcast/question-library';
 import ClipRecorder from './ClipRecorder';
 
 interface QuestionCardProps {
-  setKey: DuoSetKey;
+  setKey: QuestionSetKey;
   question: LibraryQuestionView;
   number: number;
   active: boolean;

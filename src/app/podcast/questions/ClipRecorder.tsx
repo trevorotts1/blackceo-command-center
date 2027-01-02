@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Loader2, Mic, Square, Upload } from 'lucide-react';
-import type { DuoSetKey } from '@/lib/podcast/question-library';
+import type { QuestionSetKey } from '@/lib/podcast/question-library';
 
 export const CLIP_MIC_MESSAGES = {
   permission:
@@ -29,7 +29,7 @@ const MAX_RECORDING_MS = 5 * 60 * 1000;
 type Stage = 'idle' | 'recording' | 'recorded' | 'uploading';
 
 interface ClipRecorderProps {
-  setKey: DuoSetKey;
+  setKey: QuestionSetKey;
   questionId: string;
   questionText: string;
   replacing: boolean;

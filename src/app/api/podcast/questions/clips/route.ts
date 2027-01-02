@@ -40,7 +40,7 @@ function messageForError(error: string): string {
       return 'The captions are too long. Shorten them and try again.';
     case 'unknown_question':
     case 'unknown_question_set':
-      return 'That question is not in the Duo question sets.';
+      return 'That question is not in that question set.';
     default:
       return 'The clip could not be saved. Try again.';
   }
