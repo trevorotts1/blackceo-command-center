@@ -85,6 +85,7 @@ async function postEventToHook(rawBody: string): Promise<boolean> {
  * and who asked. The event is saved to events/<event_id>.json beside the job
  * database first, then posted to the podcast hook. This route never changes a
  * job row and never messages a guest. The engine and Convert and Flow act.
+ * A case that does not belong to the job is refused before anything is queued.
  */
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const viewer = viewerFromRequest(req);
@@ -119,6 +120,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
   if (!getJob(db, clientId, jobId)) {
     return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE });
+  }
+  // The engine recovers the case's own job, so a case that belongs to another
+  // episode is refused here rather than bringing a different episode back.
+  let caseRow: { job_id: string | null } | undefined;
+  try {
+    caseRow = db
+      .prepare('SELECT job_id FROM podcast_cases WHERE case_id = ?')
+      .get(caseId) as { job_id: string | null } | undefined;
+  } catch {
+    caseRow = undefined;
+  }
+  if (!caseRow) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE });
+  }
+  if (caseRow.job_id !== jobId) {
+    return badRequest('The case does not belong to this episode.');
   }
 
   // Who asked comes from the authenticated operator session, never the body.
