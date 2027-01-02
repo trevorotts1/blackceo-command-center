@@ -16,6 +16,9 @@ import {
   voicePermissionStatement,
 } from '@/lib/guest/voice';
 import { loadGuestShow, readGuestJobProfile } from '@/lib/guest/show';
+import { loadGuestQuestionContext } from '@/components/guest/questions/question-context';
+import { ROUNDTABLE_PRODUCT_NAME } from '@/components/guest/questions/roundtable-questions';
+import GuestLocalTime from '../../connect/GuestLocalTime';
 import VoiceRecorder from '@/components/guest/voice/VoiceRecorder';
 
 export const dynamic = 'force-dynamic';
@@ -40,7 +43,8 @@ function InactiveLink() {
  * asks for one more sentence in a normal voice in the same take. Beside the
  * record button it shows how the recording is used, where it is kept and when
  * it is deleted, in the words of SPEC section 3. The checkbox "I am 18 or
- * older and I say yes" stays beside the record button.
+ * older and I say yes" stays beside the record button. A Roundtable guest
+ * also keeps the host's main question and the group deadline in view (F34).
  */
 export default async function GuestVoicePage(props: { params: Promise<{ token: string }> }) {
   const { token } = await props.params;
@@ -56,6 +60,7 @@ export default async function GuestVoicePage(props: { params: Promise<{ token: s
   const job = readGuestJobProfile(invitation.job_id, invitation.contact_id);
   const sampleState = readGuestSampleState(invitation.job_id, invitation.contact_id);
   const statement = voicePermissionStatement(job.firstName, show.showName);
+  const context = loadGuestQuestionContext(invitation);
   const pagePath = `/guest/${encodeURIComponent(token)}/voice`;
   const receiptPath = `/guest/${encodeURIComponent(token)}/progress`;
 
@@ -69,6 +74,25 @@ export default async function GuestVoicePage(props: { params: Promise<{ token: s
           seconds.
         </p>
       </div>
+
+      {/* Roundtable (F34 steps 2 and 4): the host's main question and the group
+          deadline stay in view on every screen, the voice step included. */}
+      {context.isRoundtable ? (
+        <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+          <p className="text-base font-semibold text-gray-900">{ROUNDTABLE_PRODUCT_NAME}</p>
+          {context.roundtableMainQuestion ? (
+            <p className="mt-1 text-base text-gray-800">
+              <span className="font-medium">Your host asks: </span>
+              {context.roundtableMainQuestion}
+            </p>
+          ) : null}
+          {context.roundtableDeadlineIso ? (
+            <p className="mt-1 text-base text-gray-800">
+              Please finish by <GuestLocalTime iso={context.roundtableDeadlineIso} /> (your time zone).
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
         <p className="text-base font-semibold text-gray-900">Read this aloud</p>
